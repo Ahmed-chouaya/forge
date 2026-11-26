@@ -10,6 +10,18 @@ A quality environment for AI coding agents. Agents ship fast; forge makes the co
 
 Stack-specific parts live in **packs**. The first pack is `ts-web` (TypeScript, React, Next.js app router).
 
+## Try it in 10 minutes
+
+1. Open http://127.0.0.1:4545 (the app runs as a user service; `systemctl --user status forge-app`).
+2. Pick **sponsypal-forge** (the test copy of Sponsrs). **Overview** shows pass rates, lint debt, agent spend and every run; click a run for screenshots and videos.
+3. **Agents**: write a task and press **Start agent**. It runs in its own worktree, branch, database copy and port. Watch it live; when it finishes, read its summary, then **Merge into forge-dogfood**, **Send back** with a note, **Make a rule** from your note, or **Discard**.
+4. **Features**: open any page's steps; select a few and **Verify selected**.
+5. **Rules & debt**: switch rules and the stop hook; **Read my Claude Code history** for rule ideas; **Make rule** from a correction.
+6. **Automations**: Morning verify and Find new pages are on; Nightly gardening and Weekly pattern review are set up but paused (they spend money).
+7. **App settings**: budgets, permissions, where agents work, notifications, remote access for your phone.
+
+Agents can never push, and the copy uses its own databases (`sponsrs_forge`, plus one per task), so nothing reaches the real repository or your real local database.
+
 ## The forge app
 
 A Rust app (`app/`, axum) with a React UI built on the Pyre design system (`web/`, `web/src/pyre`). One binary, the UI is embedded.
