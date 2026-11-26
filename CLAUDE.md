@@ -57,12 +57,38 @@ Read `README.md` (what exists) and `docs/PLAN.md` (phases) first.
 - Agents are watched like Hermes watches subagents: no stopwatch by default; stopped after no progress (7.5 min, 20
   inside a step) or 250 tool calls.
 
-## Current experiment (2026-11-26)
+## How the team works now (built 2026-11-26)
 
-The owner's project **Systms** (`~/Projects/Systms`, Expo + Django, team on `claude-haiku-5-5` as a weaker model to
-surface mistakes fast). Plan docs are merged in `docs/plan/`; no feature code before the owner approves the plan.
-OpenCode's free tier on this account is used up: OpenCode models need a provider (`opencode auth login`) or a
-subscription. Lessons so far, all fixed: provider failures pause the team with the real reason; sessions never resume
-across runtimes or from runs that did no work; answers are batched into one re-plan; decisions are threads; stuck
-tasks go to the lead first; replaced and duplicate tasks close with a reason. Watch next for: duplicate tasks, weak
-verifiers defined by the setup task (Systms' `docs` verifier only greps the README), and verifier strictness.
+- Lead (read-only, in the main checkout) plans from the brief and writes reports; workers build one task each in a
+  worktree; a read-only verifier ends with `VERDICT: PASS|FAIL`; forge brings the branch up to date with main, then its
+  gate merges. 3 tries per task; a stuck task goes to the lead first (replace / cancel / leave for the owner).
+- Owner channels on the Team tab: decisions (threads, Answer / Ask the lead / Change answer, attachments), **Talk to the
+  lead** (chat: questions, new work, changes; the lead edits the board through a `forge-plan` block), **Keys** (the lead
+  requests env keys; the owner enters them; forge writes git-ignored env files in the repo and all worktrees, values
+  never in prompts or the board), Ask for a report (starts at once).
+- Health check (`doctor` in `app/src/team.rs`) repairs safe board problems and escalates stuck boards to the lead.
+- The lead's plan block: tasks (with `replaces`, deps, kind `setup` for the first task), cancel (with why), update
+  (rewire deps), questions, replies (with `reopen`), keys, brief_append. Small-model JSON slips are repaired; an
+  unreadable plan is retried once with the error.
+- Paths in agent text link to committed files (`/api/repos/{id}/files/...`, tracked files only, sandboxed).
+- Agents are watched like Hermes: no stopwatch; stopped after no progress or 250 tool calls.
+
+## Current experiment
+
+The owner's project **Systms** (`~/Projects/Systms`, Expo + Django, team on `claude-haiku-5-5`). Phase 1 is being
+built (about 50 of 60 tasks done at the end of 2026-11-26; main passes all checks). The owner's Google OAuth client IDs
+are in `.env` and `mobile/.env`; the web client secret, `CALENDAR_TOKEN_KEY` and `CALENDAR_PROVIDER` wait in the Keys
+panel. The team runs 2 agents at once (owner's setting). OpenCode's free tier on this account is used up: OpenCode
+models need a provider (`opencode auth login`) or a subscription.
+
+Bugs found by the experiment and fixed (do not reintroduce): provider failures must pause with the real reason;
+never resume a session across runtimes or from a run that did no work; job ids must be unique (two tasks once shared
+a job); verifiers never verify another worktree; dependencies follow replaced tasks; answers are batched, questions
+answered at once; a conditional owner answer stays open; replaced/cancelled work closes with a reason and its worktree
+is removed. Watch next: duplicate tasks, weak verifiers defined by setup tasks (Systms' `docs` verifier only greps the
+README), merge conflicts between parallel tasks.
+
+## Offered, not built
+
+- Keys card accepting a dropped credentials JSON (secret extracted in the browser, file never uploaded).
+- Research report on the original AI-factory idea: `docs/research/ai-factory-build-vs-plugin.md`.
