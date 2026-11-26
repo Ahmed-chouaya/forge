@@ -190,6 +190,15 @@ pub const REPLAN_DELAY: i64 = 120;
 
 /// The owner answers a decision, or asks the lead about it. A question keeps the decision open for the lead to reply
 /// in its thread; an answer closes it. Either way the lead re-plans once the owner has been quiet for a while.
+/// The owner takes a decision back to change their answer.
+pub fn reopen(team: &mut Team, did: &str) -> Result<()> {
+    let d = team.decisions.iter_mut().find(|d| d.id == did).ok_or_else(|| anyhow::anyhow!("unknown decision {did}"))?;
+    d.answer = None;
+    d.answered = None;
+    team.event(format!("the owner reopened {did}"), None);
+    Ok(())
+}
+
 pub fn owner_reply(team: &mut Team, did: &str, text: &str, ask: bool) -> Result<()> {
     let text = text.trim();
     if text.is_empty() {
@@ -401,6 +410,9 @@ Questions still waiting for the owner (keep the team busy with work that does no
 - Ask the owner only about decisions that are expensive to reverse (architecture, data model, paid services, product direction the brief leaves open). Never ask about things you can decide.
 - Every decision listed above already exists. Never ask it again as a new question. When the owner asked you something about a decision, answer it in "replies" (plainly, with your recommendation); to refine or reopen a decision, reply in its thread, optionally with new "options".
 - Re-plan freely: cancel tasks that no longer make sense; split tasks that failed repeatedly. When a new task takes over a stuck or obsolete one, list it in "replaces" so the board closes the old one.
+- Never create tasks whose only job is to run `forge check`, `forge verify` or a review: forge and the verifier already do that for every task.
+- Never contradict a decision the owner made. If you think it is wrong (a store rule, a legal need), reply in its thread with "reopen": true and ask; until the owner changes it, plan and build exactly what they chose.
+- When you need the owner to act on a decision again (their answer was conditional, like "approve after the mockups", and the condition is now met), reply in its thread with "reopen": true so it is back on their board. Point them at what to look at with repository paths (they open as links), e.g. `docs/design/mockups/index.html`.
 - Only the forge-plan block changes the board. A decision written only in the report (cancelling, replacing, merging duplicates) does not happen. Every stuck task needs a decision: replace it, cancel it with a reason, or leave it for the owner and say why in the report.
 
 # Your answer
@@ -411,7 +423,7 @@ Write a short report for the owner first (progress, what the team does next, ris
  "tasks": [{{"key": "short-key", "title": "...", "description": "what and why, enough context for a fresh agent", "acceptance": ["checkable criterion", "..."], "deps": ["T3 or another key from this list"], "kind": "agent", "replaces": ["T4 when this task takes over a stuck or obsolete task"]}}],
  "cancel": [{{"id": "T5", "why": "one line: why it is no longer needed"}}],
  "questions": [{{"question": "a NEW decision only", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
- "replies": [{{"decision": "D4", "text": "your answer to the owner's question in that decision's thread", "options": ["optional new choices"]}}],
+ "replies": [{{"decision": "D4", "text": "your answer to the owner's question in that decision's thread", "options": ["optional new choices"], "reopen": false}}],
  "done": false}}
 ```
 Set "done": true only when the brief is fully built and verified and there is nothing worth adding."#,
@@ -603,6 +615,11 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
             let options = strs(&r["options"]);
             if !options.is_empty() {
                 d.options = options;
+            }
+            // The lead needs the owner again (a conditional answer, something new to confirm): back on the board.
+            if r["reopen"] == true {
+                d.answer = None;
+                d.answered = None;
             }
         }
     }
@@ -902,7 +919,10 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
     }
     let idle = !team.active() && team.ready().is_empty();
     let replan_due = team.replan && team.replan_after.is_none_or(|t| now_secs() >= t);
-    let wants_lead = team.lead_job.is_none() && (replan_due || (idle && !team.done) || team.merged_since_lead >= 5);
+    // Nothing to build and the lead already said so: the team waits for the owner's open decisions instead of
+    // calling the lead again (and pausing with a misleading reason).
+    let waiting = idle && team.idle_plans >= 1 && team.decisions.iter().any(|d| d.answer.is_none());
+    let wants_lead = team.lead_job.is_none() && (replan_due || (idle && !team.done && !waiting) || team.merged_since_lead >= 5);
     if wants_lead && slots > 0 && team.running {
         team.lead_idle = idle && !replan_due;
         team.replan_after = None;
@@ -1003,6 +1023,8 @@ pub fn view(jobs: &SharedJobs, team: &Team) -> Value {
     v["costUsd"] = json!(cost);
     v["tokens"] = json!(tokens);
     v["runningAgents"] = json!(jobs.running_agents(&team.repo));
+    let idle = !team.active() && team.ready().is_empty() && team.lead_job.is_none();
+    v["waitingFor"] = json!(if idle { team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| d.id.clone()).collect::<Vec<_>>() } else { vec![] });
     v
 }
 
@@ -1059,6 +1081,9 @@ mod tests {
         assert_eq!(team.decisions[0].options, vec!["Render", "Fly.io"]);
         owner_reply(&mut team, "D1", "Render", false).unwrap();
         assert_eq!(team.decisions[0].answer.as_deref(), Some("Render"));
+        apply_plan(&mut team, &json!({ "replies": [{ "decision": "D1", "text": "Mockups are ready: approve?", "reopen": true }] }), "j");
+        assert!(team.decisions[0].answer.is_none(), "the lead can put a decision back on the owner's board");
+        owner_reply(&mut team, "D1", "Render", false).unwrap();
         assert!(team.replan && team.replan_after.unwrap() > now_secs() + 60, "re-planning waits for more answers");
 
         let blocked = team.tasks[0].id.clone();

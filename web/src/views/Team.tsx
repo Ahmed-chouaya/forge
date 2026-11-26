@@ -4,7 +4,7 @@ import { api, post, put, type Decision, type Models, type Team as TeamT, type Te
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
 import { Empty, ErrorNote, JobLog, ago } from "../ui/bits"
-import { Markdown } from "../ui/Markdown"
+import { FileLinks, Markdown } from "../ui/Markdown"
 import { ModelPicker } from "../ui/ModelPicker"
 import type { RepoProps } from "./RepoView"
 
@@ -64,8 +64,8 @@ function Thread({ d }: { d: Decision }) {
     <ul className="grid gap-2 border-l-2 border-line pl-3">
       {d.thread.map((m, i) => (
         <li key={i} className="grid gap-0.5">
-          <span className={cn("text-[11px] uppercase", m.by === "lead" ? "text-spark" : "text-muted")}>{m.by === "lead" ? "Lead" : "You"} · {ago(m.at)}</span>
-          {m.by === "lead" ? <Markdown text={m.text} /> : <p className="text-sm whitespace-pre-wrap">{m.text}</p>}
+          <span className={cn("text-[11px] uppercase", m.by === "lead" ? "text-spark" : "text-muted")}>{m.by === "lead" ? "Lead" : m.by === "forge" ? "Forge" : "You"} · {ago(m.at)}</span>
+          {m.by === "owner" ? <p className="text-sm whitespace-pre-wrap">{m.text}</p> : <Markdown text={m.text} />}
         </li>
       ))}
     </ul>
@@ -101,7 +101,8 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
   )
 }
 
-function AnsweredDecisions({ list }: { list: Decision[] }) {
+function AnsweredDecisions({ repoId, list, reload }: { repoId: number; list: Decision[]; reload: () => void }) {
+  const { error, act } = useAct(reload)
   if (!list.length) return null
   return (
     <details className="border border-line">
@@ -110,11 +111,12 @@ function AnsweredDecisions({ list }: { list: Decision[] }) {
         {list.map((d) => (
           <li key={d.id} className="grid gap-1 border-b border-line pb-3 last:border-0">
             <span className="text-xs text-muted">{d.id} · {d.question}</span>
-            <span className="text-sm text-ink">{d.answer}</span>
+            <span className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm text-ink">{d.answer}</span><Button size="sm" variant="ghost" onClick={() => void act(() => post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer: "", reopen: true }))}>Change answer</Button></span>
             <Thread d={d} />
           </li>
         ))}
       </ul>
+      <div className="px-3 pb-3"><ErrorNote error={error} /></div>
     </details>
   )
 }
@@ -264,9 +266,12 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
   const lead = team.leadJob ? team.jobs[team.leadJob] : undefined
   const [latest, ...older] = [...team.reports].reverse()
   const done = team.tasks.filter((t) => t.status === "done").length
-  const state = team.running ? "working" : team.done ? "done" : "paused"
+  const waiting = team.running && (team.waitingFor ?? []).length > 0
+  const state = waiting ? "waiting for you" : team.running ? "working" : team.done ? "done" : "paused"
 
+  const fileHref = (path: string) => `/api/repos/${repo.id}/files/${path.split("/").map(encodeURIComponent).join("/")}`
   return (
+    <FileLinks.Provider value={fileHref}>
     <div className="grid gap-6">
       <Card title="Team" action={<Badge tone={team.running ? "fire" : team.done ? "success" : "neutral"}>{state}</Badge>}>
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -282,6 +287,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
             <Button variant="ghost" size="sm" disabled={Boolean(team.leadJob)} onClick={() => void act(() => post(`/api/repos/${repo.id}/team/meeting`, {}))}>Ask the lead for a report</Button>
           </div>
         </div>
+        {waiting && <p role="status" className="border border-ember/60 bg-ember/10 px-3 py-2 text-sm text-ink">Waiting for you: the team has nothing it can build until you answer {team.waitingFor.join(", ")} below.</p>}
         {!team.running && team.pausedReason && <p role="status" className="border border-danger/50 bg-danger/10 px-3 py-2 text-sm text-danger">Forge paused the team: {team.pausedReason}</p>}
         {lead?.status === "running" && <p className="truncate text-xs text-flame">Lead ({shortModel(lead.model)}) is planning{lead.last ? `: ${lead.last}` : "…"}</p>}
         <ErrorNote error={error} />
@@ -293,7 +299,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
           {open.map((d) => <DecisionCard key={d.id} repoId={repo.id} d={d} reload={reload} />)}
         </section>
       )}
-      <AnsweredDecisions list={team.decisions.filter((d) => d.answer)} />
+      <AnsweredDecisions repoId={repo.id} list={team.decisions.filter((d) => d.answer)} reload={reload} />
 
       <div className="grid gap-6 2xl:grid-cols-[minmax(0,1fr)_420px]">
         <div className="grid min-w-0 content-start gap-6">
@@ -343,5 +349,6 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
         </div>
       </div>
     </div>
+    </FileLinks.Provider>
   )
 }

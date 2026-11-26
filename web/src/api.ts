@@ -159,7 +159,7 @@ export type TeamTask = {
   created: number
   finished: number | null
 }
-export type Said = { by: "owner" | "lead"; text: string; at: number }
+export type Said = { by: "owner" | "lead" | "forge"; text: string; at: number }
 export type Decision = { id: string; question: string; why: string; options: string[]; answer: string | null; asked: number; answered: number | null; thread: Said[] }
 export type Note = { at: number; text: string; job: string | null }
 export type LiveJob = { status: Job["status"]; model: string | null; title: string; kind: string; last: string | null; started: number; ended: number | null }
@@ -184,4 +184,5 @@ export type Team = {
   tokens: number
   runningAgents: number
   pausedReason: string | null
+  waitingFor: string[]
 }

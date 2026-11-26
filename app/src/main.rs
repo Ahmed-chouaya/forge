@@ -134,6 +134,76 @@ async fn evidence(UrlPath((id, run, feature, file)): UrlPath<(usize, String, Str
         .into_response())
 }
 
+/// A file the team committed to the repository, for the owner to look at (mockups, plans, images). Only files git
+/// tracks (never ignored ones such as .env), never dotfiles, served sandboxed with no scripts.
+/// The file to show and its type, or None: only files git tracks (never ignored ones such as .env), never dotfiles
+/// or paths that leave the repository, only types a browser can show safely.
+fn repo_file_path(root: &Path, rel: &str) -> Option<(PathBuf, &'static str)> {
+    let mut rel = rel.trim_matches('/').to_string();
+    if rel.is_empty() || rel.split('/').any(|p| p.is_empty() || p.starts_with('.')) {
+        return None;
+    }
+    if root.join(&rel).is_dir() {
+        rel = format!("{rel}/index.html");
+    }
+    let tracked = std::process::Command::new("git").args(["ls-files", "--error-unmatch", "--", &rel]).current_dir(root).output().is_ok_and(|o| o.status.success());
+    if !tracked {
+        return None;
+    }
+    let mime = match rel.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "woff2" => "font/woff2",
+        "md" | "txt" | "json" | "csv" | "yml" | "yaml" | "toml" => "text/plain; charset=utf-8",
+        _ => return None,
+    };
+    Some((root.join(rel), mime))
+}
+
+/// A file the team committed, for the owner to look at (mockups, plans, images); served sandboxed with no scripts.
+async fn repo_file(UrlPath((id, rel)): UrlPath<(usize, String)>) -> Result<Response, ApiError> {
+    let root = repo(id)?;
+    let (path, mime) = repo_file_path(&root, &rel).ok_or(ApiError(StatusCode::NOT_FOUND, "no such file in the repository".into()))?;
+    let bytes = tokio::fs::read(&path).await.map_err(|_| ApiError(StatusCode::NOT_FOUND, "no such file in the repository".into()))?;
+    Ok((
+        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "sandbox allow-popups; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'")],
+        bytes,
+    )
+        .into_response())
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn owner_sees_only_tracked_safe_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(root).output().unwrap().status.success());
+        git(&["init", "-q"]);
+        std::fs::create_dir_all(root.join("docs/m")).unwrap();
+        std::fs::write(root.join("docs/m/index.html"), "<p>hi</p>").unwrap();
+        std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(root.join("docs/run.sh"), "x").unwrap();
+        git(&["add", "-A"]);
+        assert_eq!(repo_file_path(root, "docs/m/").unwrap().1, "text/html; charset=utf-8", "a folder opens its index.html");
+        assert!(repo_file_path(root, ".env").is_none());
+        assert!(repo_file_path(root, "docs/../.env").is_none());
+        assert!(repo_file_path(root, ".gitignore").is_none(), "no dotfiles");
+        assert!(repo_file_path(root, "docs/run.sh").is_none(), "only types a browser shows safely");
+        std::fs::write(root.join("docs/new.html"), "x").unwrap();
+        assert!(repo_file_path(root, "docs/new.html").is_none(), "only committed or staged files");
+    }
+}
+
 fn file_api(root: &Path, name: &str) -> ApiResult {
     Ok(Json(read_json(&root.join(name))?))
 }
@@ -727,11 +797,14 @@ struct Answer {
     /// Ask the lead about the decision instead of answering it.
     #[serde(default)]
     ask: bool,
+    /// Take the decision back to change the answer.
+    #[serde(default)]
+    reopen: bool,
 }
 
 async fn answer_decision(UrlPath((id, did)): UrlPath<(usize, String)>, Json(body): Json<Answer>) -> ApiResult {
     let root = root_str(&repo(id)?);
-    team::with_team(&root, |t| team::owner_reply(t, &did, &body.answer, body.ask))?;
+    team::with_team(&root, |t| if body.reopen { team::reopen(t, &did) } else { team::owner_reply(t, &did, &body.answer, body.ask) })?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -891,6 +964,7 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/rule-ideas/ignore", post(ignore_idea))
         .route("/api/models", get(models_api))
         .route("/api/projects", post(create_project))
+        .route("/api/repos/{id}/files/{*path}", get(repo_file))
         .route("/api/repos/{id}/team", get(get_team).post(create_team).put(update_team))
         .route("/api/repos/{id}/team/meeting", post(team_meeting))
         .route("/api/repos/{id}/team/decisions/{did}", post(answer_decision))
