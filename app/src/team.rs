@@ -122,6 +122,66 @@ pub struct Said {
     pub by: String,
     pub text: String,
     pub at: i64,
+    /// Files the owner attached (screenshots, PDFs, notes).
+    #[serde(default)]
+    pub files: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    /// Where agents read it.
+    pub path: String,
+}
+
+/// File types the owner can attach and the app can show: images, PDFs and plain text.
+pub fn attachment_mime(name: &str) -> Option<&'static str> {
+    Some(match name.rsplit('.').next()?.to_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "csv" | "json" | "log" => "text/plain; charset=utf-8",
+        _ => return None,
+    })
+}
+
+pub fn uploads_dir() -> PathBuf {
+    forge_home().join("app").join("uploads")
+}
+
+/// Stores an uploaded file under a random id; nothing about the name reaches the filesystem except safe characters.
+pub fn save_upload(name: &str, bytes: &[u8]) -> Result<Attachment> {
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect::<String>().trim_start_matches('.').chars().take(80).collect();
+    let mime = attachment_mime(&safe).ok_or_else(|| anyhow::anyhow!("attach images (png, jpg, gif, webp), PDFs or text files"))?;
+    if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
+        bail!("files must be under 15 MB");
+    }
+    let id = crate::auth::random_hex(12);
+    let dir = uploads_dir().join(&id);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(&safe);
+    std::fs::write(&path, bytes)?;
+    Ok(Attachment { id, name: safe, mime: mime.into(), size: bytes.len() as u64, path: path.to_string_lossy().into_owned() })
+}
+
+/// An upload the owner made earlier, by id (hex only, so it cannot point anywhere else).
+pub fn find_upload(id: &str) -> Option<Attachment> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let entry = std::fs::read_dir(uploads_dir().join(id)).ok()?.flatten().next()?;
+    let name = entry.file_name().to_string_lossy().into_owned();
+    Some(Attachment { id: id.into(), mime: attachment_mime(&name)?.into(), size: entry.metadata().ok()?.len(), path: entry.path().to_string_lossy().into_owned(), name })
+}
+
+fn said_text(m: &Said) -> String {
+    let files: String = m.files.iter().map(|f| format!("\n    [the owner attached {} ({}): {} — open it with your file-reading tool]", f.name, f.mime, f.path)).collect();
+    format!("{}{files}", m.text)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -199,15 +259,17 @@ pub fn reopen(team: &mut Team, did: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn owner_reply(team: &mut Team, did: &str, text: &str, ask: bool) -> Result<()> {
+pub fn owner_reply(team: &mut Team, did: &str, text: &str, ask: bool, files: Vec<Attachment>) -> Result<()> {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() && files.is_empty() {
         bail!("write an answer or a question");
     }
+    // Files without words are something for the lead to look at, so they are a question.
+    let ask = ask || text.is_empty();
     let lower = text.to_lowercase();
     let question = ask || text.ends_with('?') || ["what ", "what's", "is ", "are ", "should ", "how ", "why ", "can ", "could ", "would ", "which "].iter().any(|w| lower.starts_with(w));
     let d = team.decisions.iter_mut().find(|d| d.id == did).ok_or_else(|| anyhow::anyhow!("unknown decision {did}"))?;
-    d.thread.push(Said { by: "owner".into(), text: text.into(), at: now_secs() });
+    d.thread.push(Said { by: "owner".into(), text: text.into(), at: now_secs(), files });
     if question {
         // A question is answered on its own, right away (see `start_replies`); it does not re-plan the board.
         d.answer = None;
@@ -376,7 +438,7 @@ fn status_table(team: &Team) -> String {
 }
 
 pub fn lead_prompt(team: &Team) -> String {
-    let thread = |d: &Decision| d.thread.iter().map(|m| format!("\n    {}: {}", m.by, m.text.chars().take(800).collect::<String>())).collect::<String>();
+    let thread = |d: &Decision| d.thread.iter().map(|m| format!("\n    {}: {}", m.by, said_text(m).chars().take(1200).collect::<String>())).collect::<String>();
     let answered: Vec<String> = team.decisions.iter().filter_map(|d| d.answer.as_ref().map(|a| format!("- {}: {} → owner: {a}{}", d.id, d.question, thread(d)))).collect();
     let open: Vec<String> = team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| {
         let waiting = d.thread.last().is_some_and(|m| m.by == "owner") && d.reply_job.is_none();
@@ -413,6 +475,7 @@ Questions still waiting for the owner (keep the team busy with work that does no
 - Never create tasks whose only job is to run `forge check`, `forge verify` or a review: forge and the verifier already do that for every task.
 - Never contradict a decision the owner made. If you think it is wrong (a store rule, a legal need), reply in its thread with "reopen": true and ask; until the owner changes it, plan and build exactly what they chose.
 - When you need the owner to act on a decision again (their answer was conditional, like "approve after the mockups", and the condition is now met), reply in its thread with "reopen": true so it is back on their board. Point them at what to look at with repository paths (they open as links), e.g. `docs/design/mockups/index.html`.
+- The owner may attach files (screenshots, sketches, PDFs) in a decision thread; open them before planning. When a worker needs one, put its full path in the task description.
 - Only the forge-plan block changes the board. A decision written only in the report (cancelling, replacing, merging duplicates) does not happen. Every stuck task needs a decision: replace it, cancel it with a reason, or leave it for the owner and say why in the report.
 
 # Your answer
@@ -611,7 +674,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
     for r in plan["replies"].as_array().into_iter().flatten() {
         let (Some(did), Some(text)) = (r["decision"].as_str(), r["text"].as_str().filter(|t| !t.trim().is_empty())) else { continue };
         if let Some(d) = team.decisions.iter_mut().find(|d| d.id == did) {
-            d.thread.push(Said { by: "lead".into(), text: text.into(), at: now_secs() });
+            d.thread.push(Said { by: "lead".into(), text: text.into(), at: now_secs(), files: vec![] });
             let options = strs(&r["options"]);
             if !options.is_empty() {
                 d.options = options;
@@ -631,7 +694,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
             // A re-ask ("D2: How should users sign in?") goes into D2's thread instead of becoming D10.
             let named = question.split_once(':').map(|(id, _)| id.trim()).filter(|id| id.starts_with('D') && id[1..].chars().all(|c| c.is_ascii_digit()) && id.len() > 1);
             if let Some(d) = named.and_then(|id| team.decisions.iter_mut().find(|d| d.id == id)) {
-                d.thread.push(Said { by: "lead".into(), text: format!("{}\n{}", question.split_once(':').unwrap().1.trim(), q["why"].as_str().unwrap_or("")), at: now_secs() });
+                d.thread.push(Said { by: "lead".into(), text: format!("{}\n{}", question.split_once(':').unwrap().1.trim(), q["why"].as_str().unwrap_or("")), at: now_secs(), files: vec![] });
                 let options = strs(&q["options"]);
                 if !options.is_empty() {
                     d.options = options;
@@ -681,9 +744,9 @@ fn nothing_to_merge(w: &Job) -> bool {
 }
 
 fn reply_prompt(team: &Team, d: &Decision) -> String {
-    let thread = d.thread.iter().map(|m| format!("{}: {}", if m.by == "owner" { "Owner" } else { "You" }, m.text)).collect::<Vec<_>>().join("\n\n");
+    let thread = d.thread.iter().map(|m| format!("{}: {}", if m.by == "owner" { "Owner" } else { "You" }, said_text(m))).collect::<Vec<_>>().join("\n\n");
     format!(
-        "You are the engineering lead of an autonomous team building this product for the owner (the CEO). You asked the owner a decision, and they asked you something about it. Answer them now.\n\n# The brief\n{}\n\n# Your decision {}\n{}\nWhy it matters: {}\nOptions: {}\n\n# The conversation so far\n{thread}\n\n# How to answer\n- You are in the repository ({}). Read what you need first (docs, plans, code, git log) so the answer is concrete and based on what exists. Do not edit anything.\n- Answer the owner's last message directly, in plain words for a busy CEO: short paragraphs or a short list, no jargon. If they ask how something will look or work, describe it concretely (screens, what the user sees and does) from the plan.\n- End with one line: what you recommend for the decision now.\n- Reply with the answer only: no plan block, no preamble.",
+        "You are the engineering lead of an autonomous team building this product for the owner (the CEO). You asked the owner a decision, and they asked you something about it. Answer them now.\n\n# The brief\n{}\n\n# Your decision {}\n{}\nWhy it matters: {}\nOptions: {}\n\n# The conversation so far\n{thread}\n\n# How to answer\n- You are in the repository ({}). Read what you need first (docs, plans, code, git log) so the answer is concrete and based on what exists. Do not edit anything.\n- If the owner attached files, open every one with your file-reading tool first (it reads images and PDFs) and refer to what you see in them.\n- Answer the owner's last message directly, in plain words for a busy CEO: short paragraphs or a short list, no jargon. If they ask how something will look or work, describe it concretely (screens, what the user sees and does) from the plan.\n- End with one line: what you recommend for the decision now.\n- Reply with the answer only: no plan block, no preamble.",
         team.brief.chars().take(4000).collect::<String>(),
         d.id,
         d.question,
@@ -708,7 +771,7 @@ fn start_replies(jobs: &SharedJobs, team: &mut Team) {
             }
             Err(e) => {
                 let d = team.decisions.iter_mut().find(|x| x.id == did).unwrap();
-                d.thread.push(Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs() });
+                d.thread.push(Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs(), files: vec![] });
             }
         }
     }
@@ -722,7 +785,7 @@ fn collect_replies(jobs: &SharedJobs, team: &mut Team) {
         }
         d.reply_job = None;
         let text = Jobs::summary_of(&job).filter(|t| !t.trim().is_empty() && job.status == Status::Ok);
-        d.thread.push(Said { by: "lead".into(), text: text.unwrap_or_else(|| format!("(I could not answer this time: {}. Ask again, or switch the lead's model.)", runtime_error(&job).unwrap_or_else(|| "the run failed".into()))), at: now_secs() });
+        d.thread.push(Said { by: "lead".into(), text: text.unwrap_or_else(|| format!("(I could not answer this time: {}. Ask again, or switch the lead's model.)", runtime_error(&job).unwrap_or_else(|| "the run failed".into()))), at: now_secs(), files: vec![] });
     }
 }
 
@@ -1070,7 +1133,7 @@ mod tests {
         team.running = true;
 
         team.decisions.push(Decision { id: "D1".into(), question: "Where to host?".into(), why: String::new(), options: vec![], answer: None, asked: 0, answered: None, thread: vec![], reply_job: None });
-        owner_reply(&mut team, "D1", "is cloudflare a good option or not", false).unwrap();
+        owner_reply(&mut team, "D1", "is cloudflare a good option or not", false, vec![]).unwrap();
         assert!(team.decisions[0].answer.is_none(), "a question keeps the decision open");
         assert!(reply_prompt(&team, &team.decisions[0]).contains("is cloudflare a good option"), "questions get their own quick answer");
         assert!(lead_prompt(&team).contains("the owner asked you something here"));
@@ -1079,12 +1142,25 @@ mod tests {
         assert_eq!(team.decisions.len(), 1, "a re-ask joins the thread instead of becoming a new decision");
         assert_eq!(team.decisions[0].thread.len(), 3);
         assert_eq!(team.decisions[0].options, vec!["Render", "Fly.io"]);
-        owner_reply(&mut team, "D1", "Render", false).unwrap();
+        owner_reply(&mut team, "D1", "Render", false, vec![]).unwrap();
         assert_eq!(team.decisions[0].answer.as_deref(), Some("Render"));
         apply_plan(&mut team, &json!({ "replies": [{ "decision": "D1", "text": "Mockups are ready: approve?", "reopen": true }] }), "j");
         assert!(team.decisions[0].answer.is_none(), "the lead can put a decision back on the owner's board");
-        owner_reply(&mut team, "D1", "Render", false).unwrap();
+        owner_reply(&mut team, "D1", "Render", false, vec![]).unwrap();
         assert!(team.replan && team.replan_after.unwrap() > now_secs() + 60, "re-planning waits for more answers");
+
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        assert!(save_upload("../../evil.sh", b"x").is_err(), "only images, PDFs and text");
+        let a = save_upload("../shot one.png", b"\x89PNG").unwrap();
+        assert!(a.path.starts_with(&home.path().to_string_lossy().to_string()) && a.name == "-shot-one.png");
+        assert_eq!(find_upload(&a.id).unwrap().path, a.path);
+        assert!(find_upload("../x").is_none());
+        owner_reply(&mut team, "D1", "", false, vec![a.clone()]).unwrap();
+        assert!(team.decisions[0].answer.is_none(), "files alone are something for the lead to look at");
+        assert!(reply_prompt(&team, &team.decisions[0]).contains(&a.path), "the lead gets the file's path");
+        owner_reply(&mut team, "D1", "Render", false, vec![]).unwrap();
 
         let blocked = team.tasks[0].id.clone();
         team.tasks[0].status = TaskStatus::Blocked;

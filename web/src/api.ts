@@ -159,7 +159,8 @@ export type TeamTask = {
   created: number
   finished: number | null
 }
-export type Said = { by: "owner" | "lead" | "forge"; text: string; at: number }
+export type Attachment = { id: string; name: string; mime: string; size: number }
+export type Said = { by: "owner" | "lead" | "forge"; text: string; at: number; files?: Attachment[] }
 export type Decision = { id: string; question: string; why: string; options: string[]; answer: string | null; asked: number; answered: number | null; thread: Said[] }
 export type Note = { at: number; text: string; job: string | null }
 export type LiveJob = { status: Job["status"]; model: string | null; title: string; kind: string; last: string | null; started: number; ended: number | null }
@@ -186,3 +187,13 @@ export type Team = {
   pausedReason: string | null
   waitingFor: string[]
 }
+
+/** Uploads one file as raw bytes; returns the attachment to send with a message. */
+export async function uploadFile(file: File): Promise<Attachment> {
+  const res = await fetch(`/api/uploads?name=${encodeURIComponent(file.name || "pasted.png")}`, { method: "POST", body: file, headers: { "x-forge": "1", "content-type": "application/octet-stream" } })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((body as { error?: string }).error ?? `${res.status} ${res.statusText}`)
+  return body as Attachment
+}
+
+export const uploadUrl = (a: Attachment) => `/api/uploads/${a.id}/${encodeURIComponent(a.name)}`

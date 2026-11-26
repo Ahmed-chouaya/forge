@@ -800,11 +800,36 @@ struct Answer {
     /// Take the decision back to change the answer.
     #[serde(default)]
     reopen: bool,
+    /// Upload ids from /api/uploads.
+    #[serde(default)]
+    files: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
+}
+
+/// The owner attaches a file (raw bytes in the body); it is kept under ~/.forge/app/uploads for agents to read.
+async fn upload(Query(q): Query<UploadQuery>, body: axum::body::Bytes) -> ApiResult {
+    let a = tokio::task::spawn_blocking(move || team::save_upload(&q.name, &body)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?.map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({ "id": a.id, "name": a.name, "mime": a.mime, "size": a.size })))
+}
+
+async fn get_upload(UrlPath((uid, _name)): UrlPath<(String, String)>) -> Result<Response, ApiError> {
+    let a = team::find_upload(&uid).ok_or(ApiError(StatusCode::NOT_FOUND, "no such attachment".into()))?;
+    let bytes = tokio::fs::read(&a.path).await.map_err(|_| ApiError(StatusCode::NOT_FOUND, "no such attachment".into()))?;
+    let mime: &'static str = team::attachment_mime(&a.name).unwrap_or("application/octet-stream");
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=86400"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")], bytes).into_response())
 }
 
 async fn answer_decision(UrlPath((id, did)): UrlPath<(usize, String)>, Json(body): Json<Answer>) -> ApiResult {
     let root = root_str(&repo(id)?);
-    team::with_team(&root, |t| if body.reopen { team::reopen(t, &did) } else { team::owner_reply(t, &did, &body.answer, body.ask) })?;
+    let mut files = vec![];
+    for f in &body.files {
+        files.push(team::find_upload(f).ok_or(ApiError(StatusCode::BAD_REQUEST, format!("unknown attachment {f}: upload it again")))?);
+    }
+    team::with_team(&root, |t| if body.reopen { team::reopen(t, &did) } else { team::owner_reply(t, &did, &body.answer, body.ask, files) })?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -965,6 +990,8 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/models", get(models_api))
         .route("/api/projects", post(create_project))
         .route("/api/repos/{id}/files/{*path}", get(repo_file))
+        .route("/api/uploads", post(upload).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
+        .route("/api/uploads/{uid}/{name}", get(get_upload))
         .route("/api/repos/{id}/team", get(get_team).post(create_team).put(update_team))
         .route("/api/repos/{id}/team/meeting", post(team_meeting))
         .route("/api/repos/{id}/team/decisions/{did}", post(answer_decision))

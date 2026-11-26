@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { Badge, Button, Card, Input, Switch, Textarea, cn } from "../pyre"
-import { api, post, put, type Decision, type Models, type Team as TeamT, type TeamTask } from "../api"
+import { api, post, put, uploadFile, uploadUrl, type Attachment, type Decision, type Models, type Team as TeamT, type TeamTask } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
 import { Empty, ErrorNote, JobLog, ago } from "../ui/bits"
@@ -65,20 +65,69 @@ function Thread({ d }: { d: Decision }) {
       {d.thread.map((m, i) => (
         <li key={i} className="grid gap-0.5">
           <span className={cn("text-[11px] uppercase", m.by === "lead" ? "text-spark" : "text-muted")}>{m.by === "lead" ? "Lead" : m.by === "forge" ? "Forge" : "You"} · {ago(m.at)}</span>
-          {m.by === "owner" ? <p className="text-sm whitespace-pre-wrap">{m.text}</p> : <Markdown text={m.text} />}
+          {m.text && (m.by === "owner" ? <p className="text-sm whitespace-pre-wrap">{m.text}</p> : <Markdown text={m.text} />)}
+          {(m.files ?? []).length > 0 && <Files files={m.files!} />}
         </li>
       ))}
     </ul>
   )
 }
 
+function Files({ files, onRemove }: { files: Attachment[]; onRemove?: (id: string) => void }) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {files.map((f) => (
+        <span key={f.id} className="relative grid gap-1 border border-line bg-bg p-1.5">
+          <a href={uploadUrl(f)} target="_blank" rel="noreferrer" className="grid gap-1 focus-visible:outline-2 focus-visible:outline-flame" title={f.name}>
+            {f.mime.startsWith("image/") ? <img src={uploadUrl(f)} alt={f.name} className="max-h-40 max-w-60 object-contain" /> : <span className="px-2 py-3 text-xs text-spark">{f.mime === "application/pdf" ? "PDF" : "TEXT"}</span>}
+            <span className="max-w-60 truncate text-[11px] text-muted">{f.name} · {Math.max(1, Math.round(f.size / 1024))} KB</span>
+          </a>
+          {onRemove && <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onRemove(f.id)} className="absolute top-1 right-1 border border-line bg-bg px-1.5 text-xs text-muted hover:text-danger focus-visible:outline-2 focus-visible:outline-flame">×</button>}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+/** Paste, drop or pick files; they upload at once and are sent with the next message. */
+function useAttachments() {
+  const [files, setFiles] = useState<Attachment[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const add = async (list: FileList | File[]) => {
+    const picked = [...list]
+    if (!picked.length) return
+    setBusy(true)
+    setError(null)
+    try {
+      for (const f of picked) {
+        const a = await uploadFile(f)
+        setFiles((prev) => [...prev, a])
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { files, busy, error, add, remove: (id: string) => setFiles((f) => f.filter((x) => x.id !== id)), clear: () => setFiles([]) }
+}
+
 function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; reload: () => void }) {
   const [text, setText] = useState("")
+  const [dragging, setDragging] = useState(false)
   const { error, act } = useAct(reload)
-  const send = (answer: string, ask = false) => act(async () => { await post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer, ask }); setText("") })
+  const att = useAttachments()
+  const send = (answer: string, ask = false) => act(async () => { await post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer, ask, files: att.files.map((f) => f.id) }); setText(""); att.clear() })
+  const ready = Boolean(text.trim()) || att.files.length > 0
   const waiting = d.thread?.at(-1)?.by === "owner"
   return (
-    <div className="grid gap-3 border border-ember/60 bg-ember/5 p-4">
+    <div
+      className={cn("grid gap-3 border bg-ember/5 p-4", dragging ? "border-flame" : "border-ember/60")}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true) } }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragging(false); void att.add(e.dataTransfer.files) } }}
+    >
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm text-ink">{d.question}</p>
         <span className="shrink-0 text-xs text-muted">{d.id} · {ago(d.asked)}</span>
@@ -91,12 +140,24 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
           {d.options.map((o) => <Button key={o} size="sm" variant="secondary" onClick={() => void send(o)}>{o}</Button>)}
         </div>
       )}
-      <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void send(text) }}>
-        <Input className="min-w-48 flex-1" aria-label={`Answer or ask about ${d.id}`} placeholder="Your answer, or a question for the lead" value={text} onChange={(e) => setText(e.target.value)} />
-        <Button type="submit" size="sm" variant="secondary" disabled={!text.trim()}>Answer</Button>
-        <Button size="sm" variant="ghost" disabled={!text.trim()} onClick={() => void send(text, true)}>Ask the lead</Button>
+      {att.files.length > 0 && <Files files={att.files} onRemove={att.remove} />}
+      <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (ready) void send(text) }}>
+        <Input
+          className="min-w-48 flex-1"
+          aria-label={`Answer or ask about ${d.id}`}
+          placeholder="Your answer, or a question for the lead (paste or drop screenshots and files here)"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void att.add(e.clipboardData.files) } }}
+        />
+        <label className="inline-flex h-8 cursor-pointer items-center border border-line px-3 font-display text-[11px] uppercase transition-colors hover:border-flame hover:text-flame focus-within:outline-2 focus-within:outline-flame">
+          {att.busy ? "Uploading…" : "Attach"}
+          <input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,.txt,.md,.csv,.json,.log" className="sr-only" onChange={(e) => { if (e.target.files) void att.add(e.target.files); e.target.value = "" }} />
+        </label>
+        <Button type="submit" size="sm" variant="secondary" disabled={!ready || att.busy}>Answer</Button>
+        <Button size="sm" variant="ghost" disabled={!ready || att.busy} onClick={() => void send(text, true)}>Ask the lead</Button>
       </form>
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? att.error} />
     </div>
   )
 }

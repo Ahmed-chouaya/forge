@@ -9,7 +9,7 @@ fn file() -> PathBuf {
     forge_home().join("app/remote.json")
 }
 
-fn random_hex(bytes: usize) -> String {
+pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_err() {
         panic!("no randomness source");
