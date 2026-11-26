@@ -12,8 +12,8 @@ const columns: { title: string; statuses: TeamTask["status"][] }[] = [
   { title: "To do", statuses: ["todo"] },
   { title: "Building", statuses: ["working"] },
   { title: "Checking", statuses: ["verifying", "merging", "review"] },
-  { title: "Done", statuses: ["done"] },
-  { title: "Stuck", statuses: ["blocked", "cancelled"] },
+  { title: "Stuck", statuses: ["blocked"] },
+  { title: "Done", statuses: ["done", "cancelled"] },
 ]
 
 const statusTone = (s: TeamTask["status"]) => (s === "done" ? "success" : s === "blocked" ? "danger" : s === "working" || s === "verifying" || s === "merging" ? "fire" : "neutral")
@@ -119,6 +119,19 @@ function AnsweredDecisions({ list }: { list: Decision[] }) {
   )
 }
 
+/** Why a task is stuck, in one plain sentence. */
+function stuckReason(task: TeamTask): string {
+  const last = [...task.verdicts].reverse().find((v) => !v.pass)
+  if (!last) return "The verifier could not give a verdict."
+  if (last.by === "gate" && /CONFLICT|conflict/.test(last.notes)) return "It could not be merged: it conflicts with work already on main."
+  if (last.by === "gate") return "Forge's own checks refused to merge it."
+  if (last.by === "runtime") return "Its agent stopped before finishing."
+  const fails = task.verdicts.filter((v) => !v.pass && v.by === "verifier").length
+  return `The verifier rejected it${fails > 1 ? ` ${fails} times` : ""}, each time for the problems below.`
+}
+
+const byLabel: Record<string, string> = { verifier: "verifier", gate: "forge's merge check", runtime: "agent run" }
+
 function TaskCard({ repoId, task, team, selected }: { repoId: number; task: TeamTask; team: TeamT; selected: boolean }) {
   const live = task.status === "verifying" && task.verifyJob ? team.jobs[task.verifyJob] : task.workerJob ? team.jobs[task.workerJob] : undefined
   const waiting = task.status === "todo" && task.deps.some((d) => team.tasks.find((t) => t.id === d)?.status !== "done")
@@ -128,7 +141,10 @@ function TaskCard({ repoId, task, team, selected }: { repoId: number; task: Team
         <span>{task.id}</span>
         <span className="flex gap-1">
           {task.kind === "setup" && <Badge>setup</Badge>}
-          {task.attempts > 0 && <Badge tone={task.attempts >= team.maxAttempts ? "danger" : "neutral"}>try {Math.min(task.attempts + 1, team.maxAttempts)}/{team.maxAttempts}</Badge>}
+          {task.status === "cancelled" ? <Badge>{task.replacedBy ? `→ ${task.replacedBy}` : "cancelled"}</Badge>
+            : task.status === "done" ? (task.attempts > 0 && <Badge>{task.attempts + 1} tries</Badge>)
+            : task.status === "blocked" ? <Badge tone="danger">{team.maxAttempts}/{team.maxAttempts} tries used</Badge>
+            : task.attempts > 0 && <Badge>try {task.attempts + 1} of {team.maxAttempts}</Badge>}
         </span>
       </span>
       <span className="text-sm leading-snug [overflow-wrap:anywhere]">{task.title}</span>
@@ -137,6 +153,8 @@ function TaskCard({ repoId, task, team, selected }: { repoId: number; task: Team
       {task.status === "merging" && <span className="text-xs text-flame">forge is checking and merging</span>}
       {task.status === "review" && <span className="text-xs text-flame">passed: waits for your review</span>}
       {waiting && <span className="text-xs text-muted">after {task.deps.join(", ")}</span>}
+      {task.status === "blocked" && <span className="text-xs text-danger">{stuckReason(task)}</span>}
+      {task.note && <span className="text-xs text-muted">{task.note}</span>}
     </a>
   )
 }
@@ -147,6 +165,14 @@ function TaskDetail({ repoId, task, team, reload }: { repoId: number; task: Team
   const action = (a: string) => act(() => post(`/api/repos/${repoId}/team/tasks/${encodeURIComponent(task.id)}`, { action: a, note }))
   return (
     <Card title={`${task.id} · ${task.title}`} action={<Badge tone={statusTone(task.status)}>{task.status}</Badge>}>
+      {task.note && <p className="border-l-2 border-line-strong pl-3 text-sm text-muted">{task.note}{task.replacedBy && <> <a className="text-flame underline" href={href.repo(repoId, "team", task.replacedBy)}>Open {task.replacedBy}</a></>}</p>}
+      {task.status === "blocked" && (
+        <div className="grid gap-2 border border-danger/50 bg-danger/10 p-3">
+          <span className="text-xs font-bold text-danger uppercase">Why it's stuck</span>
+          <p className="text-sm text-ink">{stuckReason(task)} After {team.maxAttempts} tries forge stops and asks: the lead usually re-plans it, or you decide below.</p>
+          {task.feedback && <div className="max-h-64 overflow-auto border-t border-danger/30 pt-2"><Markdown text={task.feedback} /></div>}
+        </div>
+      )}
       {task.description && <Markdown text={task.description} />}
       {task.acceptance.length > 0 && (
         <div className="grid gap-1">
@@ -162,7 +188,7 @@ function TaskDetail({ repoId, task, team, reload }: { repoId: number; task: Team
             <details key={i} className="border border-line" open={i === 0 && !v.pass}>
               <summary className="flex min-h-9 cursor-pointer items-center gap-2 px-3 py-1 text-xs select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">
                 <Badge tone={v.pass ? "success" : "danger"}>{v.pass ? "pass" : "fail"}</Badge>
-                <span>{v.by}</span>
+                <span>{v.attempt ? `try ${v.attempt} · ` : ""}{byLabel[v.by] ?? v.by}</span>
                 <span className="text-muted">{ago(v.at)}</span>
               </summary>
               <div className="max-h-80 overflow-auto border-t border-line p-3"><Markdown text={v.notes || "(no notes)"} /></div>
@@ -188,14 +214,14 @@ function TaskDetail({ repoId, task, team, reload }: { repoId: number; task: Team
           })}
         </div>
       )}
-      {(task.status === "blocked" || task.status === "cancelled" || task.status === "todo") && (
+      {(task.status === "blocked" || task.status === "todo" || (task.status === "cancelled" && !task.replacedBy)) && (
         <div className="grid gap-2 border-t border-line pt-4">
-          {task.status === "blocked" && task.feedback && <pre className="max-h-48 overflow-auto border border-danger/50 bg-danger/10 p-3 text-xs whitespace-pre-wrap text-danger">{task.feedback}</pre>}
-          {task.status !== "todo" && <Textarea label="Note for the next attempt (optional)" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />}
+          {task.status !== "todo" && <Textarea label="Note for the worker (optional)" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What to do differently this time" />}
           <div className="flex flex-wrap gap-2">
             {task.status !== "todo" && <Button size="sm" variant="secondary" onClick={() => void action("retry")}>Try again</Button>}
             {task.status !== "cancelled" && <Button size="sm" variant="ghost" onClick={() => void action("cancel")}>Cancel task</Button>}
           </div>
+          <p className="text-xs text-muted">{task.status !== "todo" ? `Try again gives it ${team.maxAttempts} new tries in the same worktree, with your note. ` : ""}{task.status !== "cancelled" ? "Cancel drops it; the lead plans around it." : ""}</p>
         </div>
       )}
       {task.status === "review" && task.workerJob && <p className="text-sm text-muted">Auto-merge is off: review it in <a className="text-flame underline" href={href.repo(repoId, "agents", task.workerJob)}>Agents</a>.</p>}
@@ -245,7 +271,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
       <Card title="Team" action={<Badge tone={team.running ? "fire" : team.done ? "success" : "neutral"}>{state}</Badge>}>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <p className="text-sm text-muted">
-            <span className="text-ink tabular-nums">{team.runningAgents}</span>/{team.maxAgents} agents working · <span className="text-ink tabular-nums">{done}</span> of {team.tasks.filter((t) => t.status !== "cancelled").length} tasks done · ${team.costUsd.toFixed(2)} · {(team.tokens / 1000).toFixed(0)}k tokens
+            <span className="text-ink tabular-nums">{team.runningAgents}</span>/{team.maxAgents} agents working · <span className="text-ink tabular-nums">{done}</span> of {team.tasks.filter((t) => t.status !== "cancelled").length} tasks done · ${team.costUsd.toFixed(2)}{team.tokens > 0 ? ` · ${(team.tokens / 1000).toFixed(0)}k tokens` : ""}
           </p>
           <div className="flex flex-wrap gap-2">
             {team.running ? (

@@ -752,8 +752,12 @@ async fn task_action(State(jobs): State<SharedJobs>, UrlPath((id, tid)): UrlPath
                 if !matches!(task.status, team::TaskStatus::Blocked | team::TaskStatus::Cancelled) {
                     anyhow::bail!("only blocked or cancelled tasks can be retried");
                 }
+                if let Some(r) = &task.replaced_by {
+                    anyhow::bail!("{tid} was replaced by {r}: its work continues there");
+                }
                 task.status = team::TaskStatus::Todo;
                 task.attempts = 0;
+                task.note = None;
                 task.verify_tries = 0;
                 if !body.note.trim().is_empty() {
                     task.feedback = Some(format!("The owner says: {}

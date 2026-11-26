@@ -39,6 +39,9 @@ pub struct Verdict {
     pub notes: String,
     #[serde(default)]
     pub job: Option<String>,
+    /// Which worker run this verdict judged (1 = the first), counted across the owner's retries.
+    #[serde(default)]
+    pub attempt: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,6 +77,12 @@ pub struct Task {
     /// The last session could not be resumed: the next attempt starts a fresh one (in the same worktree).
     #[serde(default)]
     pub fresh_session: bool,
+    /// The task the lead created to take this one over.
+    #[serde(default)]
+    pub replaced_by: Option<String>,
+    /// One plain sentence for the board ("main already has this work").
+    #[serde(default)]
+    pub note: Option<String>,
     pub created: i64,
     #[serde(default)]
     pub finished: Option<i64>,
@@ -384,14 +393,14 @@ Questions still waiting for the owner (keep the team busy with work that does no
 - If the repository has no code or no checks yet, the first task must have "kind": "setup": choose the stack, scaffold the project, and configure forge.json "checks" (typecheck, lint, tests, whatever fits the stack) and "verifiers" (for a web app: {{"name":"browser","kind":"browser"}} plus "dev": {{"command": ..., "url": ...}} and features.json entries for each screen), so every later task is checked. Every other task depends on it.
 - Ask the owner only about decisions that are expensive to reverse (architecture, data model, paid services, product direction the brief leaves open). Never ask about things you can decide.
 - Every decision listed above already exists. Never ask it again as a new question. When the owner asked you something about a decision, answer it in "replies" (plainly, with your recommendation); to refine or reopen a decision, reply in its thread, optionally with new "options".
-- Re-plan freely: cancel tasks that no longer make sense; split tasks that failed repeatedly.
+- Re-plan freely: cancel tasks that no longer make sense; split tasks that failed repeatedly. When a new task takes over a stuck or obsolete one, list it in "replaces" so the board closes the old one.
 
 # Your answer
 Write a short report for the owner first (progress, what the team does next, risks), then end with exactly one fenced block:
 
 ```forge-plan
 {{"report": "the report for the owner, in markdown",
- "tasks": [{{"key": "short-key", "title": "...", "description": "what and why, enough context for a fresh agent", "acceptance": ["checkable criterion", "..."], "deps": ["T3 or another key from this list"], "kind": "agent"}}],
+ "tasks": [{{"key": "short-key", "title": "...", "description": "what and why, enough context for a fresh agent", "acceptance": ["checkable criterion", "..."], "deps": ["T3 or another key from this list"], "kind": "agent", "replaces": ["T4 when this task takes over a stuck or obsolete task"]}}],
  "cancel": ["T5"],
  "questions": [{{"question": "a NEW decision only", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
  "replies": [{{"decision": "D4", "text": "your answer to the owner's question in that decision's thread", "options": ["optional new choices"]}}],
@@ -426,7 +435,7 @@ fn task_text(team: &Team, t: &Task) -> String {
 fn verifier_prompt(team: &Team, t: &Task, worker: &Job) -> String {
     let base = worker.base_branch.clone().unwrap_or_else(|| "main".into());
     format!(
-        "You are the independent verifier on an autonomous team. A worker says it finished the task below on branch {branch}, in the git worktree {dir} (your working directory; stay in it). Do not trust its summary: check the work yourself.\n\n{task}\n\nThe worker's summary:\n{summary}\n\nWhat to do (read-only: do not edit, commit or fix anything):\n1. Read the change: `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`.\n2. Run `forge check` and `forge verify --changed`, and the project's tests if it has them. Open the evidence (screenshots, logs) forge saves.\n3. Check every acceptance criterion against the running app or tests, not against the code alone.\n4. Look for what a reviewer would reject: broken existing behaviour, hard-coded or faked results, skipped or deleted tests, disabled checks, missing error handling, work left uncommitted, unrelated changes.\n\nEnd with the problems as a bullet list (what is wrong and how to fix it; empty if none), then a final line that is exactly `VERDICT: PASS` or `VERDICT: FAIL`. Fail only for real problems against the task or the codebase, not for taste.",
+        "You are the independent verifier on an autonomous team. A worker says it finished the task below on branch {branch}, in the git worktree {dir} (your working directory; stay in it). Do not trust its summary: check the work yourself.\n\n{task}\n\nThe worker's summary:\n{summary}\n\nWhat to do (read-only: do not edit, commit or fix anything):\n1. Read the change: `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`.\n2. Run `forge check` and `forge verify --changed`, and the project's tests if it has them. Open the evidence (screenshots, logs) forge saves.\n3. Check every acceptance criterion against the running app or tests, not against the code alone.\n4. Look for what a reviewer would reject: broken existing behaviour, hard-coded or faked results, skipped or deleted tests, disabled checks, missing error handling, work left uncommitted, unrelated changes.\n\nEnd with the problems as a bullet list (what is wrong and how to fix it; empty if none), then a final line that is exactly `VERDICT: PASS` or `VERDICT: FAIL`. Fail only when an acceptance criterion is not met or something is broken or contradictory. Approximate guidance (\"roughly 300 lines\", \"about\") is not a hard limit, and taste or small nits are not failures: list them as notes and pass.",
         branch = worker.branch.clone().unwrap_or_default(),
         dir = worker.worktree.clone().unwrap_or_default(),
         task = task_text(team, t),
@@ -513,7 +522,8 @@ fn start_verifier(jobs: &SharedJobs, team: &mut Team, tid: &str) {
 fn reject(team: &mut Team, tid: &str, by: &str, notes: String, job: Option<String>) {
     let max = team.max_attempts;
     let Some(t) = team.task_mut(tid) else { return };
-    t.verdicts.push(Verdict { at: now_secs(), by: by.into(), pass: false, notes: notes.clone(), job });
+    let attempt = worker_runs(t);
+    t.verdicts.push(Verdict { at: now_secs(), by: by.into(), pass: false, notes: notes.clone(), job, attempt });
     t.attempts += 1;
     t.verify_job = None;
     t.verify_tries = 0;
@@ -555,7 +565,14 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
         let deps: Vec<String> = strs(&t["deps"]).into_iter().filter_map(|d| keys.iter().find(|(k, _)| *k == d).map(|(_, id)| id.clone()).or_else(|| known.contains(&d).then_some(d))).filter(|d| *d != id).collect();
         let kind = if t["kind"] == "setup" { "setup" } else { "agent" };
-        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, fresh_session: false, created: now_secs(), finished: None });
+        for old in strs(&t["replaces"]) {
+            if let Some(o) = team.tasks.iter_mut().find(|x| x.id == old && matches!(x.status, TaskStatus::Todo | TaskStatus::Blocked | TaskStatus::Cancelled)) {
+                o.status = TaskStatus::Cancelled;
+                o.replaced_by = Some(id.clone());
+                o.note = Some(format!("Replaced by {id}: the lead re-planned this work."));
+            }
+        }
+        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, fresh_session: false, replaced_by: None, note: None, created: now_secs(), finished: None });
         added += 1;
     }
     let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
@@ -612,6 +629,18 @@ fn finished(job: &Option<Job>) -> bool {
 /// The runtime refused to resume the session (it never existed, or belongs to another runtime): a forge problem, not the model's.
 fn session_lost(job: &Job) -> bool {
     job.status == Status::Failed && job.lines.iter().rev().take(8).any(|l| l.contains("No conversation found") || l.contains("--resume requires") || l.to_lowercase().contains("session not found"))
+}
+
+fn worker_runs(t: &Task) -> u32 {
+    t.jobs.iter().filter(|j| !j.ends_with("-verify-agent")).count() as u32
+}
+
+/// The worker's branch holds nothing its base branch does not already have (another task landed the same work).
+fn nothing_to_merge(w: &Job) -> bool {
+    let (Some(wt), Some(base)) = (w.worktree.as_deref(), w.base_branch.as_deref()) else { return false };
+    let dir = Path::new(wt);
+    let clean = crate::store::git(dir, &["status", "--porcelain"]).is_some_and(|s| s.is_empty());
+    clean && std::process::Command::new("git").args(["diff", "--quiet", base, "HEAD"]).current_dir(dir).status().is_ok_and(|s| s.success())
 }
 
 fn take_switch(team: &mut Team, job: &str) -> bool {
@@ -702,6 +731,13 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                         task.status = TaskStatus::Todo;
                         task.fresh_session = true;
                         team.event(format!("{tid}: its previous session could not be resumed; it continues in a new session in the same worktree"), Some(&w.id));
+                    } else if w.status == Status::Ok && nothing_to_merge(&w) {
+                        let task = team.task_mut(&tid).unwrap();
+                        task.status = TaskStatus::Done;
+                        task.finished = Some(now_secs());
+                        task.note = Some(format!("Nothing to merge: {} already has this work.", w.base_branch.clone().unwrap_or_else(|| "main".into())));
+                        let _ = jobs.discard(&w.id);
+                        team.event(format!("{tid} is done: its branch adds nothing that main does not already have"), Some(&w.id));
                     } else if w.status == Status::Ok {
                         team.task_mut(&tid).unwrap().status = TaskStatus::Verifying;
                     } else {
@@ -733,7 +769,8 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                             let notes = Jobs::summary_of(&v).unwrap_or_default();
                             let task = team.task_mut(&tid).unwrap();
                             if task.status != TaskStatus::Merging {
-                                task.verdicts.push(Verdict { at: now_secs(), by: "verifier".into(), pass: true, notes, job: Some(v.id.clone()) });
+                                let attempt = worker_runs(task);
+                                task.verdicts.push(Verdict { at: now_secs(), by: "verifier".into(), pass: true, notes, job: Some(v.id.clone()), attempt });
                             }
                             if team.auto_merge {
                                 team.task_mut(&tid).unwrap().status = TaskStatus::Merging;
@@ -825,7 +862,8 @@ fn merge(jobs: &SharedJobs, repo: &str, m: Merge) {
                 let task = team.task_mut(&m.task).unwrap();
                 task.status = TaskStatus::Done;
                 task.finished = Some(now_secs());
-                task.verdicts.push(Verdict { at: now_secs(), by: "gate".into(), pass: true, notes: msg.clone(), job: Some(m.job.clone()) });
+                let attempt = worker_runs(task);
+                task.verdicts.push(Verdict { at: now_secs(), by: "gate".into(), pass: true, notes: msg.clone(), job: Some(m.job.clone()), attempt });
                 team.merged_since_lead += 1;
                 team.event(format!("{} merged: {msg}", m.task), Some(&m.job));
             }
@@ -949,6 +987,13 @@ mod tests {
         assert_eq!(team.decisions[0].options, vec!["Render", "Fly.io"]);
         owner_reply(&mut team, "D1", "Render", false).unwrap();
         assert_eq!(team.decisions[0].answer.as_deref(), Some("Render"));
+
+        let blocked = team.tasks[0].id.clone();
+        team.tasks[0].status = TaskStatus::Blocked;
+        apply_plan(&mut team, &json!({ "tasks": [{ "title": "Take over", "replaces": [blocked.clone()] }] }), "j");
+        assert_eq!(team.tasks[0].status, TaskStatus::Cancelled);
+        assert!(team.tasks[0].replaced_by.is_some() && team.tasks[0].note.as_deref().unwrap().starts_with("Replaced by"));
+        team.tasks[0].status = TaskStatus::Todo;
 
         reject(&mut team, "T1", "verifier", "broken".into(), None);
         assert_eq!(team.tasks[0].status, TaskStatus::Todo);

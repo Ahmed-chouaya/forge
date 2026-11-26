@@ -138,7 +138,7 @@ export const evidenceUrl = (repo: number, run: string, feature: string, file: st
 export type ModelOption = { ref: string; runtime: "claude" | "opencode"; label: string; free?: boolean }
 export type Models = { lead: string; worker: string; verifier: string }
 export type TaskStatus = "todo" | "working" | "verifying" | "merging" | "review" | "done" | "blocked" | "cancelled"
-export type Verdict = { at: number; by: string; pass: boolean; notes: string; job: string | null }
+export type Verdict = { at: number; by: string; pass: boolean; notes: string; job: string | null; attempt?: number }
 export type TeamTask = {
   id: string
   title: string
@@ -153,6 +153,8 @@ export type TeamTask = {
   jobs: string[]
   verdicts: Verdict[]
   feedback: string | null
+  replacedBy?: string | null
+  note?: string | null
   created: number
   finished: number | null
 }

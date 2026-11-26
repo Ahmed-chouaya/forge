@@ -3,7 +3,7 @@ import type { ReactNode } from "react"
 function inline(text: string): ReactNode[] {
   return text.split(/(\*\*(?:[^*]|\*(?!\*))+\*\*|`[^`]+`)/g).map((part, i) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) return <strong key={i} className="text-ink">{inline(part.slice(2, -2))}</strong>
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) return <code key={i} className="border border-line bg-surface-2 px-1 text-[0.92em] text-spark">{part.slice(1, -1)}</code>
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) return <code key={i} className="border border-line bg-surface-2 px-1 text-[0.92em] text-spark [overflow-wrap:anywhere]">{part.slice(1, -1)}</code>
     return part
   })
 }
@@ -29,5 +29,5 @@ export function Markdown({ text }: { text: string }) {
     else para.push(line.trim())
   }
   flush()
-  return <div className="grid gap-3 text-sm leading-relaxed text-ink/90">{blocks}</div>
+  return <div className="grid min-w-0 gap-3 text-sm leading-relaxed text-ink/90 [overflow-wrap:anywhere]">{blocks}</div>
 }
