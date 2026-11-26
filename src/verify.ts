@@ -2,7 +2,8 @@ import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
-import { loadConfig, loadDotenv, loadFeatures, writeJson, type Feature, type ForgeConfig, type Step } from "./config.ts";
+import { createServer, type AddressInfo } from "node:net";
+import { loadConfig, loadDotenv, loadFeatures, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step } from "./config.ts";
 import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
 import { getPack } from "./packs.ts";
 
@@ -42,18 +43,47 @@ async function reachable(url: string): Promise<boolean> {
   }
 }
 
-async function ensureServer(root: string, config: ForgeConfig): Promise<ChildProcess | null> {
-  if (await reachable(config.dev.url)) return null;
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const port = (srv.address() as AddressInfo).port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function startOn(root: string, config: ForgeConfig): Promise<ChildProcess | null> {
   console.log(`starting dev server: ${config.dev.command}`);
   const child = spawn("sh", ["-c", config.dev.command], { cwd: root, detached: true, stdio: "ignore" });
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`dev server exited with code ${child.exitCode}`);
+    if (child.exitCode !== null) return null;
     if (await reachable(config.dev.url)) return child;
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 500));
   }
   stopServer(child);
   throw new Error(`dev server not reachable at ${config.dev.url} after 180s`);
+}
+
+/**
+ * Reuses a running dev server at the configured URL. In an agent's worktree (FORGE_DEV_PORT set) a server already on that
+ * port belongs to someone else, so forge never reuses it: it picks a free port right before starting, and retries on a new
+ * port when the server exits early because the port was taken in between.
+ */
+export async function ensureServer(root: string, config: ForgeConfig): Promise<{ server: ChildProcess | null; config: ForgeConfig }> {
+  const isolated = Boolean(process.env.FORGE_DEV_PORT);
+  if (!isolated && (await reachable(config.dev.url))) return { server: null, config };
+  let current = isolated && (await reachable(config.dev.url)) ? withPortOverride(config, String(await freePort())) : config;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const server = await startOn(root, current);
+    if (server) return { server, config: current };
+    if (!isolated) throw new Error("dev server exited before it answered: run its command by hand to see why");
+    console.log(`dev server exited early (port ${new URL(current.dev.url).port} taken?), retrying on a new port`);
+    current = withPortOverride(config, String(await freePort()));
+  }
+  throw new Error("dev server exited early three times: run its command by hand to see why");
 }
 
 function stopServer(child: ChildProcess | null) {
@@ -195,11 +225,11 @@ export function selectFeatures(all: Feature[], ids: string[], affected: ((f: Fea
 
 export async function verify(root: string, opts: { ids: string[]; changedBase?: string }) {
   const started = Date.now();
-  const config = loadConfig(root);
-  const pack = getPack(config.pack);
+  const configured = loadConfig(root);
+  const pack = getPack(configured.pack);
   let affected: ((f: Feature) => boolean) | null = null;
   if (opts.changedBase) {
-    const files = pack.affectedFiles(root, config, changedFiles(root, opts.changedBase));
+    const files = pack.affectedFiles(root, configured, changedFiles(root, opts.changedBase));
     affected = (f) => pack.featureAffected(f, files);
   }
   const features = selectFeatures(loadFeatures(root), opts.ids, affected);
@@ -207,7 +237,7 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
   if (!features.length) throw new Error("no runnable features selected (check features.json)");
   const id = newRunId("verify");
   const dir = join(evidenceDir(root), id);
-  const server = await ensureServer(root, config);
+  const { server, config } = await ensureServer(root, configured);
   const browser = await chromium.launch();
   const results: FeatureResult[] = [];
   try {

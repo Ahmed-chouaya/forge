@@ -571,13 +571,54 @@ pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Resu
     }
     for m in modules {
         let (src, dst) = (root.join(&m), wt.join(&m));
-        if src.is_dir() && !dst.exists() && wt.join(Path::new(&m).parent().unwrap_or(Path::new(""))).is_dir() {
-            let ok = std::process::Command::new("cp").arg("-al").arg(&src).arg(&dst).status().is_ok_and(|s| s.success());
-            log(format!("  {} {m}", if ok { "linked" } else { "could not link" }));
+        if src.is_dir() && !dst.exists() && dst.parent().is_some_and(|p| p.is_dir()) {
+            log(format!("  {} {m}", match clone_dir(&src, &dst, true) {
+                Clone::Reflink => "copied (copy-on-write)",
+                Clone::Hardlink => "linked (hard links: this disk cannot copy-on-write)",
+                Clone::Failed => "could not copy",
+            }));
+        }
+    }
+    for cache in build_caches(root) {
+        let (src, dst) = (root.join(&cache), wt.join(&cache));
+        if src.is_dir() && !dst.exists() {
+            match clone_dir(&src, &dst, false) {
+                Clone::Reflink => log(format!("  copied {cache} build cache (copy-on-write)")),
+                _ => log(format!("  skipped {cache}: this disk cannot copy-on-write and a full copy would be slow")),
+            }
         }
     }
     log(format!("● dev server port {}", ws.port.unwrap_or(0)));
     Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Clone {
+    Reflink,
+    Hardlink,
+    Failed,
+}
+
+/// Copy-on-write copy (instant on btrfs/XFS, and the copy is independent); else hard links if allowed; never a slow full copy.
+pub fn clone_dir(src: &Path, dst: &Path, allow_hardlink: bool) -> Clone {
+    let run = |flag: &str| std::process::Command::new("cp").arg(flag).arg("--no-target-directory").arg(src).arg(dst).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let reflink = std::process::Command::new("cp").args(["-a", "--reflink=always", "--no-target-directory"]).arg(src).arg(dst).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if reflink {
+        return Clone::Reflink;
+    }
+    let _ = std::fs::remove_dir_all(dst);
+    if allow_hardlink && run("-al") {
+        return Clone::Hardlink;
+    }
+    let _ = std::fs::remove_dir_all(dst);
+    Clone::Failed
+}
+
+/// Extra ignored folders to carry into a new worktree (forge.json `worktree.copy`). Nothing by default: measured on a
+/// Next.js 16 app, a copied `.next` made the first verify about twice as slow, because its cache is tied to the original path.
+fn build_caches(root: &Path) -> Vec<String> {
+    let config = read_json(&root.join("forge.json")).unwrap_or_else(|_| json!({}));
+    config["worktree"]["copy"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(String::from)).filter(|p| !p.contains("..") && !p.starts_with('/')).collect()).unwrap_or_default()
 }
 
 pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: bool) {
@@ -692,6 +733,38 @@ mod tests {
     fn git_in(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
         assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    }
+
+    #[test]
+    fn clone_dir_copies_are_independent_and_never_slow() {
+        let base = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = tempfile::tempdir_in(&base).unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("a")).unwrap();
+        std::fs::write(src.join("a/f.js"), "original").unwrap();
+        let dst = dir.path().join("dst");
+        match clone_dir(&src, &dst, false) {
+            Clone::Reflink => {
+                std::fs::write(dst.join("a/f.js"), "changed by an agent").unwrap();
+                assert_eq!(std::fs::read_to_string(src.join("a/f.js")).unwrap(), "original");
+            }
+            other => {
+                assert_eq!(other, Clone::Failed);
+                assert!(!dst.exists(), "a failed clone leaves nothing behind");
+            }
+        }
+        let linked = dir.path().join("linked");
+        assert_ne!(clone_dir(&src, &linked, true), Clone::Failed);
+        assert_eq!(std::fs::read_to_string(linked.join("a/f.js")).unwrap(), "original");
+    }
+
+    #[test]
+    fn build_caches_come_only_from_config() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(&dir.path().join("forge.json"), &json!({ "pack": "ts-web" })).unwrap();
+        assert!(build_caches(dir.path()).is_empty());
+        write_json(&dir.path().join("forge.json"), &json!({ "pack": "ts-web", "worktree": { "copy": [".turbo", "../escape", "/abs"] } })).unwrap();
+        assert_eq!(build_caches(dir.path()), vec![".turbo"]);
     }
 
     #[test]
