@@ -403,7 +403,10 @@ fn start_lead(jobs: &SharedJobs, team: &mut Team) {
 fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
     let Some(t) = team.tasks.iter().find(|t| t.id == tid).cloned() else { return };
     let previous = t.worker_job.as_deref().and_then(|j| jobs.job(j));
-    let resume = previous.as_ref().filter(|p| p.session_id.is_some() && p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
+    // Keep the previous attempt's worktree; continue its session only on the same runtime (a Claude Code run cannot open an OpenCode session, or the reverse).
+    let workspace = previous.as_ref().filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
+    let runtime = crate::runtime::split(&crate::runtime::resolve(&team.model("worker"))).0.to_string();
+    let resume = workspace.filter(|p| p.session_id.is_some() && (if p.runtime.is_empty() { "claude" } else { p.runtime.as_str() }) == runtime);
     let text = task_text(team, &t);
     let (prompt_fn, title): (Box<dyn FnOnce(&crate::jobs::Workspace) -> String + Send>, String) = match (resume, &t.feedback) {
         (Some(p), Some(fb)) => {
@@ -412,12 +415,15 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
             (Box::new(move |_| msg), format!("{} attempt {}: {}", t.id, t.attempts + 1, t.title))
         }
         _ => {
-            let extra = t.feedback.clone().map(|f| format!("\n\nA previous attempt at this task failed:\n{f}")).unwrap_or_default();
+            let mut extra = t.feedback.clone().map(|f| format!("\n\nA previous attempt at this task failed:\n{f}")).unwrap_or_default();
+            if workspace.is_some() && resume.is_none() {
+                extra.push_str("\n\nThis worktree already holds a previous attempt's work. Read `git log` and `git status` first and continue from it instead of starting over.");
+            }
             (Box::new(move |ws| task_prompt(&format!("{text}{extra}"), ws)), format!("{}: {}", t.id, t.title))
         }
     };
     let spec = AgentSpec { model: team.model("worker"), resume: resume.and_then(|p| p.session_id.clone()), full: true, team: true, ..Default::default() };
-    match jobs.start_agent(&team.repo.clone(), &t.kind, &title, Some(t.title.clone()), resume, spec, prompt_fn) {
+    match jobs.start_agent(&team.repo.clone(), &t.kind, &title, Some(t.title.clone()), workspace, spec, prompt_fn) {
         Ok(id) => {
             let task = team.task_mut(tid).unwrap();
             task.status = TaskStatus::Working;
@@ -509,7 +515,9 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
 
 /// The model or its provider failed (quota, sign-in, budget, a crash), not the agent's work: retrying the same model will not help, so the team pauses instead of spending the task's tries.
 fn runtime_error(job: &Job) -> Option<String> {
-    (job.status == Status::Failed && job.result_ok == Some(false)).then(|| job.result.clone().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| "the run ended with an error".into()))
+    (job.status == Status::Failed && job.result_ok == Some(false)).then(|| {
+        job.result.clone().filter(|r| !r.trim().is_empty()).or_else(|| job.lines.iter().rev().find(|l| l.contains("rror") && !l.starts_with("● ")).map(|l| l.trim().to_string())).unwrap_or_else(|| "the run ended with an error".into())
+    })
 }
 
 fn model_failed(team: &mut Team, job: &Job, why: &str) {
@@ -770,6 +778,9 @@ mod tests {
         assert!(runtime_error(&job).is_some());
         model_failed(&mut team, &job, "Free usage limit reached.");
         assert!(!team.running && team.paused_reason.as_deref().unwrap().contains("opencode/x-free stopped working: Free usage limit reached"));
+        job.result = None;
+        job.lines = vec!["● done: error_during_execution".into(), "Error: --resume requires a valid session ID".into()];
+        assert_eq!(runtime_error(&job).as_deref(), Some("Error: --resume requires a valid session ID"), "the real error, not a vague one");
         job.result_ok = None;
         assert!(runtime_error(&job).is_none(), "an agent that simply failed is the task's problem, not the model's");
 
