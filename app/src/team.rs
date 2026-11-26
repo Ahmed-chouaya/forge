@@ -112,6 +112,9 @@ pub struct Decision {
     /// The conversation about this decision: the owner's questions and the lead's replies.
     #[serde(default)]
     pub thread: Vec<Said>,
+    /// The lead job answering the owner's latest question in this thread.
+    #[serde(default)]
+    pub reply_job: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -197,14 +200,15 @@ pub fn owner_reply(team: &mut Team, did: &str, text: &str, ask: bool) -> Result<
     let d = team.decisions.iter_mut().find(|d| d.id == did).ok_or_else(|| anyhow::anyhow!("unknown decision {did}"))?;
     d.thread.push(Said { by: "owner".into(), text: text.into(), at: now_secs() });
     if question {
+        // A question is answered on its own, right away (see `start_replies`); it does not re-plan the board.
         d.answer = None;
         d.answered = None;
     } else {
         d.answer = Some(text.into());
         d.answered = Some(now_secs());
+        team.replan = true;
+        team.replan_after = Some(now_secs() + REPLAN_DELAY);
     }
-    team.replan = true;
-    team.replan_after = Some(now_secs() + REPLAN_DELAY);
     team.event(format!("the owner {} {did}; the lead {}", if question { "asked about" } else { "answered" }, if question { "will reply in its thread" } else { "will plan around it" }), None);
     Ok(())
 }
@@ -366,7 +370,7 @@ pub fn lead_prompt(team: &Team) -> String {
     let thread = |d: &Decision| d.thread.iter().map(|m| format!("\n    {}: {}", m.by, m.text.chars().take(800).collect::<String>())).collect::<String>();
     let answered: Vec<String> = team.decisions.iter().filter_map(|d| d.answer.as_ref().map(|a| format!("- {}: {} → owner: {a}{}", d.id, d.question, thread(d)))).collect();
     let open: Vec<String> = team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| {
-        let waiting = d.thread.last().is_some_and(|m| m.by == "owner");
+        let waiting = d.thread.last().is_some_and(|m| m.by == "owner") && d.reply_job.is_none();
         format!("- {}: {}{}{}", d.id, d.question, thread(d), if waiting { "\n    → the owner asked you something here: reply in \"replies\"" } else { "" })
     }).collect();
     let last_report = team.reports.last().map(|r| r.text.chars().take(3000).collect::<String>()).unwrap_or_else(|| "none yet".into());
@@ -618,7 +622,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
                 continue;
             }
             let id = format!("D{}", team.decisions.len() + 1);
-            team.decisions.push(Decision { id, question: question.into(), why: q["why"].as_str().unwrap_or("").into(), options: q["options"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), answer: None, asked: now_secs(), answered: None, thread: vec![] });
+            team.decisions.push(Decision { id, question: question.into(), why: q["why"].as_str().unwrap_or("").into(), options: q["options"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), answer: None, asked: now_secs(), answered: None, thread: vec![], reply_job: None });
         }
     }
     team.done = plan["done"] == true;
@@ -657,6 +661,52 @@ fn nothing_to_merge(w: &Job) -> bool {
     let dir = Path::new(wt);
     let clean = crate::store::git(dir, &["status", "--porcelain"]).is_some_and(|s| s.is_empty());
     clean && std::process::Command::new("git").args(["diff", "--quiet", base, "HEAD"]).current_dir(dir).status().is_ok_and(|s| s.success())
+}
+
+fn reply_prompt(team: &Team, d: &Decision) -> String {
+    let thread = d.thread.iter().map(|m| format!("{}: {}", if m.by == "owner" { "Owner" } else { "You" }, m.text)).collect::<Vec<_>>().join("\n\n");
+    format!(
+        "You are the engineering lead of an autonomous team building this product for the owner (the CEO). You asked the owner a decision, and they asked you something about it. Answer them now.\n\n# The brief\n{}\n\n# Your decision {}\n{}\nWhy it matters: {}\nOptions: {}\n\n# The conversation so far\n{thread}\n\n# How to answer\n- You are in the repository ({}). Read what you need first (docs, plans, code, git log) so the answer is concrete and based on what exists. Do not edit anything.\n- Answer the owner's last message directly, in plain words for a busy CEO: short paragraphs or a short list, no jargon. If they ask how something will look or work, describe it concretely (screens, what the user sees and does) from the plan.\n- End with one line: what you recommend for the decision now.\n- Reply with the answer only: no plan block, no preamble.",
+        team.brief.chars().take(4000).collect::<String>(),
+        d.id,
+        d.question,
+        d.why,
+        if d.options.is_empty() { "(open)".to_string() } else { d.options.join(" / ") },
+        team.repo,
+    )
+}
+
+/// Owner questions get their own quick, read-only lead run as soon as they are asked: no waiting for a free slot or
+/// for the next planning round, even while the team is paused.
+fn start_replies(jobs: &SharedJobs, team: &mut Team) {
+    let waiting: Vec<String> = team.decisions.iter().filter(|d| d.reply_job.is_none() && d.thread.last().is_some_and(|m| m.by == "owner") && d.answer.is_none()).map(|d| d.id.clone()).collect();
+    for did in waiting {
+        let d = team.decisions.iter().find(|d| d.id == did).unwrap().clone();
+        let prompt = reply_prompt(team, &d);
+        let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, ..Default::default() };
+        match jobs.start_agent(&team.repo.clone(), "lead-reply", &format!("Lead answers the owner on {did}"), Some(d.question.clone()), None, spec, move |_| prompt) {
+            Ok(id) => {
+                team.decisions.iter_mut().find(|x| x.id == did).unwrap().reply_job = Some(id.clone());
+                team.event(format!("the lead is answering your question on {did}"), Some(&id));
+            }
+            Err(e) => {
+                let d = team.decisions.iter_mut().find(|x| x.id == did).unwrap();
+                d.thread.push(Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs() });
+            }
+        }
+    }
+}
+
+fn collect_replies(jobs: &SharedJobs, team: &mut Team) {
+    for d in team.decisions.iter_mut() {
+        let Some(job) = d.reply_job.as_deref().and_then(|j| jobs.job(j)) else { continue };
+        if job.status == Status::Running {
+            continue;
+        }
+        d.reply_job = None;
+        let text = Jobs::summary_of(&job).filter(|t| !t.trim().is_empty() && job.status == Status::Ok);
+        d.thread.push(Said { by: "lead".into(), text: text.unwrap_or_else(|| format!("(I could not answer this time: {}. Ask again, or switch the lead's model.)", runtime_error(&job).unwrap_or_else(|| "the run failed".into()))), at: now_secs() });
+    }
 }
 
 fn take_switch(team: &mut Team, job: &str) -> bool {
@@ -831,6 +881,8 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
             _ => {}
         }
     }
+    collect_replies(jobs, team);
+    start_replies(jobs, team);
     if !team.running {
         return merges;
     }
@@ -995,10 +1047,10 @@ mod tests {
         assert!(!team.running, "other pauses wait for the owner");
         team.running = true;
 
-        team.decisions.push(Decision { id: "D1".into(), question: "Where to host?".into(), why: String::new(), options: vec![], answer: None, asked: 0, answered: None, thread: vec![] });
+        team.decisions.push(Decision { id: "D1".into(), question: "Where to host?".into(), why: String::new(), options: vec![], answer: None, asked: 0, answered: None, thread: vec![], reply_job: None });
         owner_reply(&mut team, "D1", "is cloudflare a good option or not", false).unwrap();
         assert!(team.decisions[0].answer.is_none(), "a question keeps the decision open");
-        assert!(team.replan && team.replan_after.unwrap() > now_secs() + 60, "re-planning waits for more answers");
+        assert!(reply_prompt(&team, &team.decisions[0]).contains("is cloudflare a good option"), "questions get their own quick answer");
         assert!(lead_prompt(&team).contains("the owner asked you something here"));
         let plan = json!({ "replies": [{ "decision": "D1", "text": "Not for Django + Celery." }], "questions": [{ "question": "D1: Where to host?", "options": ["Render", "Fly.io"] }] });
         apply_plan(&mut team, &plan, "j");
@@ -1007,6 +1059,7 @@ mod tests {
         assert_eq!(team.decisions[0].options, vec!["Render", "Fly.io"]);
         owner_reply(&mut team, "D1", "Render", false).unwrap();
         assert_eq!(team.decisions[0].answer.as_deref(), Some("Render"));
+        assert!(team.replan && team.replan_after.unwrap() > now_secs() + 60, "re-planning waits for more answers");
 
         let blocked = team.tasks[0].id.clone();
         team.tasks[0].status = TaskStatus::Blocked;

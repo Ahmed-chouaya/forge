@@ -637,7 +637,7 @@ impl Jobs {
 }
 
 const LINGER_SECS: i64 = 60;
-pub const AGENT_KINDS: &[&str] = &["agent", "rule", "setup", "lead", "verify-agent", "mine"];
+pub const AGENT_KINDS: &[&str] = &["agent", "rule", "setup", "lead", "lead-reply", "verify-agent", "mine"];
 
 fn logs_dir() -> PathBuf {
     forge_home().join("app").join("logs")
