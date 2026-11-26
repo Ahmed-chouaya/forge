@@ -104,7 +104,8 @@ pub fn baseline_counts(root: &Path) -> Option<(BTreeMap<String, u64>, u64, Strin
 }
 
 pub fn stats(root: &Path) -> Value {
-    let runs = read_runs(root);
+    let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let runs: Vec<Value> = read_runs(root).into_iter().filter(|r| branch.as_deref().is_none_or(|b| r["branch"] == b)).collect();
     let log = git(root, &["log", "--no-merges", "--since=30.days", "--format=%s"]).unwrap_or_default();
     let subjects: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
     let debt = baseline_counts(root).map(|(counts, initial, since)| json!({ "now": counts.values().sum::<u64>(), "initial": initial, "since": since }));
@@ -114,7 +115,7 @@ pub fn stats(root: &Path) -> Value {
         "reverts30d": revert_rate(&subjects),
         "debt": debt,
         "lastRun": runs.last().map(summarize_run),
-        "branch": git(root, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "branch": branch,
         "dirty": git(root, &["status", "--porcelain"]).map(|s| s.lines().count()).unwrap_or(0),
         "initialized": root.join("forge.json").exists(),
         "outdated": setup_outdated(root),

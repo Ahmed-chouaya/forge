@@ -87,6 +87,7 @@ export function Overview({ repo, jobs, reload }: RepoProps) {
   const [scope, setScope] = useState("changed")
   const [error, setError] = useState<string | null>(null)
   const [openRun, setOpenRun] = useState<string | null>(null)
+  const [branchFilter, setBranchFilter] = useState("all")
   const active = jobs.find((j) => j.status === "running" && ["check", "verify", "discover", "init"].includes(j.kind))
   const [shownJob, setShownJob] = useState<string | null>(null)
   const jobId = active?.id ?? shownJob
@@ -128,8 +129,8 @@ export function Overview({ repo, jobs, reload }: RepoProps) {
         </div>
       )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Stat label="Checks passing · 7 d" value={pct(s.check.rate)} sub={`${s.check.passed} of ${s.check.runs} runs`} tone={s.check.rate === null ? undefined : s.check.rate >= 0.8 ? "good" : "bad"} />
-        <Stat label="Verify passing · 7 d" value={pct(s.verify.rate)} sub={`${s.verify.passed} of ${s.verify.runs} runs`} tone={s.verify.rate === null ? undefined : s.verify.rate >= 0.8 ? "good" : "bad"} />
+        <Stat label={`Checks on ${s.branch ?? "branch"} · 7 d`} value={pct(s.check.rate)} sub={`${s.check.passed} of ${s.check.runs} runs`} tone={s.check.rate === null ? undefined : s.check.rate >= 0.8 ? "good" : "bad"} />
+        <Stat label={`Verify on ${s.branch ?? "branch"} · 7 d`} value={pct(s.verify.rate)} sub={`${s.verify.passed} of ${s.verify.runs} runs`} tone={s.verify.rate === null ? undefined : s.verify.rate >= 0.8 ? "good" : "bad"} />
         <Stat label="Revert rate · 30 d" value={pct(s.reverts30d.rate)} sub={`${s.reverts30d.reverts} of ${s.reverts30d.commits} commits`} />
         <Stat label="Lint debt" value={s.debt?.now ?? "–"} sub={s.debt ? `from ${s.debt.initial} at start` : "no baseline"} />
         <Stat label="Agent spend today" value={`$${repo.spend.today.toFixed(2)}`} sub={`of $${repo.spend.dailyLimit} · 7 d $${repo.spend.week.toFixed(2)}`} tone={repo.spend.today >= repo.spend.dailyLimit ? "bad" : undefined} />
@@ -152,15 +153,20 @@ export function Overview({ repo, jobs, reload }: RepoProps) {
       </div>
 
       <section className="grid gap-2">
-        <h2 className="text-xs font-bold uppercase">Runs</h2>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <h2 className="text-xs font-bold uppercase">Runs</h2>
+          <Select aria-label="Which runs" className="w-64" value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} options={[{ value: "all", label: "All branches" }, { value: "main", label: `Only ${s.branch ?? "this branch"}` }, { value: "agents", label: "Only agent tasks" }]} />
+        </div>
         <ErrorNote error={runs.error} />
         {runs.data && runs.data.length === 0 && <Empty>No runs yet. Agents record them with forge check and forge verify.</Empty>}
-        {runs.data && runs.data.length > 0 && (
+        {runs.data && runs.data.length > 0 && (() => {
+          const shown = runs.data.filter((r) => branchFilter === "all" || (branchFilter === "main" ? r.branch === s.branch : r.branch.startsWith("forge/")))
+          return shown.length === 0 ? <Empty>No runs for this filter.</Empty> : (
           <div className="relative min-w-0 overflow-x-auto border border-line bg-surface">
             <table className="w-full min-w-[560px] border-collapse">
               <thead><tr><th className={th}>Result</th><th className={th}>Kind</th><th className={th}>Summary</th><th className={cn(th, "max-md:hidden")}>Branch</th><th className={th}>When</th></tr></thead>
               <tbody>
-                {runs.data.map((r) => (
+                {shown.map((r) => (
                   <tr key={r.id} tabIndex={0} className={rowButton} onClick={() => setOpenRun(r.id)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpenRun(r.id) } }}>
                     <td className={td}><RunBadge ok={r.ok} /></td>
                     <td className={td}>{r.kind}</td>
@@ -172,7 +178,8 @@ export function Overview({ repo, jobs, reload }: RepoProps) {
               </tbody>
             </table>
           </div>
-        )}
+          )
+        })()}
       </section>
       <RunDetail repoId={repo.id} runId={openRun} onClose={() => setOpenRun(null)} />
     </div>
