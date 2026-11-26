@@ -33,7 +33,7 @@
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   tr.run { cursor: pointer; }
   tr.run:hover, tr.run[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
   .ok { color: var(--ok); background: var(--ok-bg); }
   .bad { color: var(--bad); background: var(--bad-bg); }
   .muted { color: var(--muted); }
@@ -50,7 +50,7 @@
   dialog { border: 0; border-radius: 10px; padding: 0; max-width: min(1100px, 95vw); background: var(--panel); color: var(--text); }
   dialog::backdrop { background: rgb(0 0 0 / .6); }
   dialog img, dialog video { display: block; max-width: 100%; max-height: 85vh; }
-  dialog button { position: absolute; top: 8px; right: 8px; }
+  dialog button { position: absolute; top: 8px; right: 8px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
   @media (max-width: 720px) { .app { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--line); } main { padding: 16px; } }
 </style>
 </head>
