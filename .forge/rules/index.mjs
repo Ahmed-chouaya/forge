@@ -22,6 +22,12 @@ function calleeName(node) {
   return null;
 }
 
+function allowedHint(globs = []) {
+  return globs.length
+    ? `put a small, unit-tested shared hook in ${globs.join(" or ")} (allowed there) and use it here.`
+    : "no folder allows it yet (forge.json rules); say so in your summary so the owner can allow a shared hooks folder, and do not work around this rule.";
+}
+
 const BUILTIN_ALLOW = [/^\s*(eslint|oxlint)-/, /^\s*@ts-expect-error/, /^\/\s*<reference /];
 
 const noComments = {
@@ -49,7 +55,7 @@ const noUseEffect = {
   meta: {
     messages: {
       effect:
-        "{{name}} is banned in product code. Derive values during render, handle the work in the event handler that causes it, or fetch on the server. If you truly need to sync with an external system, use or add a hook in an allowed path (forge.json rules.effectsAllowed).",
+        "{{name}} is banned in product code. Derive values during render, handle the work in the event handler that causes it, or fetch on the server. If you truly need to sync with an external system (debouncing, subscriptions, the DOM), {{where}}",
     },
   },
   create(context) {
@@ -57,7 +63,7 @@ const noUseEffect = {
     return {
       CallExpression(node) {
         const name = calleeName(node);
-        if (name && EFFECTS.has(name)) context.report({ node, messageId: "effect", data: { name } });
+        if (name && EFFECTS.has(name)) context.report({ node, messageId: "effect", data: { name, where: allowedHint(config.effectsAllowed) } });
       },
     };
   },
@@ -68,7 +74,7 @@ const noRawTimers = {
   meta: {
     messages: {
       timer:
-        "{{name}} in a client component usually patches over an ordering or data-flow bug and causes jank. Fix the cause: make the state flow declarative, or await the real event. Shared, tested timing helpers belong in an allowed path (forge.json rules.timersAllowed).",
+        "{{name}} in a client component usually patches over an ordering or data-flow bug and causes jank. Fix the cause: make the state flow declarative, or await the real event. For real timing needs (debounce, polling), {{where}}",
     },
   },
   create(context) {
@@ -80,7 +86,7 @@ const noRawTimers = {
       },
       CallExpression(node) {
         const name = calleeName(node);
-        if (client && name && TIMERS.has(name)) context.report({ node, messageId: "timer", data: { name } });
+        if (client && name && TIMERS.has(name)) context.report({ node, messageId: "timer", data: { name, where: allowedHint(config.timersAllowed) } });
       },
     };
   },
