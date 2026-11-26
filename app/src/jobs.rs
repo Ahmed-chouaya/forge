@@ -57,7 +57,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -250,6 +250,13 @@ impl Jobs {
                 }
             });
             me.persist(&jid);
+            if agent && app_settings()["notify"] != false {
+                if let Some(j) = me.jobs.lock().unwrap().get(&jid) {
+                    let what = match j.status { Status::Ok => "finished: review it", Status::Cancelled => "was stopped", _ => "failed" };
+                    let repo = Path::new(&j.repo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let _ = std::process::Command::new("notify-send").args(["--app-name=Forge", &format!("Forge · {repo}"), &format!("{} {what}", j.title)]).spawn();
+                }
+            }
         });
         Ok(id)
     }

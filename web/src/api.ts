@@ -80,7 +80,7 @@ export type Debt = {
   topFiles: { file: string; count: number }[]
   trend: { at: string; debt: number }[]
 } | null
-export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean }
+export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean }
 export type Health = { forgeCli: string; claude: boolean; node: boolean; git: boolean }
 export type GitInfo = { uncommitted: string; commits: { sha: string; subject: string; when: string; author: string }[] }
 

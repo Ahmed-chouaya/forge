@@ -9,7 +9,7 @@ import { getPack } from "./packs.ts";
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
 const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
-const OFFSCREEN = () => {
+export const OFFSCREEN = () => {
   const out: string[] = [];
   const width = document.documentElement.scrollWidth;
   if (width > window.innerWidth + 1) out.push(`page scrolls sideways (${width}px wide)`);
@@ -25,7 +25,7 @@ const OFFSCREEN = () => {
       }
     }
     const position = getComputedStyle(el).position;
-    if (position === "fixed" || (inScroller && position !== "absolute")) continue;
+    if (position === "fixed" || (inScroller && (position !== "absolute" || width <= window.innerWidth + 1))) continue;
     const cls = typeof el.className === "string" && el.className ? `.${el.className.split(" ")[0]}` : "";
     out.push(`${el.tagName.toLowerCase()}${cls} (right edge ${Math.round(r.right)}px${inScroller ? ", absolute: escapes its scroll box; give the box position: relative" : ""})`);
     if (out.length >= 5) break;

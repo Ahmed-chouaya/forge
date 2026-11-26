@@ -44,6 +44,7 @@ export function AppSettings() {
             />
             <Input label="Model" placeholder="Claude Code default" value={s.model} onChange={(e) => { setDraft({ ...s, model: e.target.value }); setSaved(false) }} hint="Optional, e.g. claude-opus-5-5. Empty uses your Claude Code default." />
             <Switch checked={s.commit} onCheckedChange={(commit) => { setDraft({ ...s, commit }); setSaved(false) }} label="Agents commit verified work on the current branch (never push)" />
+            <Switch checked={s.notify} onCheckedChange={(notify) => { setDraft({ ...s, notify }); setSaved(false) }} label="Desktop notification when an agent finishes" />
           </Card>
           <ErrorNote error={error ?? settings.error} />
           <div className="flex items-center gap-3">
