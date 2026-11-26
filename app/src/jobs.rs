@@ -160,6 +160,10 @@ impl Jobs {
         Ok(())
     }
 
+    pub fn repo_of(&self, id: &str) -> Option<String> {
+        self.jobs.lock().unwrap().get(id).map(|j| j.repo.clone())
+    }
+
     pub fn session_of(&self, id: &str) -> Option<(String, String)> {
         let jobs = self.jobs.lock().unwrap();
         let j = jobs.get(id)?;
@@ -338,7 +342,7 @@ pub fn task_prompt(task: &str) -> String {
 
 pub fn rule_prompt(correction: &str) -> String {
     format!(
-        "The owner corrected an agent's work in this repository with this note:\n\n\"{correction}\"\n\nTurn the correction into a deterministic lint rule so no agent repeats the mistake.\n\n1. Read .forge/rules/index.mjs to see the rule style (oxlint JS plugins use the ESLint rule API: meta.messages + create(context)).\n2. Add the new rule to .forge/rules/local.mjs (create it if missing) as `export default {{ \"rule-name\": {{ meta, create }} }}`; never edit index.mjs, which forge owns. Its message must tell the agent how to fix the root cause, not just what is wrong.\n3. Enable it in .oxlintrc.json as \"forge/<rule-name>\": \"error\".\n4. Run `forge baseline --add-rule forge/<rule-name>` so existing violations become recorded debt and only new ones fail.\n5. Prove it works: write a throwaway file that breaks the rule, confirm `forge check --no-typecheck` reports it, then delete the file.\n6. If the existing violations are few and mechanical, fix them (forge lowers the debt by itself).\n7. Run `forge check`, then commit with a message starting \"rule: \". Never push.\n\nEnd with: the rule name, what it catches, how many existing violations it found, and how many you fixed."
+        "The owner corrected an agent's work in this repository with this note:\n\n\"{correction}\"\n\nTurn the correction into a deterministic lint rule so no agent repeats the mistake.\n\n0. Run `forge init --no-install` so the rule loader and skill are current (it keeps settings, features, local rules and debt).\n1. Read .forge/rules/index.mjs to see the rule style (oxlint JS plugins use the ESLint rule API: meta.messages + create(context)).\n2. Add the new rule to .forge/rules/local.mjs (create it if missing) as `export default {{ \"rule-name\": {{ meta, create }} }}`; never edit index.mjs, which forge owns. Its message must tell the agent how to fix the root cause, not just what is wrong.\n3. Enable it in .oxlintrc.json as \"forge/<rule-name>\": \"error\".\n4. Run `forge baseline --add-rule forge/<rule-name>` so existing violations become recorded debt and only new ones fail.\n5. Prove it works: write a throwaway file that breaks the rule, confirm `forge check --no-typecheck` reports it, then delete the file.\n6. If the existing violations are few and mechanical, fix them (forge lowers the debt by itself).\n7. Run `forge check`, then commit with a message starting \"rule: \". Never push.\n\nEnd with: the rule name, what it catches, how many existing violations it found, and how many you fixed."
     )
 }
 

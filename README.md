@@ -10,6 +10,26 @@ A quality environment for AI coding agents. Agents ship fast; forge makes the co
 
 Stack-specific parts live in **packs**. The first pack is `ts-web` (TypeScript, React, Next.js app router).
 
+## The forge app
+
+A Rust app (`app/`, axum) with a React UI built on the Pyre design system (`web/`, `web/src/pyre`). One binary, the UI is embedded.
+
+```sh
+forge app --open        # builds on first run, then serves http://127.0.0.1:4545
+```
+
+From it you control every registered repository:
+
+- **Overview**: pass rates, revert rate, lint debt and how much of it is paid down; run Verify (changed pages or everything), Check and Find new pages with live output; every run with its screenshots, video, console errors and new lint violations.
+- **Agents**: start a Claude Code task in the repo (headless, with the forge stop hook), watch it live, read its summary, then **Approve**, **Send back** (continues the same session with your note) or **Make a rule** from your note.
+- **Features**: the app's map. Edit paths, sign-in, steps (one JSON step per line) and skip reasons; verify one or a selection.
+- **Rules & debt**: switch rules and the stop hook on or off, see debt by rule and by file with its trend, and turn a correction into a lint rule (the rule forge: an agent writes it to `.forge/rules/local.mjs`, records existing cases as debt, proves it fires and commits).
+- **Settings**: everything in `forge.json` (dev server, typecheck, lint paths, desktop/phone, sign-in, rule globs, ignored console noise); update the setup or unregister the repo.
+- **Inbox**: only what needs you: finished agent work to review, failed agents, failing verification.
+- **App settings**: agent permission mode (edit files and run forge/npm/npx/node/git, or anything), model, whether agents commit.
+
+It listens on 127.0.0.1 only. Writes need an `x-forge` header and the Host must be local, so other websites cannot drive it (set `--host 0.0.0.0` plus `FORGE_APP_HOSTS=my-box` to reach it from another device on a trusted network).
+
 ## Install
 
 Node 24+.
@@ -63,6 +83,7 @@ oxlint's default correctness rules run too. Rules are plain ESLint-style JS plug
 ## Develop
 
 ```sh
-npm test         # node:test: ratchet, discovery, rules (run through oxlint on fixtures)
+npm test         # node:test (ratchet, discovery, import graph, rules through oxlint) + cargo test (app)
+npm run app:build
 npm run typecheck
 ```

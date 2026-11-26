@@ -118,8 +118,15 @@ export function Overview({ repo, jobs, reload }: RepoProps) {
   }
 
   const debtPaid = s.debt && s.debt.initial > 0 ? (s.debt.initial - s.debt.now) / s.debt.initial : 0
+  const updating = jobs.some((j) => j.status === "running" && j.kind === "init")
   return (
     <div className="grid gap-6">
+      {s.outdated && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 border border-spark/50 bg-spark/10 px-4 py-3">
+          <span className="text-sm">This repository's forge rules or agent skill are older than this forge version. Update keeps settings, features, local rules and debt.</span>
+          <Button size="sm" variant="secondary" disabled={updating} onClick={() => void start("init")}>{updating ? "Updating…" : "Update setup"}</Button>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Checks passing · 7 d" value={pct(s.check.rate)} sub={`${s.check.passed} of ${s.check.runs} runs`} tone={s.check.rate === null ? undefined : s.check.rate >= 0.8 ? "good" : "bad"} />
         <Stat label="Verify passing · 7 d" value={pct(s.verify.rate)} sub={`${s.verify.passed} of ${s.verify.runs} runs`} tone={s.verify.rate === null ? undefined : s.verify.rate >= 0.8 ? "good" : "bad"} />

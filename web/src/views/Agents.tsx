@@ -4,6 +4,7 @@ import { api, post, type AppSettings, type GitInfo, type Job } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
 import { ErrorNote, Empty, JobBadge, JobLog, ago } from "../ui/bits"
+import { Markdown } from "../ui/Markdown"
 import type { RepoProps } from "./RepoView"
 
 const modeText: Record<string, string> = {
@@ -98,12 +99,23 @@ export function Agents({ repo, jobs, reload, item }: RepoProps) {
         {selected ? (
           <Card title={selected.kind === "rule" ? "Rule forge" : "Agent"} action={<span className="text-xs text-muted">{ago(selected.started)}</span>}>
             {selected.prompt && <p className="border-l-2 border-line-strong pl-3 text-sm whitespace-pre-wrap text-muted">{selected.prompt}</p>}
-            <JobLog id={selected.id} height="h-[420px]" onDone={() => { reload(); void git.reload() }} />
-            {selected.result && (
-              <div className="grid gap-1">
-                <span className="text-[11px] text-muted uppercase">Agent's summary</span>
-                <p className="border border-line bg-bg p-3 text-sm whitespace-pre-wrap">{selected.result}</p>
-              </div>
+            {selected.status === "running" || !selected.result ? (
+              <JobLog id={selected.id} height="h-[420px]" onDone={() => { reload(); void git.reload() }} />
+            ) : (
+              <>
+                <div className="grid gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <JobBadge job={selected} />
+                    {selected.costUsd !== null && <span className="text-xs text-muted">${selected.costUsd.toFixed(2)}</span>}
+                    {selected.ended && <span className="text-xs text-muted">took {Math.max(1, Math.round((selected.ended - selected.started) / 60))} min</span>}
+                  </div>
+                  <div className="border border-line bg-bg p-4"><Markdown text={selected.result} /></div>
+                </div>
+                <details className="group border border-line">
+                  <summary className="flex h-9 cursor-pointer items-center px-3 text-[11px] text-muted uppercase select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">Full log</summary>
+                  <div className="border-t border-line p-3"><JobLog id={selected.id} height="h-[360px]" /></div>
+                </details>
+              </>
             )}
             <Review repoId={repo.id} job={selected} reload={reload} />
           </Card>

@@ -193,8 +193,8 @@ async fn start_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, 
             ("Check".to_string(), false, None, prog)
         }
         "verify" => {
-            if let Some(busy) = jobs.running(&r, &["verify"]) {
-                return Err(ApiError(StatusCode::CONFLICT, format!("a verify run is already going ({busy})")));
+            if let Some(busy) = jobs.running(&r, &["verify", "agent", "rule"]) {
+                return Err(ApiError(StatusCode::CONFLICT, format!("wait for {busy} to finish: it uses the same dev server")));
             }
             args.push("verify".into());
             for f in &body.features {
@@ -218,6 +218,9 @@ async fn start_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, 
             ("Update forge setup".to_string(), false, None, prog)
         }
         "agent" | "rule" => {
+            if let Some(busy) = jobs.running(&r, &["agent", "rule", "verify", "init"]) {
+                return Err(ApiError(StatusCode::CONFLICT, format!("one agent at a time per repository: {busy} is still running")));
+            }
             let text = body.prompt.trim();
             if text.is_empty() {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "write what the agent should do".into()));
@@ -283,6 +286,9 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
                 return Err(ApiError(StatusCode::BAD_REQUEST, "say what to change".into()));
             }
             let (repo_root, session) = jobs.session_of(&id).ok_or(ApiError(StatusCode::BAD_REQUEST, "this job has no agent session to continue".into()))?;
+            if let Some(busy) = jobs.running(&repo_root, &["agent", "rule", "verify", "init"]) {
+                return Err(ApiError(StatusCode::CONFLICT, format!("one agent at a time per repository: {busy} is still running")));
+            }
             jobs.set_review(&id, "sent back")?;
             let prompt = format!("The owner reviewed your work and sent it back:\n\n\"{note}\"\n\nFix it, then run forge check and forge verify --changed again. End with a short summary.");
             let new = jobs.start(&repo_root, "agent", &format!("Send back: {}", note.chars().take(80).collect::<String>()), "claude".into(), agent_args(&prompt, Some(&session)), true, Some(id.clone()), Some(note.to_string()))?;
@@ -293,9 +299,9 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
             if note.is_empty() {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "describe the correction to turn into a rule".into()));
             }
-            let (repo_root, _) = jobs.session_of(&id).unwrap_or_default();
-            if repo_root.is_empty() {
-                return Err(ApiError(StatusCode::BAD_REQUEST, "unknown job".into()));
+            let repo_root = jobs.repo_of(&id).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown job".into()))?;
+            if let Some(busy) = jobs.running(&repo_root, &["agent", "rule", "verify", "init"]) {
+                return Err(ApiError(StatusCode::CONFLICT, format!("one agent at a time per repository: {busy} is still running")));
             }
             let new = jobs.start(&repo_root, "rule", &format!("Rule: {}", note.chars().take(80).collect::<String>()), "claude".into(), agent_args(&rule_prompt(note), None), true, Some(id.clone()), Some(note.to_string()))?;
             Ok(Json(json!({ "job": new })))
@@ -391,7 +397,11 @@ async fn main() -> anyhow::Result<()> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let port: u16 = flag("--port").and_then(|p| p.parse().ok()).unwrap_or(4545);
     let host = flag("--host").unwrap_or_else(|| "127.0.0.1".into());
-    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
+    let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => anyhow::bail!("port {port} is already in use: is the forge app already running? Open http://{host}:{port} or pass --port"),
+        Err(e) => return Err(e.into()),
+    };
     println!("forge app: http://{host}:{port}");
     if args.iter().any(|a| a == "--open") {
         let _ = std::process::Command::new("xdg-open").arg(format!("http://{host}:{port}")).spawn();

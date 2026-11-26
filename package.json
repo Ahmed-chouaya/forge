@@ -4,11 +4,17 @@
   "private": true,
   "type": "module",
   "description": "Quality environment for AI coding agents: lint ratchet, runtime verification, evidence dashboard.",
-  "bin": { "forge": "bin/forge.js" },
-  "engines": { "node": ">=24" },
+  "bin": {
+    "forge": "bin/forge.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
-    "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "test": "node --test test/*.test.ts && cargo test --quiet --manifest-path app/Cargo.toml",
+    "typecheck": "tsc --noEmit",
+    "app:build": "npm --prefix web install --no-audit --no-fund && npm --prefix web run build && cargo build --release --manifest-path app/Cargo.toml",
+    "app": "npm run app:build && ./app/target/release/forge-app --open"
   },
   "dependencies": {
     "playwright": "1.64.1"

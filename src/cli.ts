@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { repoRoot, loadConfig } from "./config.ts";
 import { check, writeBaseline, addRuleToBaseline } from "./check.ts";
 import { init, discoverFeatures } from "./init.ts";
@@ -18,7 +19,8 @@ const HELP = `forge: a quality environment for AI coding agents
   forge baseline [--add-rule forge/x]        re-record all lint debt (owner only), or record one new rule's existing violations
   forge stats [--json]                       pass rates, revert rate, lint debt
   forge gate [--base ref]                     Claude Code Stop hook: blocks the agent until check passes and changed features are verified
-  forge ui [--port 4545]                     read-only dashboard for every registered repo
+  forge app [--port 4545] [--open]           the forge app: control every repo, run checks, agents and rules (Rust)
+  forge ui [--port 4545]                     legacy read-only dashboard
 `;
 
 function defaultBase(root: string): string {
@@ -46,6 +48,7 @@ async function main() {
       json: { type: "boolean", default: false },
       force: { type: "boolean", default: false },
       port: { type: "string", default: "4545" },
+      open: { type: "boolean", default: false },
     },
   });
   const print = (human: string, data: unknown) => console.log(values.json ? JSON.stringify(data, null, 2) : human);
@@ -122,6 +125,19 @@ async function main() {
         console.error(result.reason);
         process.exitCode = 2;
       } else if (values.json) console.log(JSON.stringify(result));
+      return;
+    }
+    case "app": {
+      const here = new URL("../", import.meta.url).pathname;
+      const bin = `${here}app/target/release/forge-app`;
+      if (!existsSync(bin)) {
+        console.log("building the forge app (first run)…");
+        const res = spawnSync("npm", ["run", "app:build"], { cwd: here, stdio: "inherit" });
+        if (res.status !== 0) throw new Error("building the app failed");
+      }
+      const args = ["--port", values.port!];
+      if (values.open) args.push("--open");
+      spawnSync(bin, args, { stdio: "inherit" });
       return;
     }
     case "ui":

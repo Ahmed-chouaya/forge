@@ -114,7 +114,19 @@ pub fn stats(root: &Path) -> Value {
         "branch": git(root, &["rev-parse", "--abbrev-ref", "HEAD"]),
         "dirty": git(root, &["status", "--porcelain"]).map(|s| s.lines().count()).unwrap_or(0),
         "initialized": root.join("forge.json").exists(),
+        "outdated": setup_outdated(root),
     })
+}
+
+pub fn setup_outdated(root: &Path) -> bool {
+    let pack = read_json(&root.join("forge.json")).ok().and_then(|c| c["pack"].as_str().map(String::from)).unwrap_or_else(|| "ts-web".into());
+    let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packs").join(&pack);
+    let differs = |pack_file: &str, repo_file: &str| match (fs::read(packs.join(pack_file)), fs::read(root.join(repo_file))) {
+        (Ok(a), Ok(b)) => a != b,
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    };
+    root.join("forge.json").exists() && (differs("rules/index.mjs", ".forge/rules/index.mjs") || differs("skill/SKILL.md", ".claude/skills/forge/SKILL.md"))
 }
 
 pub fn summarize_run(run: &Value) -> Value {

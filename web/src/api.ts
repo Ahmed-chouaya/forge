@@ -8,6 +8,7 @@ export type Stats = {
   branch: string | null
   dirty: number
   initialized: boolean
+  outdated: boolean
 }
 export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null }
 export type Violation = { file: string; line: number; rule: string; message: string }
