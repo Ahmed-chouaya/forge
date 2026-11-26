@@ -100,7 +100,7 @@ export function Features({ repo, jobs, reload }: RepoProps) {
       {jobId && <JobLog id={jobId} height="h-48" onDone={() => { void data.reload(); reload() }} />}
       {data.data && shown.length === 0 && <Empty>No features match.</Empty>}
       {shown.length > 0 && (
-        <div className="overflow-x-auto border border-line bg-surface">
+        <div className="relative min-w-0 overflow-x-auto border border-line bg-surface">
           <table className="w-full min-w-[720px] border-collapse">
             <thead>
               <tr>

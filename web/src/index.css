@@ -1,2 +1,8 @@
 @import "tailwindcss";
 @import "./pyre/tokens.css";
+
+@layer base {
+  .grid > * {
+    min-width: 0;
+  }
+}

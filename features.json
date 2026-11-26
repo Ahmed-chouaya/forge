@@ -1,0 +1,133 @@
+{
+  "features": [
+    {
+      "id": "home",
+      "path": "/#/",
+      "auth": false,
+      "source": "web/src",
+      "steps": [
+        {
+          "expectText": "Quality environment for AI coding agents"
+        }
+      ]
+    },
+    {
+      "id": "overview",
+      "path": "/#/r/0/overview",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "expectVisible": "nav[aria-label='Sections'] >> text=Overview"
+        },
+        {
+          "expectText": "Checks passing"
+        },
+        {
+          "expectText": "Runs"
+        }
+      ]
+    },
+    {
+      "id": "run-detail",
+      "path": "/#/r/0/overview",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "click": "tbody tr >> nth=0"
+        },
+        {
+          "expectVisible": "dialog[open]"
+        }
+      ]
+    },
+    {
+      "id": "agents",
+      "path": "/#/r/0/agents",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "expectText": "New task"
+        },
+        {
+          "expectText": "Repository state"
+        }
+      ]
+    },
+    {
+      "id": "features",
+      "path": "/#/r/0/features",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "fill": {
+            "selector": "input[placeholder='id or path']",
+            "value": "search"
+          }
+        },
+        {
+          "expectVisible": "button:has-text('search')"
+        },
+        {
+          "click": "button:has-text('search') >> nth=0"
+        },
+        {
+          "expectVisible": "dialog[open] >> text=Steps"
+        }
+      ]
+    },
+    {
+      "id": "rules",
+      "path": "/#/r/0/rules",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "expectText": "Lint debt"
+        },
+        {
+          "expectVisible": "role=switch >> nth=0"
+        }
+      ]
+    },
+    {
+      "id": "repo-settings",
+      "path": "/#/r/0/settings",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "expectText": "Dev server command"
+        }
+      ]
+    },
+    {
+      "id": "inbox",
+      "path": "/#/inbox",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "expectText": "Only what needs you"
+        }
+      ]
+    },
+    {
+      "id": "app-settings",
+      "path": "/#/settings",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "expectText": "This machine"
+        },
+        {
+          "expectText": "claude found"
+        }
+      ]
+    }
+  ]
+}

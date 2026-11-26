@@ -24,9 +24,10 @@ const OFFSCREEN = () => {
         break;
       }
     }
-    if (inScroller || getComputedStyle(el).position === "fixed") continue;
+    const position = getComputedStyle(el).position;
+    if (position === "fixed" || (inScroller && position !== "absolute")) continue;
     const cls = typeof el.className === "string" && el.className ? `.${el.className.split(" ")[0]}` : "";
-    out.push(`${el.tagName.toLowerCase()}${cls} (right edge ${Math.round(r.right)}px)`);
+    out.push(`${el.tagName.toLowerCase()}${cls} (right edge ${Math.round(r.right)}px${inScroller ? ", absolute: escapes its scroll box; give the box position: relative" : ""})`);
     if (out.length >= 5) break;
   }
   return out;

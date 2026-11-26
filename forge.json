@@ -1,0 +1,35 @@
+{
+  "pack": "ts-web",
+  "dev": {
+    "command": "npm --prefix web run build && cargo run --release --manifest-path app/Cargo.toml -- --port 4546",
+    "url": "http://localhost:4546"
+  },
+  "typecheck": "npx tsc --noEmit && npm --prefix web run typecheck && cargo check --manifest-path app/Cargo.toml --quiet",
+  "lint": {
+    "paths": [
+      "src",
+      "packs",
+      "web/src"
+    ]
+  },
+  "rules": {
+    "aliases": {},
+    "serverOnly": [],
+    "effectsAllowed": [
+      "web/src/hooks/**",
+      "web/src/pyre/**"
+    ],
+    "timersAllowed": [
+      "web/src/hooks/**",
+      "web/src/pyre/**"
+    ],
+    "commentsAllowed": []
+  },
+  "viewports": [
+    "desktop",
+    "phone"
+  ],
+  "ignoreConsole": [
+    "fonts\\.(googleapis|gstatic)\\.com"
+  ]
+}

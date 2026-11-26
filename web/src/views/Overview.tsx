@@ -148,7 +148,7 @@ export function Overview({ repo, jobs, reload }: RepoProps) {
         <ErrorNote error={runs.error} />
         {runs.data && runs.data.length === 0 && <Empty>No runs yet. Agents record them with forge check and forge verify.</Empty>}
         {runs.data && runs.data.length > 0 && (
-          <div className="overflow-x-auto border border-line bg-surface">
+          <div className="relative min-w-0 overflow-x-auto border border-line bg-surface">
             <table className="w-full min-w-[560px] border-collapse">
               <thead><tr><th className={th}>Result</th><th className={th}>Kind</th><th className={th}>Summary</th><th className={cn(th, "max-md:hidden")}>Branch</th><th className={th}>When</th></tr></thead>
               <tbody>

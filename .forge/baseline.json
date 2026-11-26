@@ -1,0 +1,18 @@
+{
+  "createdAt": "2026-11-26T02:29:56.912Z",
+  "initialTotal": 33,
+  "counts": {
+    "web/src/pyre/components/fire-strip.tsx::forge(no-comments)": 1,
+    "web/src/pyre/fire.ts::forge(no-comments)": 19,
+    "web/src/pyre/cn.ts::forge(no-comments)": 1,
+    "src/ratchet.ts::forge(no-comments)": 1,
+    "web/src/pyre/components/dialog.tsx::forge(no-comments)": 1,
+    "web/src/pyre/components/fire-progress.tsx::forge(no-comments)": 1,
+    "web/src/pyre/components/fire-canvas.tsx::forge(no-comments)": 2,
+    "src/stats.ts::unicorn(prefer-string-starts-ends-with)": 1,
+    "web/src/pyre/components/tabs.tsx::forge(no-comments)": 1,
+    "web/src/pyre/components/button.tsx::forge(no-comments)": 3,
+    "web/src/pyre/components/checkbox.tsx::forge(no-comments)": 1,
+    "web/src/pyre/components/fire-mark.tsx::forge(no-comments)": 1
+  }
+}

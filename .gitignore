@@ -2,3 +2,6 @@ node_modules/
 .forge/runs/
 .forge/evidence/
 .forge/auth/
+app/target/
+web/dist/
+web/node_modules/
