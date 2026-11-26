@@ -67,19 +67,16 @@ async function startOn(root: string, config: ForgeConfig): Promise<ChildProcess 
   throw new Error(`dev server not reachable at ${config.dev.url} after 180s`);
 }
 
-/**
- * Reuses a running dev server at the configured URL. In an agent's worktree (FORGE_DEV_PORT set) a server already on that
- * port belongs to someone else, so forge never reuses it: it picks a free port right before starting, and retries on a new
- * port when the server exits early because the port was taken in between.
- */
 export async function ensureServer(root: string, config: ForgeConfig): Promise<{ server: ChildProcess | null; config: ForgeConfig }> {
-  const isolated = Boolean(process.env.FORGE_DEV_PORT);
-  if (!isolated && (await reachable(config.dev.url))) return { server: null, config };
-  let current = isolated && (await reachable(config.dev.url)) ? withPortOverride(config, String(await freePort())) : config;
+  const inAgentWorktree = Boolean(process.env.FORGE_DEV_PORT);
+  const answering = await reachable(config.dev.url);
+  if (answering && !inAgentWorktree) return { server: null, config };
+  const strangerOnTaskPort = answering && inAgentWorktree;
+  let current = strangerOnTaskPort ? withPortOverride(config, String(await freePort())) : config;
   for (let attempt = 1; attempt <= 3; attempt++) {
     const server = await startOn(root, current);
     if (server) return { server, config: current };
-    if (!isolated) throw new Error("dev server exited before it answered: run its command by hand to see why");
+    if (!inAgentWorktree) throw new Error("dev server exited before it answered: run its command by hand to see why");
     console.log(`dev server exited early (port ${new URL(current.dev.url).port} taken?), retrying on a new port`);
     current = withPortOverride(config, String(await freePort()));
   }
