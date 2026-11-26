@@ -186,6 +186,9 @@ export type Team = {
   runningAgents: number
   pausedReason: string | null
   waitingFor: string[]
+  chat: Said[]
+  leadTyping: boolean
+  reportRequested: boolean
 }
 
 /** Uploads one file as raw bytes; returns the attachment to send with a message. */

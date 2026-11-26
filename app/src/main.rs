@@ -784,7 +784,11 @@ async fn team_meeting(UrlPath(id): UrlPath<usize>) -> ApiResult {
         if t.lead_job.is_some() {
             anyhow::bail!("the lead is already writing a report");
         }
+        if t.report_requested {
+            anyhow::bail!("a report is already on its way");
+        }
         t.replan = true;
+        t.report_requested = true;
         t.events.push(team::Note { at: store::now_secs(), text: "the owner asked the lead for a report".into(), job: None });
         Ok(())
     })?;
@@ -803,6 +807,25 @@ struct Answer {
     /// Upload ids from /api/uploads.
     #[serde(default)]
     files: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ChatMessage {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    files: Vec<String>,
+}
+
+/// The owner writes to the lead directly: a question, new work, a change of plan.
+async fn team_chat(UrlPath(id): UrlPath<usize>, Json(body): Json<ChatMessage>) -> ApiResult {
+    let root = root_str(&repo(id)?);
+    let mut files = vec![];
+    for f in &body.files {
+        files.push(team::find_upload(f).ok_or(ApiError(StatusCode::BAD_REQUEST, format!("unknown attachment {f}: upload it again")))?);
+    }
+    team::with_team(&root, |t| team::owner_chat(t, &body.text, files))?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -994,6 +1017,7 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/uploads/{uid}/{name}", get(get_upload))
         .route("/api/repos/{id}/team", get(get_team).post(create_team).put(update_team))
         .route("/api/repos/{id}/team/meeting", post(team_meeting))
+        .route("/api/repos/{id}/team/chat", post(team_chat))
         .route("/api/repos/{id}/team/decisions/{did}", post(answer_decision))
         .route("/api/repos/{id}/team/tasks/{tid}", post(task_action))
         .route("/api/jobs", get(list_jobs))

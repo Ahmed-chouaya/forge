@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Badge, Button, Card, Input, Switch, Textarea, cn } from "../pyre"
 import { api, post, put, uploadFile, uploadUrl, type Attachment, type Decision, type Models, type Team as TeamT, type TeamTask } from "../api"
 import { usePoll } from "../hooks/usePoll"
@@ -113,6 +113,65 @@ function useAttachments() {
   return { files, busy, error, add, remove: (id: string) => setFiles((f) => f.filter((x) => x.id !== id)), clear: () => setFiles([]) }
 }
 
+function Paperclip({ busy, onFiles }: { busy: boolean; onFiles: (f: FileList) => void }) {
+  return (
+    <label title={busy ? "Uploading…" : "Attach screenshots or files"} className={cn("absolute top-1 right-1 inline-flex size-8 cursor-pointer items-center justify-center text-muted transition-colors hover:text-flame focus-within:outline-2 focus-within:outline-flame", busy && "animate-pulse text-flame")}>
+      <svg aria-hidden viewBox="0 0 24 24" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" strokeLinejoin="miter"><path d="M21 11.5 12.4 20.1a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-8.9 8.9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3" /></svg>
+      <span className="sr-only">{busy ? "Uploading…" : "Attach files"}</span>
+      <input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,.txt,.md,.csv,.json,.log" className="sr-only" onChange={(e) => { if (e.target.files) onFiles(e.target.files); e.target.value = "" }} />
+    </label>
+  )
+}
+
+/** The owner's direct line to the lead: questions, new work, changes to the plan. */
+function LeadChat({ repoId, team, reload }: { repoId: number; team: TeamT; reload: () => void }) {
+  const [text, setText] = useState("")
+  const [dragging, setDragging] = useState(false)
+  const { error, act } = useAct(reload)
+  const att = useAttachments()
+  const box = useRef<HTMLDivElement>(null)
+  const chat = team.chat ?? []
+  const typing = team.leadTyping || chat.at(-1)?.by === "owner"
+  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }) }, [chat.length, typing])
+  const ready = Boolean(text.trim()) || att.files.length > 0
+  const send = () => act(async () => { await post(`/api/repos/${repoId}/team/chat`, { text, files: att.files.map((f) => f.id) }); setText(""); att.clear() })
+  return (
+    <Card title="Talk to the lead" action={typing ? <span className="text-xs text-flame">the lead is replying…</span> : undefined}>
+      <div
+        className={cn("grid gap-3", dragging && "outline-2 outline-flame")}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true) } }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragging(false); void att.add(e.dataTransfer.files) } }}
+      >
+        <div ref={box} className="grid max-h-[28rem] gap-3 overflow-y-auto">
+          {chat.length === 0 ? (
+            <p className="text-sm text-muted">Ask the lead anything, or tell it what to add, change or drop. It answers from the code and the plan, and changes the board itself. It never edits code: workers do.</p>
+          ) : (
+            chat.map((m, i) => (
+              <div key={i} className={cn("grid gap-1", m.by === "owner" ? "justify-items-end" : "")}>
+                <span className={cn("text-[11px] uppercase", m.by === "lead" ? "text-spark" : "text-muted")}>{m.by === "lead" ? "Lead" : "You"} · {ago(m.at)}</span>
+                <div className={cn("grid max-w-full gap-2 border px-3 py-2", m.by === "owner" ? "border-line-strong bg-surface-2" : "border-line bg-bg")}>
+                  {m.text && (m.by === "owner" ? <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</p> : <Markdown text={m.text} />)}
+                  {(m.files ?? []).length > 0 && <Files files={m.files!} />}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+        {att.files.length > 0 && <Files files={att.files} onRemove={att.remove} />}
+        <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (ready && !att.busy) void send() }}>
+          <div className="relative min-w-0 flex-1">
+            <Input aria-label="Message the lead" placeholder="Ask, or say what to add or change" value={text} onChange={(e) => setText(e.target.value)} onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void att.add(e.clipboardData.files) } }} style={{ paddingRight: 44 }} />
+            <Paperclip busy={att.busy} onFiles={att.add} />
+          </div>
+          <Button type="submit" size="sm" variant="secondary" disabled={!ready || att.busy}>Send</Button>
+        </form>
+        <ErrorNote error={error ?? att.error} />
+      </div>
+    </Card>
+  )
+}
+
 function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; reload: () => void }) {
   const [text, setText] = useState("")
   const [dragging, setDragging] = useState(false)
@@ -151,11 +210,7 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
             onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void att.add(e.clipboardData.files) } }}
             style={{ paddingRight: 44 }}
           />
-          <label title={att.busy ? "Uploading…" : "Attach screenshots or files"} className={cn("absolute top-1 right-1 inline-flex size-8 cursor-pointer items-center justify-center text-muted transition-colors hover:text-flame focus-within:outline-2 focus-within:outline-flame", att.busy && "animate-pulse text-flame")}>
-            <svg aria-hidden viewBox="0 0 24 24" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" strokeLinejoin="miter"><path d="M21 11.5 12.4 20.1a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-8.9 8.9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3" /></svg>
-            <span className="sr-only">{att.busy ? "Uploading…" : "Attach files"}</span>
-            <input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,.txt,.md,.csv,.json,.log" className="sr-only" onChange={(e) => { if (e.target.files) void att.add(e.target.files); e.target.value = "" }} />
-          </label>
+          <Paperclip busy={att.busy} onFiles={att.add} />
         </div>
         <Button type="submit" size="sm" variant="secondary" disabled={!ready || att.busy}>Answer</Button>
         <Button size="sm" variant="ghost" disabled={!ready || att.busy} onClick={() => void send(text, true)}>Ask the lead</Button>
@@ -348,7 +403,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
             ) : (
               <Button lit size="sm" onClick={() => void act(() => put(`/api/repos/${repo.id}/team`, { running: true }))}>{team.done ? "Keep improving" : "Start team"}</Button>
             )}
-            <Button variant="ghost" size="sm" disabled={Boolean(team.leadJob)} onClick={() => void act(() => post(`/api/repos/${repo.id}/team/meeting`, {}))}>Ask the lead for a report</Button>
+            <Button variant="ghost" size="sm" disabled={Boolean(team.leadJob) || team.reportRequested} onClick={() => void act(() => post(`/api/repos/${repo.id}/team/meeting`, {}))}>{team.reportRequested ? "Report requested…" : team.leadJob ? "The lead is writing…" : "Ask the lead for a report"}</Button>
           </div>
         </div>
         {waiting && <p role="status" className="border border-ember/60 bg-ember/10 px-3 py-2 text-sm text-ink">Waiting for you: the team has nothing it can build until you answer {team.waitingFor.join(", ")} below.</p>}
@@ -388,6 +443,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
         </div>
 
         <div className="grid min-w-0 content-start gap-6">
+          <LeadChat repoId={repo.id} team={team} reload={reload} />
           <Card title="Lead's report" action={latest ? <span className="text-xs text-muted">{ago(latest.at)}</span> : undefined}>
             {latest ? <Markdown text={latest.text} /> : <p className="text-sm text-muted">The lead writes a report each time it plans.</p>}
             {older.length > 0 && (
