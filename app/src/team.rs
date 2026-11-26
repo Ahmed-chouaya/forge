@@ -71,6 +71,9 @@ pub struct Task {
     /// Problems to hand to the worker on its next attempt.
     #[serde(default)]
     pub feedback: Option<String>,
+    /// The last session could not be resumed: the next attempt starts a fresh one (in the same worktree).
+    #[serde(default)]
+    pub fresh_session: bool,
     pub created: i64,
     #[serde(default)]
     pub finished: Option<i64>,
@@ -146,6 +149,9 @@ pub struct Team {
     /// Why forge paused the team on its own (a model stopped working, nothing left to plan); cleared when it starts again.
     #[serde(default)]
     pub paused_reason: Option<String>,
+    /// Agents the owner moved to another model mid-run: stopped on purpose, so they continue without spending a try.
+    #[serde(default)]
+    pub switching: Vec<String>,
 }
 
 fn three() -> usize {
@@ -199,7 +205,7 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
             bail!("unknown model {m}");
         }
     }
-    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None };
+    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![] };
     std::fs::create_dir_all(dir())?;
     save(&team)?;
     Ok(team)
@@ -406,7 +412,9 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
     // Keep the previous attempt's worktree; continue its session only on the same runtime (a Claude Code run cannot open an OpenCode session, or the reverse).
     let workspace = previous.as_ref().filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
     let runtime = crate::runtime::split(&crate::runtime::resolve(&team.model("worker"))).0.to_string();
-    let resume = workspace.filter(|p| p.session_id.is_some() && (if p.runtime.is_empty() { "claude" } else { p.runtime.as_str() }) == runtime);
+    // A run that failed before doing anything still has a session id, but nothing to resume.
+    let did_work = |p: &Job| p.steps > 0 || !p.messages.is_empty();
+    let resume = workspace.filter(|p| !t.fresh_session && p.session_id.is_some() && did_work(p) && (if p.runtime.is_empty() { "claude" } else { p.runtime.as_str() }) == runtime);
     let text = task_text(team, &t);
     let (prompt_fn, title): (Box<dyn FnOnce(&crate::jobs::Workspace) -> String + Send>, String) = match (resume, &t.feedback) {
         (Some(p), Some(fb)) => {
@@ -416,8 +424,8 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
         }
         _ => {
             let mut extra = t.feedback.clone().map(|f| format!("\n\nA previous attempt at this task failed:\n{f}")).unwrap_or_default();
-            if workspace.is_some() && resume.is_none() {
-                extra.push_str("\n\nThis worktree already holds a previous attempt's work. Read `git log` and `git status` first and continue from it instead of starting over.");
+            if let (Some(p), None) = (workspace, resume) {
+                extra.push_str(&crate::jobs::handoff(p));
             }
             (Box::new(move |ws| task_prompt(&format!("{text}{extra}"), ws)), format!("{}: {}", t.id, t.title))
         }
@@ -430,6 +438,7 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
             task.worker_job = Some(id.clone());
             task.jobs.push(id.clone());
             task.feedback = None;
+            task.fresh_session = false;
             team.event(format!("{tid} {}: {}", if resume.is_some() { "back to its worker" } else { "started" }, t.title), Some(&id));
         }
         Err(e) => team.pause(format!("could not start a worker for {tid}: {e:#}"), None),
@@ -497,7 +506,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
         let deps: Vec<String> = strs(&t["deps"]).into_iter().filter_map(|d| keys.iter().find(|(k, _)| *k == d).map(|(_, id)| id.clone()).or_else(|| known.contains(&d).then_some(d))).filter(|d| *d != id).collect();
         let kind = if t["kind"] == "setup" { "setup" } else { "agent" };
-        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, created: now_secs(), finished: None });
+        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, fresh_session: false, created: now_secs(), finished: None });
         added += 1;
     }
     for q in plan["questions"].as_array().into_iter().flatten() {
@@ -530,6 +539,49 @@ fn finished(job: &Option<Job>) -> bool {
 }
 
 /// One step of the loop for one team: read finished jobs, decide, start what fits in the free slots.
+/// The runtime refused to resume the session (it never existed, or belongs to another runtime): a forge problem, not the model's.
+fn session_lost(job: &Job) -> bool {
+    job.status == Status::Failed && job.lines.iter().rev().take(8).any(|l| l.contains("No conversation found") || l.contains("--resume requires") || l.to_lowercase().contains("session not found"))
+}
+
+fn take_switch(team: &mut Team, job: &str) -> bool {
+    let before = team.switching.len();
+    team.switching.retain(|j| j != job);
+    team.switching.len() != before
+}
+
+/// The owner changed the team's models: running agents whose role moved to another model stop now and continue on
+/// the new one (workers in the same worktree, with a handoff). Returns the jobs to stop. A team that forge paused
+/// because a model stopped working starts again.
+pub fn switch_models(jobs: &SharedJobs, team: &mut Team, models: Models) -> Vec<String> {
+    let changed = |old: &str, new: &str| crate::runtime::resolve(old) != crate::runtime::resolve(new);
+    let mut stop = vec![];
+    let running = |id: &Option<String>| id.as_deref().and_then(|j| jobs.job(j)).filter(|j| j.status == Status::Running).map(|j| j.id);
+    if changed(&team.models.lead, &models.lead) {
+        stop.extend(running(&team.lead_job));
+    }
+    for t in &team.tasks {
+        if t.status == TaskStatus::Working && changed(&team.models.worker, &models.worker) {
+            stop.extend(running(&t.worker_job));
+        }
+        if t.status == TaskStatus::Verifying && changed(&team.models.verifier, &models.verifier) {
+            stop.extend(running(&t.verify_job));
+        }
+    }
+    let any = changed(&team.models.lead, &models.lead) || changed(&team.models.worker, &models.worker) || changed(&team.models.verifier, &models.verifier);
+    team.models = models;
+    team.switching.extend(stop.iter().cloned());
+    if any {
+        team.event(format!("the owner switched models{}", if stop.is_empty() { String::new() } else { format!("; {} running agent(s) continue on the new model", stop.len()) }), None);
+        if !team.running && team.paused_reason.as_deref().is_some_and(|r| r.contains("stopped working")) {
+            team.running = true;
+            team.paused_reason = None;
+            team.event("the team starts again on the new model", None);
+        }
+    }
+    stop
+}
+
 fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
     let mut merges = vec![];
     // The lead's plan.
@@ -537,7 +589,9 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
     if finished(&lead) {
         let lead = lead.unwrap();
         team.lead_job = None;
-        if let Some(why) = runtime_error(&lead) {
+        if take_switch(team, &lead.id) {
+            team.replan = true;
+        } else if let Some(why) = runtime_error(&lead) {
             team.replan = true;
             model_failed(team, &lead, &why);
         } else {
@@ -564,9 +618,17 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                 let w = t.worker_job.as_deref().and_then(|j| jobs.job(j));
                 if finished(&w) {
                     let w = w.unwrap();
-                    if let Some(why) = runtime_error(&w) {
+                    if take_switch(team, &w.id) {
+                        team.task_mut(&tid).unwrap().status = TaskStatus::Todo;
+                        team.event(format!("{tid} continues on the new worker model"), Some(&w.id));
+                    } else if let Some(why) = runtime_error(&w).filter(|_| !session_lost(&w)) {
                         team.task_mut(&tid).unwrap().status = TaskStatus::Todo;
                         model_failed(team, &w, &why);
+                    } else if session_lost(&w) {
+                        let task = team.task_mut(&tid).unwrap();
+                        task.status = TaskStatus::Todo;
+                        task.fresh_session = true;
+                        team.event(format!("{tid}: its previous session could not be resumed; it continues in a new session in the same worktree"), Some(&w.id));
                     } else if w.status == Status::Ok {
                         team.task_mut(&tid).unwrap().status = TaskStatus::Verifying;
                     } else {
@@ -583,6 +645,10 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                 let v = t.verify_job.as_deref().and_then(|j| jobs.job(j));
                 if finished(&v) {
                     let v = v.unwrap();
+                    if take_switch(team, &v.id) {
+                        team.task_mut(&tid).unwrap().verify_job = None;
+                        continue;
+                    }
                     if let Some(why) = runtime_error(&v) {
                         team.task_mut(&tid).unwrap().verify_job = None;
                         model_failed(team, &v, &why);
@@ -762,7 +828,7 @@ mod tests {
     fn reads_plans_and_verdicts_from_weak_models() {
         let text = "Report...\n```forge-plan\n{\"report\":\"r\",\"tasks\":[{\"key\":\"setup\",\"title\":\"Scaffold\",\"kind\":\"setup\"},{\"key\":\"b\",\"title\":\"Board\",\"deps\":[\"setup\",\"T99\"]}],\"done\":false}\n```\nThanks";
         let plan = parse_plan(text).unwrap();
-        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None };
+        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![] };
         assert_eq!(apply_plan(&mut team, &plan, "j"), 2);
         assert_eq!(team.tasks[0].kind, "setup");
         assert_eq!(team.tasks[1].deps, vec!["T1"], "keys become task ids; unknown ids are dropped");
@@ -781,8 +847,19 @@ mod tests {
         job.result = None;
         job.lines = vec!["● done: error_during_execution".into(), "Error: --resume requires a valid session ID".into()];
         assert_eq!(runtime_error(&job).as_deref(), Some("Error: --resume requires a valid session ID"), "the real error, not a vague one");
+        job.lines.push("No conversation found with session ID: 21c6".into());
+        assert!(session_lost(&job), "a lost session is retried fresh, not blamed on the model");
         job.result_ok = None;
         assert!(runtime_error(&job).is_none(), "an agent that simply failed is the task's problem, not the model's");
+
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let stop = switch_models(&jobs, &mut team, Models { lead: "claude:claude-haiku-5-5".into(), worker: "claude:claude-haiku-5-5".into(), verifier: String::new() });
+        assert!(stop.is_empty() && team.running && team.paused_reason.is_none(), "a team paused by a failed model starts again on the new one");
+        team.pause("the lead had nothing new to plan".into(), None);
+        let next = Models { lead: "claude:claude-sonnet-5-5".into(), ..team.models.clone() };
+        switch_models(&jobs, &mut team, next);
+        assert!(!team.running, "other pauses wait for the owner");
+        team.running = true;
 
         reject(&mut team, "T1", "verifier", "broken".into(), None);
         assert_eq!(team.tasks[0].status, TaskStatus::Todo);

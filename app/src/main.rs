@@ -333,6 +333,9 @@ struct Review {
     action: String,
     #[serde(default)]
     note: String,
+    /// Send back on another model ("runtime:model"); empty keeps the task's model.
+    #[serde(default)]
+    model: String,
 }
 
 async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>, Json(body): Json<Review>) -> ApiResult {
@@ -375,7 +378,13 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
             jobs.set_review(&id, "sent back")?;
             let prompt = format!("The owner reviewed your work and sent it back:\n\n\"{note}\"\n\nFix it, then run forge check and forge verify --changed again{}. End with a short summary.", if parent.branch.is_some() { ", and commit on your branch" } else { "" });
             let title = format!("Send back: {}", note.chars().take(80).collect::<String>());
-            let spec = AgentSpec { model: parent.model.clone().unwrap_or_default(), resume: Some(session), ..Default::default() };
+            let model = if body.model.trim().is_empty() { parent.model.clone().unwrap_or_default() } else { body.model.trim().to_string() };
+            if !runtime::valid(&runtime::resolve(&model)) {
+                return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown model {model}")));
+            }
+            let same = runtime::split(&runtime::resolve(&model)).0 == if parent.runtime.is_empty() { "claude" } else { parent.runtime.as_str() };
+            let prompt = if same { prompt } else { format!("{}{}", task_prompt(&format!("{}\n\n{prompt}", parent.prompt.clone().unwrap_or_default()), &jobs::Workspace { cwd: parent.worktree.clone().unwrap_or_else(|| parent.repo.clone()), branch: parent.branch.clone(), ..Default::default() }), jobs::handoff(&parent)) };
+            let spec = AgentSpec { model, resume: same.then_some(session), ..Default::default() };
             let new = jobs.start_agent(&parent.repo.clone(), "agent", &title, Some(note), Some(&parent), spec, move |_| prompt)?;
             Ok(Json(json!({ "job": new })))
         }
@@ -645,8 +654,9 @@ struct TeamPatch {
     max_agents: Option<usize>,
 }
 
-async fn update_team(UrlPath(id): UrlPath<usize>, Json(p): Json<TeamPatch>) -> ApiResult {
+async fn update_team(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, Json(p): Json<TeamPatch>) -> ApiResult {
     let root = root_str(&repo(id)?);
+    let mut stop = vec![];
     team::with_team(&root, |t| {
         if let Some(m) = &p.models {
             for r in [&m.lead, &m.worker, &m.verifier] {
@@ -654,7 +664,7 @@ async fn update_team(UrlPath(id): UrlPath<usize>, Json(p): Json<TeamPatch>) -> A
                     anyhow::bail!("unknown model {r}");
                 }
             }
-            t.models = m.clone();
+            stop = team::switch_models(&jobs, t, m.clone());
         }
         if let Some(b) = &p.brief {
             if b.trim().len() < 20 {
@@ -692,7 +702,10 @@ async fn update_team(UrlPath(id): UrlPath<usize>, Json(p): Json<TeamPatch>) -> A
         }
         Ok(())
     })?;
-    Ok(Json(json!({ "ok": true })))
+    for j in &stop {
+        let _ = jobs.cancel(j);
+    }
+    Ok(Json(json!({ "ok": true, "switched": stop.len() })))
 }
 
 async fn team_meeting(UrlPath(id): UrlPath<usize>) -> ApiResult {

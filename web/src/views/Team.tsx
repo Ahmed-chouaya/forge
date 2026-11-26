@@ -176,6 +176,7 @@ function TeamSettings({ repoId, team, reload }: { repoId: number; team: TeamT; r
   return (
     <Card title="Team settings">
       <ModelFields stacked models={models ?? team.models} onChange={setModels} />
+      <p className="text-xs text-muted">Switch models whenever you like. Agents running in a changed role stop and continue right away on the new model, in the same worktree with their work so far (same runtime: the same session; another runtime: a handoff of what they did). It does not cost the task a try.</p>
       <Textarea label="Brief" rows={6} value={brief ?? team.brief} onChange={(e) => setBrief(e.target.value)} hint="Changing it makes the lead re-plan." />
       <div className="grid gap-3 sm:grid-cols-2">
         <Input label="Agents at once" type="number" min={1} max={8} value={String(team.maxAgents)} onChange={(e) => void act(() => put(`/api/repos/${repoId}/team`, { maxAgents: Number(e.target.value) }))} />

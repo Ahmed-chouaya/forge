@@ -997,6 +997,19 @@ pub fn parse_agent_line(line: &str) -> AgentLine {
     out
 }
 
+/// What a new agent needs when it takes over another agent's work on a different model or runtime (sessions do not
+/// carry across runtimes): who worked before, what it last said and did, and that the worktree holds its work.
+pub fn handoff(prev: &Job) -> String {
+    let said: Vec<String> = prev.messages.iter().rev().take(3).rev().map(|m| m.chars().take(1500).collect()).collect();
+    let did: Vec<&String> = prev.lines.iter().filter(|l| l.starts_with("→ ") || l.starts_with("  ✗") || l.starts_with("[forge")).rev().take(15).collect::<Vec<_>>().into_iter().rev().collect();
+    format!(
+        "\n\nYou are taking over this work from another agent ({}). Its work so far is in this worktree, committed or not: read `git log` and `git status` first and continue from it; do not start over.\n\nIts last messages:\n{}\n\nIts last actions:\n{}",
+        prev.model.clone().unwrap_or_else(|| "another model".into()),
+        if said.is_empty() { "(none)".into() } else { said.join("\n---\n") },
+        if did.is_empty() { "(none)".into() } else { did.iter().map(|l| l.as_str()).collect::<Vec<_>>().join("\n") },
+    )
+}
+
 pub fn task_prompt(task: &str, ws: &Workspace) -> String {
     let commit = if let Some(branch) = &ws.branch {
         format!("You work in an isolated git worktree, {}, on branch {branch}; stay inside it. Other agents may be working in other worktrees. When the work is done and verified, commit everything on {branch} with a clear message (the owner merges it after review). Never push, never switch branches.", ws.cwd)

@@ -37,6 +37,7 @@ function Changes({ job }: { job: Job }) {
 
 function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () => void }) {
   const [note, setNote] = useState("")
+  const [model, setModel] = useState(job.model ?? "")
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -47,7 +48,7 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
     setError(null)
     setMessage(null)
     try {
-      const res = await post<{ job?: string; message?: string }>(`/api/jobs/${encodeURIComponent(job.id)}/review`, { action, note })
+      const res = await post<{ job?: string; message?: string }>(`/api/jobs/${encodeURIComponent(job.id)}/review`, { action, note, model: action === "sendback" ? model : "" })
       setNote("")
       setConfirmDiscard(false)
       if (res.message) setMessage(res.message)
@@ -64,6 +65,7 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
     <div className="grid gap-3 border-t border-line pt-4">
       <span className="text-[11px] text-muted uppercase">Your review</span>
       <Textarea label="Note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should change? Send back continues this agent's session; Make a rule turns the note into a lint rule for every future agent." />
+      {!done && job.sessionId && <ModelPicker label="Send back on" value={model} onChange={setModel} hint="Another model or runtime picks up the same worktree with a handoff of what this agent did." />}
       <div className="flex flex-wrap gap-2">
         {!done && <Button variant="secondary" size="sm" onClick={() => void act("approve")}>{isolated ? `Merge into ${job.baseBranch ?? "base"}` : "Approve"}</Button>}
         {!done && <Button variant="secondary" size="sm" disabled={!note.trim() || !job.sessionId} onClick={() => void act("sendback")}>Send back</Button>}
