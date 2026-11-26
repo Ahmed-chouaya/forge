@@ -43,6 +43,9 @@ Local containers first (code, database, dev server, browser, screen recording), 
 ### Team mode (first version done)
 New project from a brief; lead / workers / independent verifier / gate-merge loop; Claude Code and OpenCode runtimes with a model per role; decisions and stuck tasks in the inbox. Next: coordinators per area, merge queue re-verifying on the latest main, smarter re-planning of stuck tasks.
 
+### Desktop app (later, owner's decision)
+Wrap the app in Tauri: a native window with the same Rust engine and Pyre screens, tray icon, notifications, installer. The web version stays for phone access.
+
 ### Phase 4: the company
 - Coordinators per area fed by the outer loop (issues, errors, analytics, schedules), batching related work.
 - Researcher and ideas agents that propose features and improvements to the inbox.
