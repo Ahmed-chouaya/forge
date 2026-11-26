@@ -176,10 +176,16 @@ function KeyCard({ repoId, k, reload }: { repoId: number; k: KeyNeed; reload: ()
   const [value, setValue] = useState("")
   const [shown, setShown] = useState(false)
   const [saved, setSaved] = useState<string | null>(null)
+  const [override, setOverride] = useState(false)
   const { error, act } = useAct(reload)
+  const looksWrong = (() => {
+    if (!k.pattern || !value.trim()) return false
+    try { return !new RegExp(k.pattern).test(value.trim()) } catch { return false }
+  })()
   const save = () => act(async () => {
     const res = await post<{ message: string }>(`/api/repos/${repoId}/team/keys/${encodeURIComponent(k.name)}`, { value })
     setValue("")
+    setOverride(false)
     setSaved(res.message)
   })
   return (
@@ -190,13 +196,20 @@ function KeyCard({ repoId, k, reload }: { repoId: number; k: KeyNeed; reload: ()
       </div>
       {k.why && <p className="text-xs text-muted">{k.why}</p>}
       {k.help && !k.isSet && <Markdown text={k.help} />}
-      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (value.trim()) void save() }}>
+      {k.example && <p className="text-xs text-muted">Looks like: <code className="text-spark">{k.example}</code></p>}
+      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (value.trim() && (!looksWrong || override)) void save() }}>
         <div className="relative min-w-48 flex-1">
           <Input aria-label={`Value for ${k.name}`} type={k.secret && !shown ? "password" : "text"} autoComplete="off" spellCheck={false} placeholder={k.isSet ? "Enter a new value to replace it" : k.secret ? "Paste the secret (hidden, never shown again)" : "Paste the value"} value={value} onChange={(e) => setValue(e.target.value)} style={k.secret ? { paddingRight: 64 } : undefined} />
           {k.secret && <button type="button" onClick={() => setShown((s) => !s)} className="absolute top-1 right-1 h-8 px-2 text-[11px] text-muted uppercase hover:text-flame focus-visible:outline-2 focus-visible:outline-flame">{shown ? "Hide" : "Show"}</button>}
         </div>
-        <Button type="submit" size="sm" variant="secondary" disabled={!value.trim()}>{k.isSet ? "Replace" : "Save"}</Button>
+        <Button type="submit" size="sm" variant="secondary" disabled={!value.trim() || (looksWrong && !override)}>{k.isSet ? "Replace" : "Save"}</Button>
       </form>
+      {looksWrong && (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-danger">
+          This does not look like the expected value{k.example ? <> (for example <code>{k.example}</code>)</> : null}.
+          {!override && <button type="button" className="underline hover:text-flame focus-visible:outline-2 focus-visible:outline-flame" onClick={() => setOverride(true)}>Save it anyway</button>}
+        </p>
+      )}
       {saved && <p role="status" className="text-xs text-success">{saved}. Forge never shows it again.</p>}
       <ErrorNote error={error} />
     </div>

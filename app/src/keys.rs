@@ -23,6 +23,12 @@ pub struct KeyRequest {
     pub asked: i64,
     #[serde(default)]
     pub set_at: Option<i64>,
+    /// What a correct value looks like ("http://192.168.1.10:8000"), shown in the form.
+    #[serde(default)]
+    pub example: String,
+    /// A regular expression a correct value matches; the form warns before saving anything else.
+    #[serde(default)]
+    pub pattern: String,
 }
 
 fn yes() -> bool {

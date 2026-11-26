@@ -544,7 +544,7 @@ fn keys_status(team: &Team) -> String {
     team.keys.iter().map(|k| format!("{} in {}: {}", k.name, k.file, if crate::keys::is_set(&Path::new(&team.repo).join(&k.file), &k.name) { "set" } else { "waiting for the owner" })).collect::<Vec<_>>().join("; ")
 }
 
-const KEYS_RULE: &str = "- Keys, credentials and settings only the owner has (API keys, OAuth client IDs and secrets, tokens): request each in \"keys\" with its variable name, the git-ignored env file it belongs in (\".env\", \"mobile/.env\"), why, and exact steps where to get it. Forge asks the owner in a secure form and writes the value into that env file in the repository and every worktree. Never ask the owner to paste a key into a message, and never put key values in code, docs, tasks or replies; refer to them by variable name. If the owner already gave a value in a message, request it anyway so it lands in the env file.";
+const KEYS_RULE: &str = "- Keys, credentials and settings only the owner has (API keys, OAuth client IDs and secrets, tokens): request each in \"keys\" with its variable name, the git-ignored env file it belongs in (\".env\", \"mobile/.env\"), why, and exact steps where to get it. Forge asks the owner in a secure form and writes the value into that env file in the repository and every worktree. Give each key an \"example\" of what a correct value looks like and a \"pattern\" (a regular expression) so the form catches mix-ups such as an Expo URL where the backend address belongs. Never ask the owner to paste a key into a message, and never put key values in code, docs, tasks or replies; refer to them by variable name. If the owner already gave a value in a message, request it anyway so it lands in the env file.";
 
 fn status_table(team: &Team) -> String {
     if team.tasks.is_empty() {
@@ -614,7 +614,7 @@ Write a short report for the owner first (progress, what the team does next, ris
  "update": [{{"id": "T26", "deps": ["T28"], "title": "optional", "description": "optional", "acceptance": ["optional"]}}],
  "questions": [{{"question": "a NEW decision only", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
  "replies": [{{"decision": "D4", "text": "your answer to the owner's question in that decision's thread", "options": ["optional new choices"], "reopen": false}}],
- "keys": [{{"name": "GOOGLE_CLIENT_ID_WEB", "file": ".env", "why": "what needs it", "help": "step-by-step where to find it, with links", "secret": true}}],
+ "keys": [{{"name": "GOOGLE_CLIENT_ID_WEB", "file": ".env", "why": "what needs it", "help": "step-by-step where to find it, with links", "secret": true, "example": "what a correct value looks like (no real secret)", "pattern": "a JavaScript regular expression a correct value matches, e.g. ^https?://"}}],
  "done": false}}
 ```
 Set "done": true only when the brief is fully built and verified and there is nothing worth adding."#,
@@ -884,7 +884,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         if !crate::keys::valid_name(name) || crate::keys::check_file(Path::new(&team.repo), file).is_err() || team.keys.iter().any(|x| x.name == name && x.file == file) {
             continue;
         }
-        team.keys.push(crate::keys::KeyRequest { name: name.into(), file: file.into(), why: k["why"].as_str().unwrap_or("").into(), help: k["help"].as_str().unwrap_or("").into(), secret: k["secret"] != false, asked: now_secs(), set_at: None });
+        team.keys.push(crate::keys::KeyRequest { name: name.into(), file: file.into(), why: k["why"].as_str().unwrap_or("").into(), help: k["help"].as_str().unwrap_or("").into(), secret: k["secret"] != false, asked: now_secs(), set_at: None, example: k["example"].as_str().unwrap_or("").chars().take(200).collect(), pattern: k["pattern"].as_str().unwrap_or("").chars().take(300).collect() });
         team.event(format!("the team needs a key from the owner: {name} ({file})"), None);
     }
     team.done = plan["done"] == true;
@@ -1055,7 +1055,7 @@ Made by the owner (never contradict these; if one must change, say so and ask):
  "cancel": [{{"id": "T5", "why": "one line"}}],
  "questions": [{{"question": "a real decision only the owner can make", "why": "...", "options": ["..."]}}],
  "brief_append": "a lasting requirement in the owner's words, only if they gave one",
- "keys": [{{"name": "OPENROUTER_API_KEY", "file": ".env", "why": "...", "help": "where to get it", "secret": true}}]}}
+ "keys": [{{"name": "OPENROUTER_API_KEY", "file": ".env", "why": "...", "help": "where to get it", "secret": true, "example": "sk-or-v1-…", "pattern": "^sk-or-"}}]}}
 ```
 {keys_rule}
 - Keys so far: {keys}.
@@ -1563,7 +1563,7 @@ pub fn view(jobs: &SharedJobs, team: &Team) -> Value {
     v["tokens"] = json!(tokens);
     v["runningAgents"] = json!(jobs.running_agents(&team.repo));
     v["leadTyping"] = json!(team.chat_job.is_some());
-    v["keys"] = json!(team.keys.iter().map(|k| json!({ "name": k.name, "file": k.file, "why": k.why, "help": k.help, "secret": k.secret, "asked": k.asked, "setAt": k.set_at, "isSet": crate::keys::is_set(&Path::new(&team.repo).join(&k.file), &k.name) })).collect::<Vec<_>>());
+    v["keys"] = json!(team.keys.iter().map(|k| json!({ "name": k.name, "file": k.file, "why": k.why, "help": k.help, "secret": k.secret, "asked": k.asked, "setAt": k.set_at, "example": k.example, "pattern": k.pattern, "isSet": crate::keys::is_set(&Path::new(&team.repo).join(&k.file), &k.name) })).collect::<Vec<_>>());
     let idle = !team.active() && team.ready().is_empty() && team.lead_job.is_none();
     v["waitingFor"] = json!(if idle { team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| d.id.clone()).collect::<Vec<_>>() } else { vec![] });
     v
