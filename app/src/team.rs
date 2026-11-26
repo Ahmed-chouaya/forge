@@ -563,7 +563,11 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                         team.task_mut(&tid).unwrap().status = TaskStatus::Verifying;
                     } else {
                         let tail = w.lines.iter().rev().take(15).rev().cloned().collect::<Vec<_>>().join("\n");
-                        reject(team, &tid, "runtime", format!("your run ended without finishing ({}). Last output:\n{tail}", format!("{:?}", w.status).to_lowercase()), Some(w.id.clone()));
+                        let why = match &w.stopped {
+                            Some(r) => format!("forge stopped your run: {r}. Do not start over: commit what already works, finish the remaining criteria in small steps, and avoid commands that wait for input or never exit (run dev servers in the background)."),
+                            None => format!("your run ended without finishing ({}).", format!("{:?}", w.status).to_lowercase()),
+                        };
+                        reject(team, &tid, "runtime", format!("{why} Last output:\n{tail}"), Some(w.id.clone()));
                     }
                 }
             }

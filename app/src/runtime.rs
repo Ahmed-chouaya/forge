@@ -118,7 +118,9 @@ pub fn parse_opencode_line(line: &str) -> AgentLine {
                 out.lines.push(format!("  ✗ {}", short(&part["state"]["error"], 300)));
             }
         }
+        Some("step_start") => out.tool_open = Some(true),
         Some("step_finish") => {
+            out.tool_open = Some(false);
             out.cost_add = part["cost"].as_f64();
             let t = &part["tokens"];
             out.tokens_add = ["input", "output", "reasoning"].iter().filter_map(|k| t[*k].as_u64()).sum::<u64>() + t["cache"]["read"].as_u64().unwrap_or(0);

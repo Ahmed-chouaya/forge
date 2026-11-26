@@ -73,6 +73,15 @@ pub struct Job {
     /// Started by a repository's team: the team board shows it, not the inbox.
     #[serde(default)]
     pub team: bool,
+    /// Tool calls so far (the step cap counts these).
+    #[serde(default)]
+    pub steps: u32,
+    /// A tool call or model step is in flight (longer stall window).
+    #[serde(default)]
+    pub in_tool: bool,
+    /// Why forge stopped it (no progress, step cap, time limit).
+    #[serde(default)]
+    pub stopped: Option<String>,
 }
 
 /// How an agent job runs: which model, whether it continues a session, and what it may do.
@@ -117,7 +126,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 60 });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250 });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -141,8 +150,15 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
         }
     }
     if let Some(v) = value.get("maxTaskMinutes") {
-        if !v.as_u64().is_some_and(|n| (5..=1440).contains(&n)) {
-            bail!("maxTaskMinutes must be between 5 and 1440");
+        if !v.as_u64().is_some_and(|n| n == 0 || (5..=1440).contains(&n)) {
+            bail!("the time limit must be 0 (none) or between 5 and 1440 minutes");
+        }
+    }
+    for (key, min, max) in [("stallMinutes", 1.0, 240.0), ("toolStallMinutes", 1.0, 480.0), ("maxTaskSteps", 10.0, 100_000.0)] {
+        if let Some(v) = value.get(key) {
+            if !v.as_f64().is_some_and(|n| n >= min && n <= max) {
+                bail!("{key} must be between {min} and {max}");
+            }
         }
     }
     for key in ["maxTaskUsd", "dailyRepoUsd"] {
@@ -339,6 +355,9 @@ impl Jobs {
             model: None,
             tokens: 0,
             team: false,
+            steps: 0,
+            in_tool: false,
+            stopped: None,
         };
         self.jobs.lock().unwrap().insert(id.clone(), job);
         self.persist(&id);
@@ -404,7 +423,8 @@ impl Jobs {
                 prompt.push_str(&format!("\n\nInstructions from the owner for every task in this repository (they override conflicting rules in AGENTS.md or CLAUDE.md):\n{text}"));
             }
             let (program, args) = crate::runtime::command(&crate::runtime::Spec { model: &model, prompt: &prompt, resume: spec.resume.as_deref(), title: &title_owned, read_only: spec.read_only, full: spec.full, budget_usd: budget });
-            let limit = if runtime == "claude" { format!("budget ${budget:.2}") } else { format!("time limit {} min", app_settings()["maxTaskMinutes"].as_u64().unwrap_or(60)) };
+            let st = app_settings();
+            let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", if runtime == "claude" { format!("budget ${budget:.2} · ") } else { String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
             me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
             if let Err(e) = me.spawn_process(&id, &ws, Launch { program, args, agent: true }, env) {
                 me.fail(&id, format!("{e:#}"));
@@ -456,6 +476,10 @@ impl Jobs {
                 if let Some(cost) = parsed.cost {
                     j.cost_usd = Some(cost);
                 }
+                j.steps += parsed.lines.iter().filter(|l| l.starts_with("→ ")).count() as u32;
+                if let Some(open) = parsed.tool_open {
+                    j.in_tool = open;
+                }
                 j.lines.extend(parsed.lines);
                 j.messages.extend(parsed.texts);
                 if let Some(ok) = parsed.success {
@@ -478,6 +502,7 @@ impl Jobs {
         let mut err = Tail::new(log_path(&id, "err"));
         let pid = self.job(&id).and_then(|j| j.pid);
         let mut exit_ok: Option<bool> = None;
+        let mut last_progress = now_secs();
         loop {
             let mut progressed = false;
             for line in out.read() {
@@ -494,10 +519,14 @@ impl Jobs {
                     None => (!pid.is_some_and(pid_alive)).then_some(true),
                 };
             }
+            if progressed {
+                last_progress = now_secs();
+            }
             if exit_ok.is_none() && agent {
-                let limit = app_settings()["maxTaskMinutes"].as_i64().unwrap_or(60) * 60;
-                if self.job(&id).is_some_and(|j| now_secs() - j.started > limit) {
-                    self.log(&id, format!("[the agent ran past the {} minute limit (App settings); stopping it]", limit / 60));
+                let why = self.job(&id).and_then(|j| watchdog(now_secs(), j.started, last_progress, j.in_tool, j.steps, &app_settings()));
+                if let Some(why) = why {
+                    self.log(&id, format!("[forge stopped the agent: {why} (App settings)]"));
+                    self.update(&id, |j| j.stopped = Some(why));
                     if let Some(p) = pid {
                         unsafe_kill_group(p);
                     }
@@ -875,6 +904,8 @@ fn unsafe_kill_group(pid: u32) {
 
 #[derive(Default, Debug)]
 pub struct AgentLine {
+    /// Some(true) when a tool call or model step starts, Some(false) when it ends.
+    pub tool_open: Option<bool>,
     pub lines: Vec<String>,
     pub session_id: Option<String>,
     pub result: Option<String>,
@@ -892,6 +923,27 @@ fn short(value: &Value, max: usize) -> String {
     };
     let one_line = s.replace('\n', " ");
     if one_line.chars().count() > max { format!("{}…", one_line.chars().take(max).collect::<String>()) } else { one_line }
+}
+
+/// Liveness, the way Hermes does it: no stopwatch by default. An agent is stopped when it shows no progress for the
+/// stall window (longer while a tool call or model step is in flight, so test runs and slow models survive), when it
+/// passes the step cap (loops), or past the optional hard time limit.
+pub fn watchdog(now: i64, started: i64, last_progress: i64, in_tool: bool, steps: u32, s: &Value) -> Option<String> {
+    let mins = |k: &str, d: f64| s[k].as_f64().unwrap_or(d);
+    let window = if in_tool { mins("toolStallMinutes", 20.0) } else { mins("stallMinutes", 7.5) };
+    let idle = (now - last_progress) as f64 / 60.0;
+    if idle >= window {
+        return Some(format!("no progress for {idle:.0} min{}", if in_tool { " inside one step" } else { "" }));
+    }
+    let cap = s["maxTaskSteps"].as_u64().unwrap_or(250);
+    if steps as u64 > cap {
+        return Some(format!("more than {cap} tool calls (likely looping)"));
+    }
+    let limit = s["maxTaskMinutes"].as_i64().unwrap_or(0);
+    if limit > 0 && now - started > limit * 60 {
+        return Some(format!("ran past the {limit} minute limit"));
+    }
+    None
 }
 
 pub fn parse_agent_line(line: &str) -> AgentLine {
@@ -919,12 +971,14 @@ pub fn parse_agent_line(line: &str) -> AgentLine {
                         let input = &block["input"];
                         let detail = input.get("command").or_else(|| input.get("file_path")).or_else(|| input.get("pattern")).or_else(|| input.get("description")).map(|d| short(d, 160)).unwrap_or_else(|| short(input, 160));
                         out.lines.push(format!("→ {} {}", block["name"].as_str().unwrap_or("tool"), detail));
+                        out.tool_open = Some(true);
                     }
                     _ => {}
                 }
             }
         }
         Some("user") => {
+            out.tool_open = Some(false);
             for block in v["message"]["content"].as_array().into_iter().flatten() {
                 if block["type"] == "tool_result" && block["is_error"] == true {
                     out.lines.push(format!("  ✗ {}", short(&block["content"], 300)));
@@ -932,6 +986,7 @@ pub fn parse_agent_line(line: &str) -> AgentLine {
             }
         }
         Some("result") => {
+            out.tool_open = Some(false);
             out.success = Some(v["subtype"] == "success" && v["is_error"] != true);
             out.result = v["result"].as_str().map(String::from);
             out.cost = v["total_cost_usd"].as_f64();
@@ -1108,13 +1163,25 @@ mod tests {
     #[test]
     fn summary_survives_a_short_final_aside() {
         let report = format!("Done. {}", "details ".repeat(100));
-        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false };
+        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None };
         let s = Jobs::summary_of(&job).unwrap();
         assert!(s.starts_with("Done.") && s.ends_with("left it."));
         job.messages = vec!["short".into(), "On the design hook: left it.".into()];
         assert_eq!(Jobs::summary_of(&job).unwrap(), "On the design hook: left it.");
         job.result = Some(report.clone());
         assert_eq!(Jobs::summary_of(&job).unwrap(), report);
+    }
+
+    #[test]
+    fn watchdog_stops_stuck_agents_not_slow_ones() {
+        let s = json!({ "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250, "maxTaskMinutes": 0 });
+        assert_eq!(watchdog(10_000, 0, 10_000 - 300, false, 10, &s), None, "5 min quiet is fine");
+        assert!(watchdog(10_000, 0, 10_000 - 460, false, 10, &s).unwrap().contains("no progress"));
+        assert_eq!(watchdog(10_000, 0, 10_000 - 900, true, 10, &s), None, "a 15 min test run is fine");
+        assert!(watchdog(10_000, 0, 10_000 - 1300, true, 10, &s).unwrap().contains("inside one step"));
+        assert!(watchdog(10_000, 0, 10_000, false, 251, &s).unwrap().contains("tool calls"));
+        assert_eq!(watchdog(1_000_000, 0, 1_000_000, false, 10, &s), None, "no stopwatch by default");
+        assert!(watchdog(1_000_000, 0, 1_000_000, false, 10, &json!({ "maxTaskMinutes": 60 })).is_some());
     }
 
     #[test]

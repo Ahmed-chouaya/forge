@@ -96,7 +96,13 @@ export function AppSettings() {
               <Input label="Daily budget per repository (USD)" type="number" min={1} step={1} value={String(s.dailyRepoUsd)} onChange={(e) => { setDraft({ ...s, dailyRepoUsd: Number(e.target.value) }); setSaved(false) }} hint="No new agents start once a repository has spent this today (UTC)." />
             </div>
             <ModelPicker label="Default model" allowDefault={false} value={s.model.includes(":") ? s.model : `claude:${s.model}`} onChange={(model) => { setDraft({ ...s, model }); setSaved(false) }} hint="Used when a task or team role does not pick one. Claude Code or OpenCode, any model this machine offers." />
-            <Input label="Time limit per task (minutes)" type="number" min={5} max={1440} step={5} value={String(s.maxTaskMinutes)} onChange={(e) => { setDraft({ ...s, maxTaskMinutes: Number(e.target.value) }); setSaved(false) }} hint="Forge stops an agent that runs longer. OpenCode has no spending cap, so this is its limit." />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Input label="Stop after no progress (minutes)" type="number" min={1} max={240} step={0.5} value={String(s.stallMinutes)} onChange={(e) => { setDraft({ ...s, stallMinutes: Number(e.target.value) }); setSaved(false) }} hint="No output between steps for this long: the agent is stuck (a hang, a prompt waiting for input)." />
+              <Input label="…while a step runs (minutes)" type="number" min={1} max={480} step={1} value={String(s.toolStallMinutes)} onChange={(e) => { setDraft({ ...s, toolStallMinutes: Number(e.target.value) }); setSaved(false) }} hint="The longer window while a command or model call is in flight, so test runs and slow models survive." />
+              <Input label="Most tool calls per task" type="number" min={10} step={10} value={String(s.maxTaskSteps)} onChange={(e) => { setDraft({ ...s, maxTaskSteps: Number(e.target.value) }); setSaved(false) }} hint="Catches agents that loop. Works the same for every model and runtime." />
+              <Input label="Hard time limit (minutes, 0 = none)" type="number" min={0} max={1440} step={5} value={String(s.maxTaskMinutes)} onChange={(e) => { setDraft({ ...s, maxTaskMinutes: Number(e.target.value) }); setSaved(false) }} hint="Off by default: an agent that keeps making progress may keep working." />
+            </div>
+            <p className="text-xs text-muted">When forge stops a team's agent, the team sends it back to the same session to commit what works and finish; that counts as one attempt.</p>
             <Switch checked={s.commit} onCheckedChange={(commit) => { setDraft({ ...s, commit }); setSaved(false) }} label="In-place agents commit verified work on the current branch (never push)" />
             <Switch checked={s.notify} onCheckedChange={(notify) => { setDraft({ ...s, notify }); setSaved(false) }} label="Desktop notification when an agent finishes" />
           </Card>
