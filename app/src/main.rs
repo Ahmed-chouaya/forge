@@ -724,22 +724,14 @@ async fn team_meeting(UrlPath(id): UrlPath<usize>) -> ApiResult {
 #[derive(Deserialize)]
 struct Answer {
     answer: String,
+    /// Ask the lead about the decision instead of answering it.
+    #[serde(default)]
+    ask: bool,
 }
 
 async fn answer_decision(UrlPath((id, did)): UrlPath<(usize, String)>, Json(body): Json<Answer>) -> ApiResult {
     let root = root_str(&repo(id)?);
-    let answer = body.answer.trim().to_string();
-    if answer.is_empty() {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "write an answer".into()));
-    }
-    team::with_team(&root, |t| {
-        let d = t.decisions.iter_mut().find(|d| d.id == did).ok_or_else(|| anyhow::anyhow!("unknown decision {did}"))?;
-        d.answer = Some(answer.clone());
-        d.answered = Some(store::now_secs());
-        t.replan = true;
-        t.events.push(team::Note { at: store::now_secs(), text: format!("the owner answered {did}; the lead will plan around it"), job: None });
-        Ok(())
-    })?;
+    team::with_team(&root, |t| team::owner_reply(t, &did, &body.answer, body.ask))?;
     Ok(Json(json!({ "ok": true })))
 }
 

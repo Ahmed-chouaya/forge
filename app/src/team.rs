@@ -97,6 +97,16 @@ pub struct Decision {
     pub asked: i64,
     #[serde(default)]
     pub answered: Option<i64>,
+    /// The conversation about this decision: the owner's questions and the lead's replies.
+    #[serde(default)]
+    pub thread: Vec<Said>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Said {
+    pub by: String,
+    pub text: String,
+    pub at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -152,6 +162,39 @@ pub struct Team {
     /// Agents the owner moved to another model mid-run: stopped on purpose, so they continue without spending a try.
     #[serde(default)]
     pub switching: Vec<String>,
+    /// Re-plan no earlier than this: answers given in a row are batched into one lead run.
+    #[serde(default)]
+    pub replan_after: Option<i64>,
+    /// The running (or last) lead run was started because the team ran out of work.
+    #[serde(default)]
+    pub lead_idle: bool,
+}
+
+/// Seconds to wait after the owner's last answer before the lead re-plans, so several answers make one run.
+pub const REPLAN_DELAY: i64 = 120;
+
+/// The owner answers a decision, or asks the lead about it. A question keeps the decision open for the lead to reply
+/// in its thread; an answer closes it. Either way the lead re-plans once the owner has been quiet for a while.
+pub fn owner_reply(team: &mut Team, did: &str, text: &str, ask: bool) -> Result<()> {
+    let text = text.trim();
+    if text.is_empty() {
+        bail!("write an answer or a question");
+    }
+    let lower = text.to_lowercase();
+    let question = ask || text.ends_with('?') || ["what ", "what's", "is ", "are ", "should ", "how ", "why ", "can ", "could ", "would ", "which "].iter().any(|w| lower.starts_with(w));
+    let d = team.decisions.iter_mut().find(|d| d.id == did).ok_or_else(|| anyhow::anyhow!("unknown decision {did}"))?;
+    d.thread.push(Said { by: "owner".into(), text: text.into(), at: now_secs() });
+    if question {
+        d.answer = None;
+        d.answered = None;
+    } else {
+        d.answer = Some(text.into());
+        d.answered = Some(now_secs());
+    }
+    team.replan = true;
+    team.replan_after = Some(now_secs() + REPLAN_DELAY);
+    team.event(format!("the owner {} {did}; the lead {}", if question { "asked about" } else { "answered" }, if question { "will reply in its thread" } else { "will plan around it" }), None);
+    Ok(())
 }
 
 fn three() -> usize {
@@ -205,7 +248,7 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
             bail!("unknown model {m}");
         }
     }
-    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![] };
+    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false };
     std::fs::create_dir_all(dir())?;
     save(&team)?;
     Ok(team)
@@ -308,8 +351,12 @@ fn status_table(team: &Team) -> String {
 }
 
 pub fn lead_prompt(team: &Team) -> String {
-    let answered: Vec<String> = team.decisions.iter().filter_map(|d| d.answer.as_ref().map(|a| format!("- {}: {} → owner: {a}", d.id, d.question))).collect();
-    let open: Vec<String> = team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| format!("- {}: {}", d.id, d.question)).collect();
+    let thread = |d: &Decision| d.thread.iter().map(|m| format!("\n    {}: {}", m.by, m.text.chars().take(800).collect::<String>())).collect::<String>();
+    let answered: Vec<String> = team.decisions.iter().filter_map(|d| d.answer.as_ref().map(|a| format!("- {}: {} → owner: {a}{}", d.id, d.question, thread(d)))).collect();
+    let open: Vec<String> = team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| {
+        let waiting = d.thread.last().is_some_and(|m| m.by == "owner");
+        format!("- {}: {}{}{}", d.id, d.question, thread(d), if waiting { "\n    → the owner asked you something here: reply in \"replies\"" } else { "" })
+    }).collect();
     let last_report = team.reports.last().map(|r| r.text.chars().take(3000).collect::<String>()).unwrap_or_else(|| "none yet".into());
     format!(
         r#"You are the engineering lead of an autonomous software team. The owner (the CEO) wrote the brief below. They do not manage details: they read your reports and answer only real decisions. Decide everything else yourself.
@@ -336,6 +383,7 @@ Questions still waiting for the owner (keep the team busy with work that does no
 - Keep tasks small (one focused change, roughly under 300 changed lines) with concrete acceptance criteria a verifier can check by running the app or tests.
 - If the repository has no code or no checks yet, the first task must have "kind": "setup": choose the stack, scaffold the project, and configure forge.json "checks" (typecheck, lint, tests, whatever fits the stack) and "verifiers" (for a web app: {{"name":"browser","kind":"browser"}} plus "dev": {{"command": ..., "url": ...}} and features.json entries for each screen), so every later task is checked. Every other task depends on it.
 - Ask the owner only about decisions that are expensive to reverse (architecture, data model, paid services, product direction the brief leaves open). Never ask about things you can decide.
+- Every decision listed above already exists. Never ask it again as a new question. When the owner asked you something about a decision, answer it in "replies" (plainly, with your recommendation); to refine or reopen a decision, reply in its thread, optionally with new "options".
 - Re-plan freely: cancel tasks that no longer make sense; split tasks that failed repeatedly.
 
 # Your answer
@@ -345,7 +393,8 @@ Write a short report for the owner first (progress, what the team does next, ris
 {{"report": "the report for the owner, in markdown",
  "tasks": [{{"key": "short-key", "title": "...", "description": "what and why, enough context for a fresh agent", "acceptance": ["checkable criterion", "..."], "deps": ["T3 or another key from this list"], "kind": "agent"}}],
  "cancel": ["T5"],
- "questions": [{{"question": "...", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
+ "questions": [{{"question": "a NEW decision only", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
+ "replies": [{{"decision": "D4", "text": "your answer to the owner's question in that decision's thread", "options": ["optional new choices"]}}],
  "done": false}}
 ```
 Set "done": true only when the brief is fully built and verified and there is nothing worth adding."#,
@@ -509,13 +558,34 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, fresh_session: false, created: now_secs(), finished: None });
         added += 1;
     }
+    let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
+    for r in plan["replies"].as_array().into_iter().flatten() {
+        let (Some(did), Some(text)) = (r["decision"].as_str(), r["text"].as_str().filter(|t| !t.trim().is_empty())) else { continue };
+        if let Some(d) = team.decisions.iter_mut().find(|d| d.id == did) {
+            d.thread.push(Said { by: "lead".into(), text: text.into(), at: now_secs() });
+            let options = strs(&r["options"]);
+            if !options.is_empty() {
+                d.options = options;
+            }
+        }
+    }
     for q in plan["questions"].as_array().into_iter().flatten() {
         if let Some(question) = q["question"].as_str().filter(|s| !s.trim().is_empty()) {
             if team.decisions.iter().any(|d| d.question == question) {
                 continue;
             }
+            // A re-ask ("D2: How should users sign in?") goes into D2's thread instead of becoming D10.
+            let named = question.split_once(':').map(|(id, _)| id.trim()).filter(|id| id.starts_with('D') && id[1..].chars().all(|c| c.is_ascii_digit()) && id.len() > 1);
+            if let Some(d) = named.and_then(|id| team.decisions.iter_mut().find(|d| d.id == id)) {
+                d.thread.push(Said { by: "lead".into(), text: format!("{}\n{}", question.split_once(':').unwrap().1.trim(), q["why"].as_str().unwrap_or("")), at: now_secs() });
+                let options = strs(&q["options"]);
+                if !options.is_empty() {
+                    d.options = options;
+                }
+                continue;
+            }
             let id = format!("D{}", team.decisions.len() + 1);
-            team.decisions.push(Decision { id, question: question.into(), why: q["why"].as_str().unwrap_or("").into(), options: q["options"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), answer: None, asked: now_secs(), answered: None });
+            team.decisions.push(Decision { id, question: question.into(), why: q["why"].as_str().unwrap_or("").into(), options: q["options"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), answer: None, asked: now_secs(), answered: None, thread: vec![] });
         }
     }
     team.done = plan["done"] == true;
@@ -601,10 +671,13 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                 let added = apply_plan(team, &plan, &lead.id);
                 let open = team.decisions.iter().filter(|d| d.answer.is_none()).count();
                 team.event(format!("the lead planned {added} new task(s){}{}", if open > 0 { format!(", {open} question(s) for the owner") } else { String::new() }, if team.done { "; it considers the brief done" } else { "" }), Some(&lead.id));
-                team.idle_plans = if added == 0 { team.idle_plans + 1 } else { 0 };
+                // Only a run started because the team ran out of work can find "nothing to do".
+                team.idle_plans = if added > 0 { 0 } else if team.lead_idle { team.idle_plans + 1 } else { team.idle_plans };
             }
             None => {
-                team.idle_plans += 1;
+                if team.lead_idle {
+                    team.idle_plans += 1;
+                }
                 team.event(format!("the lead's answer had no readable plan ({})", if lead.status == Status::Ok { "no forge-plan block" } else { "the run failed" }), Some(&lead.id));
             }
         }
@@ -719,8 +792,11 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
         slots -= 1;
     }
     let idle = !team.active() && team.ready().is_empty();
-    let wants_lead = team.lead_job.is_none() && (team.replan || (idle && !team.done) || team.merged_since_lead >= 5);
+    let replan_due = team.replan && team.replan_after.is_none_or(|t| now_secs() >= t);
+    let wants_lead = team.lead_job.is_none() && (replan_due || (idle && !team.done) || team.merged_since_lead >= 5);
     if wants_lead && slots > 0 && team.running {
+        team.lead_idle = idle && !replan_due;
+        team.replan_after = None;
         start_lead(jobs, team);
         slots -= 1;
     }
@@ -828,7 +904,7 @@ mod tests {
     fn reads_plans_and_verdicts_from_weak_models() {
         let text = "Report...\n```forge-plan\n{\"report\":\"r\",\"tasks\":[{\"key\":\"setup\",\"title\":\"Scaffold\",\"kind\":\"setup\"},{\"key\":\"b\",\"title\":\"Board\",\"deps\":[\"setup\",\"T99\"]}],\"done\":false}\n```\nThanks";
         let plan = parse_plan(text).unwrap();
-        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![] };
+        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false };
         assert_eq!(apply_plan(&mut team, &plan, "j"), 2);
         assert_eq!(team.tasks[0].kind, "setup");
         assert_eq!(team.tasks[1].deps, vec!["T1"], "keys become task ids; unknown ids are dropped");
@@ -860,6 +936,19 @@ mod tests {
         switch_models(&jobs, &mut team, next);
         assert!(!team.running, "other pauses wait for the owner");
         team.running = true;
+
+        team.decisions.push(Decision { id: "D1".into(), question: "Where to host?".into(), why: String::new(), options: vec![], answer: None, asked: 0, answered: None, thread: vec![] });
+        owner_reply(&mut team, "D1", "is cloudflare a good option or not", false).unwrap();
+        assert!(team.decisions[0].answer.is_none(), "a question keeps the decision open");
+        assert!(team.replan && team.replan_after.unwrap() > now_secs() + 60, "re-planning waits for more answers");
+        assert!(lead_prompt(&team).contains("the owner asked you something here"));
+        let plan = json!({ "replies": [{ "decision": "D1", "text": "Not for Django + Celery." }], "questions": [{ "question": "D1: Where to host?", "options": ["Render", "Fly.io"] }] });
+        apply_plan(&mut team, &plan, "j");
+        assert_eq!(team.decisions.len(), 1, "a re-ask joins the thread instead of becoming a new decision");
+        assert_eq!(team.decisions[0].thread.len(), 3);
+        assert_eq!(team.decisions[0].options, vec!["Render", "Fly.io"]);
+        owner_reply(&mut team, "D1", "Render", false).unwrap();
+        assert_eq!(team.decisions[0].answer.as_deref(), Some("Render"));
 
         reject(&mut team, "T1", "verifier", "broken".into(), None);
         assert_eq!(team.tasks[0].status, TaskStatus::Todo);

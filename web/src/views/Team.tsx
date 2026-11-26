@@ -58,10 +58,25 @@ export function TeamSetup({ repoId, reload }: { repoId: number; reload: () => vo
   )
 }
 
+function Thread({ d }: { d: Decision }) {
+  if (!d.thread?.length) return null
+  return (
+    <ul className="grid gap-2 border-l-2 border-line pl-3">
+      {d.thread.map((m, i) => (
+        <li key={i} className="grid gap-0.5">
+          <span className={cn("text-[11px] uppercase", m.by === "lead" ? "text-spark" : "text-muted")}>{m.by === "lead" ? "Lead" : "You"} · {ago(m.at)}</span>
+          {m.by === "lead" ? <Markdown text={m.text} /> : <p className="text-sm whitespace-pre-wrap">{m.text}</p>}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; reload: () => void }) {
-  const [answer, setAnswer] = useState("")
+  const [text, setText] = useState("")
   const { error, act } = useAct(reload)
-  const send = (text: string) => act(() => post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer: text }))
+  const send = (answer: string, ask = false) => act(async () => { await post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer, ask }); setText("") })
+  const waiting = d.thread?.at(-1)?.by === "owner"
   return (
     <div className="grid gap-3 border border-ember/60 bg-ember/5 p-4">
       <div className="flex items-start justify-between gap-3">
@@ -69,17 +84,38 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
         <span className="shrink-0 text-xs text-muted">{d.id} · {ago(d.asked)}</span>
       </div>
       {d.why && <p className="text-xs text-muted">{d.why}</p>}
+      <Thread d={d} />
+      {waiting && <p className="text-xs text-flame">The lead will reply here shortly.</p>}
       {d.options.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {d.options.map((o) => <Button key={o} size="sm" variant="secondary" onClick={() => void send(o)}>{o}</Button>)}
         </div>
       )}
-      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (answer.trim()) void send(answer) }}>
-        <Input className="flex-1" aria-label={`Answer ${d.id}`} placeholder="Or write your answer" value={answer} onChange={(e) => setAnswer(e.target.value)} />
-        <Button type="submit" size="sm" variant="secondary" disabled={!answer.trim()}>Answer</Button>
+      <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void send(text) }}>
+        <Input className="min-w-48 flex-1" aria-label={`Answer or ask about ${d.id}`} placeholder="Your answer, or a question for the lead" value={text} onChange={(e) => setText(e.target.value)} />
+        <Button type="submit" size="sm" variant="secondary" disabled={!text.trim()}>Answer</Button>
+        <Button size="sm" variant="ghost" disabled={!text.trim()} onClick={() => void send(text, true)}>Ask the lead</Button>
       </form>
       <ErrorNote error={error} />
     </div>
+  )
+}
+
+function AnsweredDecisions({ list }: { list: Decision[] }) {
+  if (!list.length) return null
+  return (
+    <details className="border border-line">
+      <summary className="flex h-9 cursor-pointer items-center px-3 text-[11px] text-muted uppercase select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">Decisions you made ({list.length})</summary>
+      <ul className="grid gap-3 border-t border-line p-3">
+        {list.map((d) => (
+          <li key={d.id} className="grid gap-1 border-b border-line pb-3 last:border-0">
+            <span className="text-xs text-muted">{d.id} · {d.question}</span>
+            <span className="text-sm text-ink">{d.answer}</span>
+            <Thread d={d} />
+          </li>
+        ))}
+      </ul>
+    </details>
   )
 }
 
@@ -231,6 +267,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
           {open.map((d) => <DecisionCard key={d.id} repoId={repo.id} d={d} reload={reload} />)}
         </section>
       )}
+      <AnsweredDecisions list={team.decisions.filter((d) => d.answer)} />
 
       <div className="grid gap-6 2xl:grid-cols-[minmax(0,1fr)_420px]">
         <div className="grid min-w-0 content-start gap-6">
