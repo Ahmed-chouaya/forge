@@ -141,7 +141,7 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
         </div>
       )}
       {att.files.length > 0 && <Files files={att.files} onRemove={att.remove} />}
-      <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (ready) void send(text) }}>
+      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (ready) void send(text) }}>
         <Input
           className="min-w-48 flex-1"
           aria-label={`Answer or ask about ${d.id}`}
@@ -150,8 +150,9 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void att.add(e.clipboardData.files) } }}
         />
-        <label className="inline-flex h-8 cursor-pointer items-center border border-line px-3 font-display text-[11px] uppercase transition-colors hover:border-flame hover:text-flame focus-within:outline-2 focus-within:outline-flame">
-          {att.busy ? "Uploading…" : "Attach"}
+        <label title={att.busy ? "Uploading…" : "Attach screenshots or files"} className={cn("inline-flex size-10 shrink-0 cursor-pointer items-center justify-center border border-line text-muted transition-colors hover:border-flame hover:text-flame focus-within:outline-2 focus-within:outline-flame", att.busy && "animate-pulse text-flame")}>
+          <svg aria-hidden viewBox="0 0 24 24" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" strokeLinejoin="miter"><path d="M21 11.5 12.4 20.1a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-8.9 8.9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3" /></svg>
+          <span className="sr-only">{att.busy ? "Uploading…" : "Attach files"}</span>
           <input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,.txt,.md,.csv,.json,.log" className="sr-only" onChange={(e) => { if (e.target.files) void att.add(e.target.files); e.target.value = "" }} />
         </label>
         <Button type="submit" size="sm" variant="secondary" disabled={!ready || att.busy}>Answer</Button>
