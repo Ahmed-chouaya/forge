@@ -655,8 +655,39 @@ pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Resu
             }
         }
     }
+    if let Some(cmd) = worktree_hook(root, "setup") {
+        log(format!("● setup: {cmd}"));
+        let out = run_hook(&cmd, &wt, ws)?;
+        for line in out.lines().filter(|l| !l.trim().is_empty()).take(20) {
+            log(format!("  {line}"));
+        }
+    }
     log(format!("● dev server port {}", ws.port.unwrap_or(0)));
     Ok(())
+}
+
+/// forge.json `worktree.setup` / `worktree.teardown`: shell commands run in the task's worktree, e.g. to give each task its own database.
+fn worktree_hook(root: &Path, which: &str) -> Option<String> {
+    read_json(&root.join("forge.json")).ok()?["worktree"][which].as_str().map(String::from).filter(|c| !c.trim().is_empty())
+}
+
+fn task_name(wt: &Path) -> String {
+    wt.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric()).collect()).unwrap_or_default()
+}
+
+fn run_hook(cmd: &str, wt: &Path, ws: &Workspace) -> Result<String> {
+    let out = std::process::Command::new("sh")
+        .args(["-c", cmd])
+        .current_dir(wt)
+        .env("FORGE_TASK", task_name(wt))
+        .env("FORGE_WORKTREE", wt)
+        .env("FORGE_DEV_PORT", ws.port.map(|p| p.to_string()).unwrap_or_default())
+        .output()?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        bail!("worktree hook failed ({}): {}", out.status, text.trim().chars().take(1500).collect::<String>());
+    }
+    Ok(text)
 }
 
 #[derive(Debug, PartialEq)]
@@ -690,6 +721,11 @@ fn build_caches(root: &Path) -> Vec<String> {
 
 pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: bool) {
     let root = Path::new(repo);
+    if let Some(cmd) = worktree_hook(root, "teardown") {
+        if Path::new(worktree).is_dir() {
+            let _ = run_hook(&cmd, Path::new(worktree), &Workspace::default());
+        }
+    }
     let _ = std::process::Command::new("git").args(["worktree", "remove", "--force", worktree]).current_dir(root).status();
     let _ = std::process::Command::new("git").args(["branch", if force_branch { "-D" } else { "-d" }, branch]).current_dir(root).status();
     let _ = std::fs::remove_dir_all(worktree);
@@ -909,10 +945,14 @@ mod tests {
         assert!(!wt.exists());
         assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged"));
 
+        write_json(&root.join("forge.json"), &json!({ "worktree": { "setup": "echo \"made $FORGE_TASK\" > hook.txt", "teardown": "echo \"gone $FORGE_TASK\" >> ../teardown.log" } })).unwrap();
         let ws2 = plan_worktree(&repo_s, "1795660999999-agent", "Throw away").unwrap();
         create_worktree(&repo_s, &ws2, |_| {}).unwrap();
+        let wt2 = PathBuf::from(ws2.worktree.clone().unwrap());
+        assert_eq!(std::fs::read_to_string(wt2.join("hook.txt")).unwrap().trim(), "made 1795660999999agent");
         let id2 = jobs.insert("1795660999999-agent".into(), &repo_s, "agent", "Throw away", None, None, &ws2);
         jobs.discard(&id2).unwrap();
+        assert!(std::fs::read_to_string(wt2.parent().unwrap().join("teardown.log")).unwrap().contains("gone 1795660999999agent"));
         assert!(!Path::new(ws2.worktree.as_deref().unwrap()).exists());
         let branches = String::from_utf8(std::process::Command::new("git").args(["branch"]).current_dir(root).output().unwrap().stdout).unwrap();
         assert!(!branches.contains("forge/"), "{branches}");
