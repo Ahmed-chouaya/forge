@@ -232,7 +232,7 @@ pub fn run_now(jobs: &SharedJobs, id: &str) -> Result<Option<String>> {
             }
         }),
         Ok(None) => {}
-        Err(e) => record(&s.id, |x| x.last_note = Some(format!("{e:#}"))),
+        Err(e) => record(&s.id, |x| x.last_note = Some(format!("failed: {e:#}"))),
     }
     result
 }

@@ -4,9 +4,10 @@ import { href } from "../hooks/useRoute"
 import { useState } from "react"
 import { Empty, ErrorNote, PageTitle, ago } from "../ui/bits"
 
-export type InboxItem = { key: string; repo: Repo; kind: "review" | "failed" | "verify"; title: string; detail: string; link: string; job?: Job; at: number }
+export type InboxItem = { key: string; repo: Repo; kind: "review" | "failed" | "verify" | "automation"; title: string; detail: string; link: string; job?: Job; at: number }
+type ScheduleLite = { id: string; repo: string; name: string; lastNote: string | null; lastRun: number | null; enabled: boolean }
 
-export function inboxItems(repos: Repo[], jobs: Job[]): InboxItem[] {
+export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[] = []): InboxItem[] {
   const byRoot = new Map(repos.map((r) => [r.root, r]))
   const items: InboxItem[] = []
   for (const j of jobs) {
@@ -22,14 +23,20 @@ export function inboxItems(repos: Repo[], jobs: Job[]): InboxItem[] {
       items.push({ key: `verify-${r.root}-${last.id}`, repo: r, kind: "verify", title: `Verification failing in ${r.name}`, detail: (last.failedFeatures ?? []).slice(0, 4).join(", ") || "Open the run for details.", link: href.repo(r.id, "overview"), at: Date.parse(last.at) / 1000 })
     }
   }
+  for (const sch of schedules) {
+    const repo = byRoot.get(sch.repo)
+    if (repo && sch.enabled && sch.lastNote?.startsWith("failed:")) {
+      items.push({ key: `sched-${sch.id}-${sch.lastRun}`, repo, kind: "automation", title: `Automation failed: ${sch.name}`, detail: sch.lastNote.slice(8, 160), link: href.repo(repo.id, "automations"), at: sch.lastRun ?? 0 })
+    }
+  }
   return items.sort((a, b) => b.at - a.at)
 }
 
-const tone = { review: "fire", failed: "danger", verify: "danger" } as const
-const label = { review: "review", failed: "failed", verify: "failing" } as const
+const tone = { review: "fire", failed: "danger", verify: "danger", automation: "danger" } as const
+const label = { review: "review", failed: "failed", verify: "failing", automation: "automation" } as const
 
-export function Inbox({ repos, jobs, reload }: { repos: Repo[]; jobs: Job[]; reload: () => void }) {
-  const items = inboxItems(repos, jobs)
+export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs: Job[]; schedules: ScheduleLite[]; reload: () => void }) {
+  const items = inboxItems(repos, jobs, schedules)
   const [error, setError] = useState<string | null>(null)
   const act = async (job: Job, action: string) => {
     setError(null)

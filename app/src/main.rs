@@ -401,6 +401,10 @@ async fn put_settings(Json(body): Json<Value>) -> ApiResult {
     Ok(Json(jobs::app_settings()))
 }
 
+async fn all_schedules() -> ApiResult {
+    Ok(Json(sched::to_json(sched::all())))
+}
+
 async fn list_schedules(UrlPath(id): UrlPath<usize>) -> ApiResult {
     Ok(Json(sched::to_json(sched::for_repo(&root_str(&repo(id)?)))))
 }
@@ -572,6 +576,7 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/git", get(diff_api))
         .route("/api/repos/{id}/jobs", post(start_job))
         .route("/api/repos/{id}/schedules", get(list_schedules).post(create_schedule))
+        .route("/api/schedules", get(all_schedules))
         .route("/api/schedules/{sid}", axum::routing::put(update_schedule).delete(delete_schedule))
         .route("/api/schedules/{sid}/run", post(run_schedule))
         .route("/api/repos/{id}/mine", post(start_mining))

@@ -129,7 +129,7 @@ export function Automations({ repo, reload }: RepoProps) {
                     {!s.enabled && <Badge>paused</Badge>}
                   </div>
                   <span className="text-xs text-muted">{when(s)} · next {s.enabled ? at(s.nextRun) : "—"} · last {s.lastRun ? ago(s.lastRun) : "never"}{s.lastJob ? <> · <a className="text-flame underline-offset-4 hover:underline" href={s.action === "agent" || s.action === "github" ? href.repo(repo.id, "agents", s.lastJob) : href.repo(repo.id, "overview")}>last run</a></> : null}</span>
-                  {s.lastNote && <span className={cn("text-xs", /fail|error|cannot|budget/i.test(s.lastNote) ? "text-danger" : "text-muted")}>{s.lastNote}</span>}
+                  {s.lastNote && <span className={cn("text-xs", s.lastNote.startsWith("failed:") ? "text-danger" : "text-muted")}>{s.lastNote}</span>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Switch checked={s.enabled} onCheckedChange={(on) => void toggle(s, on)} label={s.enabled ? "On" : "Off"} />

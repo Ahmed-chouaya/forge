@@ -61,7 +61,8 @@ export function App() {
   const [adding, setAdding] = useState(false)
   const repos = usePoll(() => api<Repo[]>("/api/repos"), 5000, "repos")
   const jobs = usePoll(() => api<Job[]>("/api/jobs"), 3000, "jobs")
-  const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? []).length
+  const schedules = usePoll(() => api<Parameters<typeof inboxItems>[2]>("/api/schedules"), 15000, "schedules")
+  const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? [], schedules.data ?? []).length
   if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
   const navLink = (active: boolean) =>
     cn(
@@ -104,7 +105,7 @@ export function App() {
         ) : route.page === "repo" && repos.data ? (
           <Empty>That repository is not registered. <a className="text-flame underline" href="#/">Go home</a></Empty>
         ) : route.page === "inbox" ? (
-          <Inbox repos={repos.data ?? []} jobs={jobs.data ?? []} reload={() => void jobs.reload()} />
+          <Inbox repos={repos.data ?? []} jobs={jobs.data ?? []} schedules={schedules.data ?? []} reload={() => { void jobs.reload(); void schedules.reload() }} />
         ) : route.page === "settings" ? (
           <AppSettings />
         ) : (
