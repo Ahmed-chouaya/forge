@@ -4,6 +4,44 @@ import { api, put, type AppSettings as Settings, type Health } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ErrorNote, PageTitle } from "../ui/bits"
 
+function RemoteAccess() {
+  const remote = usePoll(() => api<{ enabled: boolean; local: boolean }>("/api/remote"), 0, "remote")
+  const [password, setPassword] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<string | null>(null)
+  const r = remote.data
+  const change = async (body: Record<string, string>) => {
+    setError(null)
+    setSaved(null)
+    try {
+      await put("/api/remote", body)
+      setPassword("")
+      setSaved(body.password ? "Password set" : "Remote access turned off")
+      await remote.reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  return (
+    <Card title="Remote access" action={<Badge tone={r?.enabled ? "fire" : "neutral"}>{r?.enabled ? "on" : "off"}</Badge>}>
+      <p className="text-xs text-muted">Reach the app from your phone or another computer. With a password set, any device that is not this machine must sign in; this machine never needs it. The app also has to listen on your network: run <code className="text-spark">forge app --install --host 0.0.0.0</code> and open http://(this machine's address):4545. Use it on networks you trust, or over a VPN such as Tailscale.</p>
+      {r && !r.local ? (
+        <p className="text-sm text-muted">Change remote access from the forge machine itself.</p>
+      ) : (
+        <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); void change({ password }) }}>
+          <Input label={r?.enabled ? "New password" : "Password"} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} hint="At least 12 characters. Stored only as a salted hash." />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" variant="secondary" size="sm" disabled={password.length < 12}>{r?.enabled ? "Change password" : "Turn on remote access"}</Button>
+            {r?.enabled && <Button variant="ghost" size="sm" onClick={() => void change({})}>Turn off</Button>}
+            {saved && <span role="status" className="text-sm text-success">{saved}</span>}
+          </div>
+          <ErrorNote error={error} />
+        </form>
+      )}
+    </Card>
+  )
+}
+
 export function AppSettings() {
   const settings = usePoll(() => api<Settings>("/api/settings"), 0, "settings")
   const health = usePoll(() => api<Health>("/api/health"), 0, "health")
@@ -67,6 +105,7 @@ export function AppSettings() {
           </div>
         </form>
       )}
+      <RemoteAccess />
       <Card title="This machine">
         <div className="flex flex-wrap gap-2">
           {tool(health.data?.claude, "claude")}

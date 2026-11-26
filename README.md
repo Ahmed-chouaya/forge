@@ -25,12 +25,22 @@ From it you control every registered repository:
 - **Features**: the app's map. Edit paths, sign-in, steps (one JSON step per line) and skip reasons; verify one or a selection.
 - **Rules & debt**: switch rules and the stop hook on or off, see debt by rule and by file with its trend, and turn a correction into a lint rule (the rule forge: an agent writes it to `.forge/rules/local.mjs`, records existing cases as debt, proves it fires and commits).
 - **Settings**: everything in `forge.json` (dev server, typecheck, lint paths, desktop/phone, sign-in, rule globs, ignored console noise); update the setup or unregister the repo.
+- **Automations**: things that run on their own, from templates or blank: verify every page each morning, garden lint debt nightly (an agent fixes a batch with proof), pick up GitHub issues with a label every few hours (one agent triages them together; issue text is treated as data; forge never writes to GitHub), a weekly review of repeated mistakes that proposes rules, find new pages. Daily at a time (this machine's clock, chosen weekdays) or every N hours; Run now, pause, edit.
+- **Rule ideas**: reads the messages you wrote to Claude Code in this repository's checkouts, finds corrections a lint rule could enforce, and lists them with your own words as evidence; Make rule hands one to the rule forge.
 - **Inbox**: only what needs you: finished agent work to review, failed agents, failing verification.
 - **App settings**: where agents work (own worktree per task, or in place one at a time), agent permission mode (edit files and run forge/npm/npx/node/git, or anything), model, whether in-place agents commit, desktop notifications.
 
-It listens on 127.0.0.1 only. Writes need an `x-forge` header and the Host must be local, so other websites cannot drive it (set `--host 0.0.0.0` plus `FORGE_APP_HOSTS=my-box` to reach it from another device on a trusted network).
+It listens on 127.0.0.1 by default. Writes need an `x-forge` header, so other websites cannot drive it. A request counts as local only when it comes from this machine with a local Host, so DNS rebinding gets nothing. To use it from your phone: set a password in App settings → Remote access (salted hash; sessions are HttpOnly cookies stored hashed), then `forge app --install --host 0.0.0.0`. Remote devices must sign in; only this machine can change the password.
+
+Agents have a budget: a cap per task (Claude Code's `--max-budget-usd`) and a daily cap per repository; spend shows on Overview and Agents. Agents can never push: their git has every push URL rewritten to an invalid one, and `git push`, `git remote` and `git config` are disallowed tools. Per-repository agent instructions (Settings → Agents) are added to every task and override AGENTS.md/CLAUDE.md, e.g. "skip the workflow that waits for a human".
 
 ## Install
+
+```sh
+git clone <this repo> forge && cd forge && ./install.sh
+```
+
+It checks Node 24+, git, Rust and Claude Code, installs dependencies and the headless browser, links `forge`, builds the app and starts it as a user service. Manual steps:
 
 Node 24+.
 

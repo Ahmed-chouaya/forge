@@ -841,6 +841,7 @@ mod tests {
 
     #[test]
     fn worktree_task_lifecycle_merges_and_cleans_up() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let repo = tempfile::tempdir().unwrap();

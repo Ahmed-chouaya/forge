@@ -7,6 +7,7 @@ import { ErrorNote, Empty, PageTitle } from "./ui/bits"
 import { RepoView } from "./views/RepoView"
 import { Inbox, inboxItems } from "./views/Inbox"
 import { AppSettings } from "./views/AppSettings"
+import { Login } from "./views/Login"
 
 function AddRepo({ open, onClose, onAdded }: { open: boolean; onClose: () => void; onAdded: (id: number) => void }) {
   const [path, setPath] = useState("")
@@ -61,6 +62,7 @@ export function App() {
   const repos = usePoll(() => api<Repo[]>("/api/repos"), 5000, "repos")
   const jobs = usePoll(() => api<Job[]>("/api/jobs"), 3000, "jobs")
   const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? []).length
+  if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
   const navLink = (active: boolean) =>
     cn(
       "flex h-9 items-center justify-between gap-2 border-l-2 px-3 text-[13px] transition-colors duration-150",

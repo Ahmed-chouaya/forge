@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(test)]
+pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn forge_home() -> PathBuf {
     std::env::var_os("FORGE_HOME")
         .map(PathBuf::from)

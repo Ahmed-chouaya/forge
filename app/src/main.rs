@@ -1,4 +1,7 @@
+mod auth;
 mod jobs;
+mod mine;
+mod sched;
 mod store;
 
 use axum::body::Body;
@@ -18,7 +21,7 @@ use store::*;
 #[folder = "$CARGO_MANIFEST_DIR/../web/dist"]
 struct Assets;
 
-struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -175,20 +178,28 @@ async fn get_debt(UrlPath(id): UrlPath<usize>) -> ApiResult {
     Ok(Json(debt(&repo(id)?)))
 }
 
-#[derive(Deserialize)]
-struct StartJob {
-    kind: String,
+#[derive(Deserialize, Clone, Default)]
+pub struct StartJob {
+    pub kind: String,
     #[serde(default)]
-    features: Vec<String>,
+    pub features: Vec<String>,
     #[serde(default)]
-    changed: bool,
+    pub changed: bool,
     #[serde(default)]
-    prompt: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 async fn start_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, Json(body): Json<StartJob>) -> ApiResult {
     let root = repo(id)?;
-    let r = root_str(&root);
+    let job = launch(&jobs, &root_str(&root), &body)?;
+    Ok(Json(json!({ "job": job })))
+}
+
+/// Starts any job kind for a repository; shared by the API and the scheduler so both get the same checks.
+pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob) -> Result<String, ApiError> {
+    let r = r.to_string();
     let (prog, mut args) = forge_cli();
     let (title, agent, prompt, program) = match body.kind.as_str() {
         "check" => {
@@ -226,17 +237,15 @@ async fn start_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, 
             if text.is_empty() {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "write what the agent should do".into()));
             }
-            ensure_agent_slot(&jobs, &r)?;
-            let title = format!("{}{}", if body.kind == "rule" { "Rule: " } else { "" }, text.lines().next().unwrap_or("").chars().take(90).collect::<String>());
+            ensure_agent_slot(jobs, &r)?;
+            let title = body.title.clone().unwrap_or_else(|| format!("{}{}", if body.kind == "rule" { "Rule: " } else { "" }, text.lines().next().unwrap_or("").chars().take(90).collect::<String>()));
             let is_rule = body.kind == "rule";
             let t = text.clone();
-            let job = jobs.start_agent(&r, &body.kind, &title, Some(text), None, move |ws| agent_args(&if is_rule { rule_prompt(&t) } else { task_prompt(&t, ws) }, None))?;
-            return Ok(Json(json!({ "job": job })));
+            return Ok(jobs.start_agent(&r, &body.kind, &title, Some(text), None, move |ws| agent_args(&if is_rule { rule_prompt(&t) } else { task_prompt(&t, ws) }, None))?);
         }
         other => return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown job kind {other}"))),
     };
-    let job = jobs.start(&r, &body.kind, &title, program, args, agent, None, prompt)?;
-    Ok(Json(json!({ "job": job })))
+    Ok(jobs.start(&r, &body.kind, &body.title.clone().unwrap_or(title), program, args, agent, None, prompt)?)
 }
 
 fn ensure_agent_slot(jobs: &SharedJobs, repo: &str) -> Result<(), ApiError> {
@@ -392,6 +401,80 @@ async fn put_settings(Json(body): Json<Value>) -> ApiResult {
     Ok(Json(jobs::app_settings()))
 }
 
+async fn list_schedules(UrlPath(id): UrlPath<usize>) -> ApiResult {
+    Ok(Json(sched::to_json(sched::for_repo(&root_str(&repo(id)?)))))
+}
+
+async fn create_schedule(UrlPath(id): UrlPath<usize>, Json(mut body): Json<sched::Schedule>) -> ApiResult {
+    body.repo = root_str(&repo(id)?);
+    body.id = String::new();
+    Ok(Json(serde_json::to_value(sched::upsert(body)?).unwrap()))
+}
+
+async fn update_schedule(UrlPath(sid): UrlPath<String>, Json(mut body): Json<sched::Schedule>) -> ApiResult {
+    let existing = sched::all().into_iter().find(|s| s.id == sid).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown automation".into()))?;
+    body.id = sid;
+    body.repo = existing.repo;
+    Ok(Json(serde_json::to_value(sched::upsert(body)?).unwrap()))
+}
+
+async fn delete_schedule(UrlPath(sid): UrlPath<String>) -> ApiResult {
+    sched::remove(&sid)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn run_schedule(State(jobs): State<SharedJobs>, UrlPath(sid): UrlPath<String>) -> ApiResult {
+    let job = tokio::task::spawn_blocking(move || sched::run_now(&jobs, &sid)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(json!({ "job": job })))
+}
+
+async fn start_mining(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>) -> ApiResult {
+    let root = repo(id)?;
+    let r = root_str(&root);
+    if let Some(busy) = jobs.running(&r, &["mine"]) {
+        return Err(ApiError(StatusCode::CONFLICT, format!("already reading your history ({busy})")));
+    }
+    let found = mine::extract_corrections(&root, 200);
+    if found.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "no corrections found in your Claude Code sessions for this repository".into()));
+    }
+    let file = mine::corrections_file(&root);
+    write_json(&file, &json!(found))?;
+    let args = vec![
+        "-p".to_string(), mine::prompt(&file, found.len()), "--output-format".into(), "stream-json".into(), "--verbose".into(),
+        "--permission-mode".into(), "default".into(), "--allowedTools".into(), "Read Grep Glob".into(),
+        "--disallowedTools".into(), "Edit Write Bash NotebookEdit".into(), "--max-budget-usd".into(), "2".into(),
+    ];
+    let job = jobs.start(&r, "mine", &format!("Read {} corrections from your sessions", found.len()), "claude".into(), args, true, None, None)?;
+    Ok(Json(json!({ "job": job, "corrections": found.len() })))
+}
+
+async fn rule_ideas(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>) -> ApiResult {
+    let root = repo(id)?;
+    let r = root_str(&root);
+    let latest = jobs.list(Some(&r)).into_iter().find(|j| j["kind"] == "mine");
+    let ignored = mine::ignored(&root);
+    let (job, status, candidates) = match &latest {
+        Some(j) => {
+            let full = jobs.job(j["id"].as_str().unwrap_or("")).and_then(|j| j.result).unwrap_or_default();
+            let list: Vec<Value> = mine::parse_candidates(&full).into_iter().filter(|c| !ignored.iter().any(|i| Some(i.as_str()) == c["title"].as_str())).collect();
+            (j["id"].clone(), j["status"].clone(), list)
+        }
+        None => (Value::Null, Value::Null, vec![]),
+    };
+    Ok(Json(json!({ "job": job, "status": status, "ideas": candidates })))
+}
+
+#[derive(Deserialize)]
+struct IgnoreIdea {
+    title: String,
+}
+
+async fn ignore_idea(UrlPath(id): UrlPath<usize>, Json(body): Json<IgnoreIdea>) -> ApiResult {
+    mine::ignore(&repo(id)?, &body.title)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn health() -> ApiResult {
     let (prog, args) = forge_cli();
     let has = |p: &str| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
@@ -411,23 +494,70 @@ async fn static_file(uri: Uri) -> Response {
     }
 }
 
-async fn guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+fn is_local(req: &axum::extract::Request) -> bool {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     let host_name = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
-    let allowed = std::env::var("FORGE_APP_HOSTS").unwrap_or_default();
-    if !(["127.0.0.1", "localhost", "[::1]"].contains(&host_name) || allowed.split(',').any(|h| !h.is_empty() && h == host_name)) {
-        return (StatusCode::FORBIDDEN, "forbidden host").into_response();
-    }
+    let peer_loopback = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().is_none_or(|c| c.0.ip().is_loopback());
+    peer_loopback && ["127.0.0.1", "localhost", "[::1]"].contains(&host_name)
+}
+
+async fn guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path().to_string();
     let write = !matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
     if write && req.headers().get("x-forge").is_none() {
         return (StatusCode::FORBIDDEN, "missing x-forge header").into_response();
     }
-    next.run(req).await
+    if is_local(&req) {
+        return next.run(req).await;
+    }
+    if !auth::enabled() {
+        return (StatusCode::FORBIDDEN, "remote access is off: open the app on this machine, App settings → Remote access").into_response();
+    }
+    let cookie = req.headers().get(header::COOKIE).and_then(|c| c.to_str().ok()).unwrap_or("");
+    let public = path == "/api/login" || path == "/api/remote" || !path.starts_with("/api/");
+    if public || auth::valid_session(cookie) {
+        return next.run(req).await;
+    }
+    (StatusCode::UNAUTHORIZED, Json(json!({ "error": "login required", "login": true }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct Password {
+    password: String,
+}
+
+async fn login(Json(body): Json<Password>) -> Response {
+    match auth::login(&body.password) {
+        Some(token) => ([(header::SET_COOKIE, format!("forge_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"))], Json(json!({ "ok": true }))).into_response(),
+        None => {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            ApiError(StatusCode::UNAUTHORIZED, "wrong password".into()).into_response()
+        }
+    }
+}
+
+async fn remote_status(req: axum::extract::Request) -> ApiResult {
+    Ok(Json(json!({ "enabled": auth::enabled(), "local": is_local(&req) })))
+}
+
+async fn set_remote(req: axum::extract::Request) -> ApiResult {
+    if !is_local(&req) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "change remote access from this machine only".into()));
+    }
+    let bytes = axum::body::to_bytes(req.into_body(), 64 * 1024).await.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    match body["password"].as_str() {
+        Some(p) => auth::set_password(p)?,
+        None => auth::disable()?,
+    }
+    Ok(Json(json!({ "enabled": auth::enabled() })))
 }
 
 fn router(jobs: SharedJobs) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/login", post(login))
+        .route("/api/remote", get(remote_status).put(set_remote))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/repos", get(list_repos_api).post(add_repo))
         .route("/api/repos/{id}", axum::routing::delete(remove_repo))
@@ -441,6 +571,12 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/debt", get(get_debt))
         .route("/api/repos/{id}/git", get(diff_api))
         .route("/api/repos/{id}/jobs", post(start_job))
+        .route("/api/repos/{id}/schedules", get(list_schedules).post(create_schedule))
+        .route("/api/schedules/{sid}", axum::routing::put(update_schedule).delete(delete_schedule))
+        .route("/api/schedules/{sid}/run", post(run_schedule))
+        .route("/api/repos/{id}/mine", post(start_mining))
+        .route("/api/repos/{id}/rule-ideas", get(rule_ideas))
+        .route("/api/repos/{id}/rule-ideas/ignore", post(ignore_idea))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
@@ -466,6 +602,8 @@ async fn main() -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--open") {
         let _ = std::process::Command::new("xdg-open").arg(format!("http://{host}:{port}")).spawn();
     }
-    axum::serve(listener, router(Jobs::load())).await?;
+    let jobs = Jobs::load();
+    sched::spawn_loop(jobs.clone());
+    axum::serve(listener, router(jobs).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

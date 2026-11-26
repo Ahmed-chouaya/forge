@@ -13,6 +13,7 @@ This folder is the whole system. Copy it into any React + Tailwind v4 app; it ha
    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Silkscreen&display=swap" rel="stylesheet" />
    ```
+   Offline alternative (what the forge app does): `npm i @fontsource/jetbrains-mono @fontsource/silkscreen` and import `@fontsource/jetbrains-mono/{400,500,700}.css` and `@fontsource/silkscreen/400.css` in your entry file instead of the link.
 3. In your main CSS:
    ```css
    @import "tailwindcss";

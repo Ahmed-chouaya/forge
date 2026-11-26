@@ -7,6 +7,7 @@ import { Agents } from "./Agents"
 import { Features } from "./Features"
 import { RulesDebt } from "./RulesDebt"
 import { RepoSettings } from "./RepoSettings"
+import { Automations } from "./Automations"
 
 export type RepoProps = { repo: Repo; jobs: Job[]; reload: () => void; item?: string }
 
@@ -17,6 +18,7 @@ export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Ext
     { id: "agents", label: "Agents", count: awaiting },
     { id: "features", label: "Features" },
     { id: "rules", label: "Rules & debt" },
+    { id: "automations", label: "Automations" },
     { id: "settings", label: "Settings" },
   ].map((t) => ({ ...t, href: href.repo(repo.id, t.id) }))
   const props = { repo, jobs, reload, item: route.item }
@@ -38,6 +40,8 @@ export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Ext
         <Features {...props} />
       ) : route.tab === "rules" ? (
         <RulesDebt {...props} />
+      ) : route.tab === "automations" ? (
+        <Automations {...props} />
       ) : route.tab === "settings" ? (
         <RepoSettings {...props} />
       ) : (

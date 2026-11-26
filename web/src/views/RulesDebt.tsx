@@ -5,6 +5,7 @@ import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
 import { ErrorNote, Empty, td, th } from "../ui/bits"
 import type { RepoProps } from "./RepoView"
+import { RuleIdeas } from "./RuleIdeas"
 
 function Trend({ points }: { points: { at: string; debt: number }[] }) {
   if (points.length < 2) return <p className="text-xs text-muted">The trend appears after a few checks.</p>
@@ -60,6 +61,7 @@ export function RulesDebt({ repo, reload }: RepoProps) {
             <Button type="submit" lit={Boolean(correction.trim())} disabled={!correction.trim()}>Make rule</Button>
           </form>
         </Card>
+        <RuleIdeas repoId={repo.id} reload={reload} />
         <Card title="Enforcement">
           <Switch checked={Boolean(rules.data?.gate)} onCheckedChange={(on) => void toggleGate(on)} label="Stop hook: agents cannot finish until checks pass and touched pages are verified" />
           <ErrorNote error={error ?? rules.error} />

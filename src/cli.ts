@@ -21,7 +21,7 @@ const HELP = `forge: a quality environment for AI coding agents
   forge stats [--json]                       pass rates, revert rate, lint debt
   forge gate [--base ref]                     Claude Code Stop hook: blocks the agent until check passes and changed features are verified
   forge app [--port 4545] [--open]           the forge app: control every repo, run checks, agents and rules (Rust)
-  forge app --install                        keep the app always on as a systemd user service
+  forge app --install [--host 0.0.0.0]       keep the app always on as a systemd user service (--host to reach it from other devices)
   forge ui [--port 4545]                     legacy read-only dashboard
 `;
 
@@ -53,6 +53,7 @@ async function main() {
       port: { type: "string", default: "4545" },
       open: { type: "boolean", default: false },
       install: { type: "boolean", default: false },
+      host: { type: "string" },
     },
   });
   const print = (human: string, data: unknown) => console.log(values.json ? JSON.stringify(data, null, 2) : human);
@@ -143,7 +144,7 @@ async function main() {
         const unitDir = `${process.env.HOME}/.config/systemd/user`;
         mkdirSync(unitDir, { recursive: true });
         const path = [dirname(process.execPath), process.env.PATH ?? ""].join(":");
-        writeFileSync(`${unitDir}/forge-app.service`, `[Unit]\nDescription=Forge app (http://127.0.0.1:${values.port})\n\n[Service]\nExecStart=${bin} --port ${values.port}\nEnvironment=PATH=${path}\nRestart=on-failure\nKillMode=process\n\n[Install]\nWantedBy=default.target\n`);
+        writeFileSync(`${unitDir}/forge-app.service`, `[Unit]\nDescription=Forge app (http://127.0.0.1:${values.port})\n\n[Service]\nExecStart=${bin} --port ${values.port}${values.host ? ` --host ${values.host}` : ""}\nEnvironment=PATH=${path}\nRestart=on-failure\nKillMode=process\n\n[Install]\nWantedBy=default.target\n`);
         spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "inherit" });
         const res = spawnSync("systemctl", ["--user", "enable", "--now", "forge-app.service"], { stdio: "inherit" });
         spawnSync("systemctl", ["--user", "restart", "forge-app.service"], { stdio: "inherit" });
@@ -151,7 +152,7 @@ async function main() {
         console.log(`forge app runs as a user service: http://127.0.0.1:${values.port}\nstop it: systemctl --user disable --now forge-app`);
         return;
       }
-      const args = ["--port", values.port!];
+      const args = ["--port", values.port!, ...(values.host ? ["--host", values.host] : [])];
       if (values.open) args.push("--open");
       spawnSync(bin, args, { stdio: "inherit" });
       return;
