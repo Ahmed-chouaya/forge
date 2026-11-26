@@ -250,11 +250,26 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
     const storageState = features.some((f) => f.auth) ? await authState(root, config, browser) : undefined;
     const queue = features.flatMap((feature) => (config.viewports ?? ["desktop"]).map((viewport) => ({ feature, viewport })));
     const order = new Map(queue.map((q, i) => [`${q.feature.id}--${q.viewport}`, i]));
+    const busy = new Set<string>();
+    const takeNext = () => {
+      const i = queue.findIndex((q) => !busy.has(q.feature.id));
+      return i === -1 ? undefined : queue.splice(i, 1)[0];
+    };
     const worker = async () => {
-      for (let next = queue.shift(); next; next = queue.shift()) {
-        const result = await verifyFeature(browser, next.feature, next.viewport, config, dir, next.feature.auth ? storageState : undefined);
-        console.log(`${result.ok ? "ok  " : "FAIL"} ${next.feature.id} (${next.viewport}) ${result.problems.join("; ")}`);
-        results.push(result);
+      while (queue.length) {
+        const next = takeNext();
+        if (!next) {
+          await new Promise((r) => setTimeout(r, 50));
+          continue;
+        }
+        busy.add(next.feature.id);
+        try {
+          const result = await verifyFeature(browser, next.feature, next.viewport, config, dir, next.feature.auth ? storageState : undefined);
+          console.log(`${result.ok ? "ok  " : "FAIL"} ${next.feature.id} (${next.viewport}) ${result.problems.join("; ")}`);
+          results.push(result);
+        } finally {
+          busy.delete(next.feature.id);
+        }
       }
     };
     await Promise.all(Array.from({ length: Math.max(1, Math.min(config.concurrency ?? 3, queue.length)) }, worker));

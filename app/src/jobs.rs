@@ -592,6 +592,14 @@ pub fn agent_env(repo: &str, ws: &Workspace) -> Vec<(String, String)> {
     if let Some(base) = &ws.base {
         env.push(("FORGE_BASE".into(), base.clone()));
     }
+    let task = ws.worktree.as_deref().map(|w| task_name(Path::new(w))).unwrap_or_default();
+    let extra = read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["worktree"]["env"].as_object().cloned()).unwrap_or_default();
+    for (key, value) in extra {
+        let safe = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !key.starts_with("GIT_") && !key.starts_with("FORGE_");
+        if let (true, Some(v)) = (safe, value.as_str()) {
+            env.push((key, v.replace("{port}", &ws.port.map(|p| p.to_string()).unwrap_or_default()).replace("{task}", &task)));
+        }
+    }
     env
 }
 
@@ -921,6 +929,10 @@ mod tests {
         assert!(!run(&["push"]), "bare push must fail");
         assert!(run(&["fetch", "-q"]), "fetch keeps working");
         assert!(std::process::Command::new("git").args(["push", "-q", "origin", "HEAD:main"]).current_dir(&work).status().unwrap().success(), "the owner's own git is untouched");
+        write_json(&work.join("forge.json"), &json!({ "worktree": { "env": { "E2E_PORT": "{port}", "GIT_CONFIG_COUNT": "0", "bad key": "x" } } })).unwrap();
+        let env = agent_env(work.to_str().unwrap(), &Workspace { port: Some(4321), ..Default::default() });
+        assert!(env.contains(&("E2E_PORT".into(), "4321".into())));
+        assert_eq!(env.iter().filter(|(k, _)| k == "GIT_CONFIG_COUNT").count(), 1, "repo config cannot override the push block");
     }
 
     #[test]
