@@ -13,8 +13,9 @@ export type Run = {
   [key: string]: unknown;
 };
 
-export const runsFile = (root: string) => join(root, ".forge", "runs", "runs.jsonl");
-export const evidenceDir = (root: string) => join(root, ".forge", "evidence");
+const stateRoot = (root: string) => process.env.FORGE_RUNS_ROOT || root;
+export const runsFile = (root: string) => join(stateRoot(root), ".forge", "runs", "runs.jsonl");
+export const evidenceDir = (root: string) => join(stateRoot(root), ".forge", "evidence");
 
 export function newRunId(kind: string): string {
   return `${new Date().toISOString().replace(/[:.]/g, "-")}-${kind}`;
@@ -32,7 +33,7 @@ export function gitInfo(root: string): { branch: string; sha: string } {
 }
 
 export function recordRun(root: string, run: Run): void {
-  mkdirSync(join(root, ".forge", "runs"), { recursive: true });
+  mkdirSync(join(stateRoot(root), ".forge", "runs"), { recursive: true });
   appendFileSync(runsFile(root), JSON.stringify(run) + "\n");
 }
 

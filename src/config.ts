@@ -62,7 +62,15 @@ export function writeJson(file: string, value: unknown): void {
 export function loadConfig(root: string): ForgeConfig {
   const file = join(root, "forge.json");
   if (!existsSync(file)) throw new Error(`no forge.json in ${root}: run \`forge init\` first`);
-  return readJson<ForgeConfig>(file);
+  return withPortOverride(readJson<ForgeConfig>(file), process.env.FORGE_DEV_PORT);
+}
+
+export function withPortOverride(config: ForgeConfig, port: string | undefined): ForgeConfig {
+  if (!port || !/^\d+$/.test(port)) return config;
+  const url = new URL(config.dev.url);
+  const old = url.port || (url.protocol === "https:" ? "443" : "80");
+  url.port = port;
+  return { ...config, dev: { url: url.href.replace(/\/$/, ""), command: config.dev.command.replace(new RegExp(`\\b${old}\\b`, "g"), port) } };
 }
 
 export function loadFeatures(root: string): Feature[] {

@@ -26,6 +26,7 @@ const HELP = `forge: a quality environment for AI coding agents
 `;
 
 function defaultBase(root: string): string {
+  if (process.env.FORGE_BASE) return process.env.FORGE_BASE;
   try {
     return execFileSync("git", ["rev-parse", "--abbrev-ref", "origin/HEAD"], { cwd: root, encoding: "utf8" }).trim();
   } catch {
@@ -142,8 +143,10 @@ async function main() {
         const unitDir = `${process.env.HOME}/.config/systemd/user`;
         mkdirSync(unitDir, { recursive: true });
         const path = [dirname(process.execPath), process.env.PATH ?? ""].join(":");
-        writeFileSync(`${unitDir}/forge-app.service`, `[Unit]\nDescription=Forge app (http://127.0.0.1:${values.port})\n\n[Service]\nExecStart=${bin} --port ${values.port}\nEnvironment=PATH=${path}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n`);
+        writeFileSync(`${unitDir}/forge-app.service`, `[Unit]\nDescription=Forge app (http://127.0.0.1:${values.port})\n\n[Service]\nExecStart=${bin} --port ${values.port}\nEnvironment=PATH=${path}\nRestart=on-failure\nKillMode=process\n\n[Install]\nWantedBy=default.target\n`);
+        spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "inherit" });
         const res = spawnSync("systemctl", ["--user", "enable", "--now", "forge-app.service"], { stdio: "inherit" });
+        spawnSync("systemctl", ["--user", "restart", "forge-app.service"], { stdio: "inherit" });
         if (res.status !== 0) throw new Error("systemctl --user enable failed");
         console.log(`forge app runs as a user service: http://127.0.0.1:${values.port}\nstop it: systemctl --user disable --now forge-app`);
         return;

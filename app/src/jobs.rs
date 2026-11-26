@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -42,6 +41,38 @@ pub struct Job {
     pub review: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
+    #[serde(default)]
+    pub worktree: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub agent: bool,
+    #[serde(default)]
+    pub pre_lines: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Workspace {
+    pub cwd: String,
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub base_branch: Option<String>,
+    pub port: Option<u16>,
+}
+
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub agent: bool,
 }
 
 #[derive(Default)]
@@ -57,7 +88,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree" });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -71,6 +102,9 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
     let mode = value["permissionMode"].as_str().unwrap_or("");
     if !["default", "acceptEdits", "bypassPermissions"].contains(&mode) {
         bail!("permissionMode must be default, acceptEdits or bypassPermissions");
+    }
+    if !["worktree", "inplace"].contains(&value["isolation"].as_str().unwrap_or("worktree")) {
+        bail!("isolation must be worktree or inplace");
     }
     write_json(&forge_home().join("app/settings.json"), value)
 }
@@ -97,7 +131,7 @@ impl Jobs {
         if let Ok(entries) = std::fs::read_dir(jobs_dir()) {
             for entry in entries.flatten() {
                 if let Ok(mut job) = read_json(&entry.path()).and_then(|v| serde_json::from_value::<Job>(v).map_err(Into::into)) {
-                    if job.status == Status::Running {
+                    if job.status == Status::Running && !job.pid.is_some_and(pid_alive) && !log_path(&job.id, "out").exists() {
                         job.status = Status::Failed;
                         job.lines.push("[forge-app restarted while this job was running]".into());
                     }
@@ -105,7 +139,20 @@ impl Jobs {
                 }
             }
         }
-        Arc::new(jobs)
+        let jobs = Arc::new(jobs);
+        let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running).cloned().collect();
+        for job in resume {
+            jobs.update(&job.id, |j| {
+                j.lines.truncate(j.pre_lines);
+                j.lines.push("[forge-app restarted: following this job again]".into());
+            });
+            if let Some(pid) = job.pid {
+                jobs.pids.lock().unwrap().insert(job.id.clone(), pid);
+            }
+            let me = jobs.clone();
+            tokio::spawn(async move { me.follow(job.id.clone(), job.agent, None).await });
+        }
+        jobs
     }
 
     pub fn list(&self, repo: Option<&str>) -> Vec<Value> {
@@ -164,12 +211,6 @@ impl Jobs {
         self.jobs.lock().unwrap().get(id).map(|j| j.repo.clone())
     }
 
-    pub fn session_of(&self, id: &str) -> Option<(String, String)> {
-        let jobs = self.jobs.lock().unwrap();
-        let j = jobs.get(id)?;
-        Some((j.repo.clone(), j.session_id.clone()?))
-    }
-
     pub fn cancel(&self, id: &str) -> Result<()> {
         let pid = self.pids.lock().unwrap().get(id).copied().ok_or_else(|| anyhow!("job {id} is not running"))?;
         unsafe_kill_group(pid);
@@ -177,11 +218,25 @@ impl Jobs {
         Ok(())
     }
 
-    pub fn start(self: &Arc<Self>, repo: &str, kind: &str, title: &str, program: String, args: Vec<String>, agent: bool, parent: Option<String>, prompt: Option<String>) -> Result<String> {
-        let id = new_id(kind);
-        let mut cmd = Command::new(&program);
-        cmd.args(&args).current_dir(repo).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).kill_on_drop(false);
-        let mut child = cmd.spawn().map_err(|e| anyhow!("could not start {program}: {e}"))?;
+    pub fn job(&self, id: &str) -> Option<Job> {
+        self.jobs.lock().unwrap().get(id).cloned()
+    }
+
+    fn log(&self, id: &str, line: impl Into<String>) {
+        let line = line.into();
+        self.update(id, |j| j.lines.push(line));
+    }
+
+    fn fail(&self, id: &str, why: String) {
+        self.update(id, |j| {
+            j.lines.push(format!("✗ {why}"));
+            j.status = Status::Failed;
+            j.ended = Some(now_secs());
+        });
+        self.persist(id);
+    }
+
+    fn insert(&self, id: String, repo: &str, kind: &str, title: &str, parent: Option<String>, prompt: Option<String>, ws: &Workspace) -> String {
         let job = Job {
             id: id.clone(),
             repo: repo.to_string(),
@@ -190,76 +245,347 @@ impl Jobs {
             status: Status::Running,
             started: now_secs(),
             ended: None,
-            lines: vec![format!("$ {} {}", program, args.iter().map(|a| if a.contains(' ') { format!("{a:?}") } else { a.clone() }).collect::<Vec<_>>().join(" "))],
+            lines: vec![],
             session_id: None,
             parent,
             result: None,
             cost_usd: None,
             review: None,
             prompt,
+            worktree: ws.worktree.clone(),
+            branch: ws.branch.clone(),
+            base: ws.base.clone(),
+            base_branch: ws.base_branch.clone(),
+            port: ws.port,
+            pid: None,
+            agent: false,
+            pre_lines: 0,
         };
         self.jobs.lock().unwrap().insert(id.clone(), job);
-        if let Some(pid) = child.id() {
-            self.pids.lock().unwrap().insert(id.clone(), pid);
-        }
         self.persist(&id);
+        id
+    }
 
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
+    pub fn start(self: &Arc<Self>, repo: &str, kind: &str, title: &str, program: String, args: Vec<String>, agent: bool, parent: Option<String>, prompt: Option<String>) -> Result<String> {
+        let ws = Workspace { cwd: repo.to_string(), ..Default::default() };
+        let id = self.insert(new_id(kind), repo, kind, title, parent, prompt, &ws);
+        self.spawn_process(&id, &ws, Launch { program, args, agent }, vec![])?;
+        Ok(id)
+    }
+
+    /// Agent jobs: prepare the workspace (a fresh worktree, or the parent's), then run Claude Code inside it.
+    pub fn start_agent(self: &Arc<Self>, repo: &str, kind: &str, title: &str, prompt: Option<String>, parent: Option<&Job>, make_args: impl FnOnce(&Workspace) -> Vec<String> + Send + 'static) -> Result<String> {
+        let isolate = app_settings()["isolation"] != "inplace";
+        let reuse = parent.filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
+        let id_hint = new_id(kind);
+        let ws = match reuse {
+            Some(p) => Workspace { cwd: p.worktree.clone().unwrap(), worktree: p.worktree.clone(), branch: p.branch.clone(), base: p.base.clone(), base_branch: p.base_branch.clone(), port: Some(free_port()?) },
+            None if isolate => plan_worktree(repo, &id_hint, title)?,
+            None => Workspace { cwd: repo.to_string(), base: crate::store::git(Path::new(repo), &["rev-parse", "HEAD"]), ..Default::default() },
+        };
+        let id = self.insert(id_hint, repo, kind, title, parent.map(|p| p.id.clone()), prompt, &ws);
         let me = self.clone();
-        let jid = id.clone();
+        let repo = repo.to_string();
+        let create = isolate && reuse.is_none();
+        let job_id = id.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                me.update(&jid, |j| j.lines.push(line));
-            }
-        });
-        let me = self.clone();
-        let jid = id.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if agent {
-                    let parsed = parse_agent_line(&line);
-                    me.update(&jid, |j| {
-                        if let Some(sid) = parsed.session_id {
-                            j.session_id = Some(sid);
-                        }
-                        if let Some(result) = parsed.result {
-                            j.result = Some(result);
-                        }
-                        if let Some(cost) = parsed.cost {
-                            j.cost_usd = Some(cost);
-                        }
-                        j.lines.extend(parsed.lines);
-                    });
-                } else {
-                    me.update(&jid, |j| j.lines.push(line));
+            let id = job_id;
+            if create {
+                let (ws2, jid, repo2) = (ws.clone(), id.clone(), repo.clone());
+                let me2 = me.clone();
+                let made = tokio::task::spawn_blocking(move || create_worktree(&repo2, &ws2, |l| me2.log(&jid, l))).await;
+                match made {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => return me.fail(&id, format!("could not create the worktree: {e:#}")),
+                    Err(e) => return me.fail(&id, format!("worktree setup crashed: {e}")),
                 }
             }
-            let status = child.wait().await;
-            me.pids.lock().unwrap().remove(&jid);
-            me.update(&jid, |j| {
-                j.ended = Some(now_secs());
-                if j.status == Status::Running {
-                    j.status = if status.map(|s| s.success()).unwrap_or(false) { Status::Ok } else { Status::Failed };
-                }
-                if j.lines.len() > 20_000 {
-                    let cut = j.lines.len() - 20_000;
-                    j.lines.drain(0..cut);
-                }
-            });
-            me.persist(&jid);
-            if agent && app_settings()["notify"] != false {
-                if let Some(j) = me.jobs.lock().unwrap().get(&jid) {
-                    let what = match j.status { Status::Ok => "finished: review it", Status::Cancelled => "was stopped", _ => "failed" };
-                    let repo = Path::new(&j.repo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let _ = std::process::Command::new("notify-send").args(["--app-name=Forge", &format!("Forge · {repo}"), &format!("{} {what}", j.title)]).spawn();
-                }
+            let mut env = vec![("FORGE_RUNS_ROOT".to_string(), repo.clone())];
+            if let Some(port) = ws.port {
+                env.push(("FORGE_DEV_PORT".into(), port.to_string()));
+            }
+            if let Some(base) = &ws.base {
+                env.push(("FORGE_BASE".into(), base.clone()));
+            }
+            let args = make_args(&ws);
+            if let Err(e) = me.spawn_process(&id, &ws, Launch { program: "claude".into(), args, agent: true }, env) {
+                me.fail(&id, format!("{e:#}"));
             }
         });
         Ok(id)
     }
+
+    fn spawn_process(self: &Arc<Self>, id: &str, ws: &Workspace, launch: Launch, env: Vec<(String, String)>) -> Result<()> {
+        let Launch { program, args, agent } = launch;
+        std::fs::create_dir_all(logs_dir())?;
+        let out = std::fs::File::create(log_path(id, "out"))?;
+        let err = std::fs::File::create(log_path(id, "err"))?;
+        let mut cmd = Command::new(&program);
+        cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err)).process_group(0).kill_on_drop(false);
+        self.log(id, format!("$ {} {}", program, args.iter().map(|a| if a.contains(' ') { format!("{a:?}") } else { a.clone() }).collect::<Vec<_>>().join(" ")));
+        let child = cmd.spawn().map_err(|e| anyhow!("could not start {program}: {e}"))?;
+        let pid = child.id();
+        if let Some(pid) = pid {
+            self.pids.lock().unwrap().insert(id.to_string(), pid);
+        }
+        self.update(id, |j| {
+            j.pid = pid;
+            j.agent = agent;
+            j.pre_lines = j.lines.len();
+        });
+        self.persist(id);
+        let me = self.clone();
+        let jid = id.to_string();
+        tokio::spawn(async move { me.follow(jid, agent, Some(child)).await });
+        Ok(())
+    }
+
+    fn handle_line(&self, id: &str, line: String, agent: bool) {
+        if agent {
+            let parsed = parse_agent_line(&line);
+            self.update(id, |j| {
+                if let Some(sid) = parsed.session_id {
+                    j.session_id = Some(sid);
+                }
+                if let Some(result) = parsed.result {
+                    j.result = Some(result);
+                }
+                if let Some(cost) = parsed.cost {
+                    j.cost_usd = Some(cost);
+                }
+                j.lines.extend(parsed.lines);
+            });
+        } else {
+            self.log(id, line);
+        }
+    }
+
+    /// Tail the job's log files until its process exits; works for a fresh child and, after a restart, for a process found by pid.
+    async fn follow(self: Arc<Self>, id: String, agent: bool, mut child: Option<tokio::process::Child>) {
+        let mut out = Tail::new(log_path(&id, "out"));
+        let mut err = Tail::new(log_path(&id, "err"));
+        let pid = self.job(&id).and_then(|j| j.pid);
+        let mut exit_ok: Option<bool> = None;
+        loop {
+            let mut progressed = false;
+            for line in out.read() {
+                progressed = true;
+                self.handle_line(&id, line, agent);
+            }
+            for line in err.read() {
+                progressed = true;
+                self.log(&id, line);
+            }
+            if exit_ok.is_none() {
+                exit_ok = match child.as_mut() {
+                    Some(c) => c.try_wait().ok().flatten().map(|s| s.success()),
+                    None => (!pid.is_some_and(pid_alive)).then_some(true),
+                };
+            }
+            if exit_ok.is_some() && !progressed {
+                break;
+            }
+            if !progressed {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+        }
+        for line in out.finish().into_iter() {
+            self.handle_line(&id, line, agent);
+        }
+        for line in err.finish().into_iter() {
+            self.log(&id, line);
+        }
+        self.pids.lock().unwrap().remove(&id);
+        let ok = exit_ok.unwrap_or(false) && (child.is_some() || !agent || self.job(&id).is_some_and(|j| j.result.is_some()));
+        self.update(&id, |j| {
+            j.ended = Some(now_secs());
+            if j.status == Status::Running {
+                j.status = if ok { Status::Ok } else { Status::Failed };
+            }
+            if j.lines.len() > 20_000 {
+                let cut = j.lines.len() - 20_000;
+                j.lines.drain(0..cut);
+            }
+        });
+        self.persist(&id);
+        let _ = std::fs::remove_file(log_path(&id, "out"));
+        let _ = std::fs::remove_file(log_path(&id, "err"));
+        if agent && app_settings()["notify"] != false {
+            if let Some(j) = self.job(&id) {
+                let what = match j.status {
+                    Status::Ok => "finished: review it",
+                    Status::Cancelled => "was stopped",
+                    _ => "failed",
+                };
+                let repo = Path::new(&j.repo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let _ = std::process::Command::new("notify-send").args(["--app-name=Forge", &format!("Forge · {repo}"), &format!("{} {what}", j.title)]).spawn();
+            }
+        }
+    }
+
+    /// Merge an isolated task's branch into the branch the repository has checked out, then remove its worktree.
+    pub fn merge(&self, id: &str) -> Result<String> {
+        let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+        let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
+        let repo = Path::new(&job.repo);
+        if crate::store::git(Path::new(&worktree), &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
+            bail!("the agent left uncommitted changes in its worktree; send it back and ask it to commit");
+        }
+        let target = crate::store::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+        let ahead = crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{branch}")]).unwrap_or_default();
+        if ahead == "0" {
+            bail!("{branch} has no commits that {target} does not already have");
+        }
+        let subject = crate::store::git(repo, &["log", "-1", "--format=%s", &branch]).filter(|s| !s.is_empty()).unwrap_or_else(|| job.title.clone());
+        let out = std::process::Command::new("git").args(["merge", "--no-ff", "-m", &format!("Merge {branch}: {subject}"), &branch]).current_dir(repo).output()?;
+        if !out.status.success() {
+            let _ = std::process::Command::new("git").args(["merge", "--abort"]).current_dir(repo).status();
+            bail!("merging {branch} into {target} failed, nothing changed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        }
+        remove_worktree(&job.repo, &worktree, &branch, false);
+        self.update(id, |j| j.review = Some("merged".into()));
+        self.persist(id);
+        Ok(format!("merged {branch} into {target}"))
+    }
+
+    pub fn discard(&self, id: &str) -> Result<()> {
+        let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+        if let (Some(worktree), Some(branch)) = (&job.worktree, &job.branch) {
+            remove_worktree(&job.repo, worktree, branch, true);
+        }
+        self.update(id, |j| j.review = Some("discarded".into()));
+        self.persist(id);
+        Ok(())
+    }
+}
+
+fn logs_dir() -> PathBuf {
+    forge_home().join("app").join("logs")
+}
+
+fn log_path(id: &str, stream: &str) -> PathBuf {
+    logs_dir().join(format!("{id}.{stream}"))
+}
+
+fn pid_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Reads whole lines appended to a file since the last read.
+struct Tail {
+    path: PathBuf,
+    offset: u64,
+    partial: String,
+}
+
+impl Tail {
+    fn new(path: PathBuf) -> Self {
+        Tail { path, offset: 0, partial: String::new() }
+    }
+
+    fn read(&mut self) -> Vec<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = std::fs::File::open(&self.path) else { return vec![] };
+        if f.seek(SeekFrom::Start(self.offset)).is_err() {
+            return vec![];
+        }
+        let mut buf = Vec::new();
+        if f.read_to_end(&mut buf).is_err() || buf.is_empty() {
+            return vec![];
+        }
+        self.offset += buf.len() as u64;
+        self.partial.push_str(&String::from_utf8_lossy(&buf));
+        let mut lines: Vec<String> = self.partial.split('\n').map(String::from).collect();
+        self.partial = lines.pop().unwrap_or_default();
+        lines
+    }
+
+    fn finish(&mut self) -> Vec<String> {
+        let mut lines = self.read();
+        if !self.partial.is_empty() {
+            lines.push(std::mem::take(&mut self.partial));
+        }
+        lines
+    }
+}
+
+pub fn free_port() -> Result<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+fn slug(title: &str) -> String {
+    let s: String = title.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    s.chars().take(32).collect::<String>().trim_end_matches('-').to_string()
+}
+
+pub fn plan_worktree(repo: &str, id: &str, title: &str) -> Result<Workspace> {
+    let root = Path::new(repo);
+    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
+    let digits = id.split('-').next().unwrap_or(id);
+    let short = &digits[digits.len().saturating_sub(6)..];
+    let path = forge_home().join("worktrees").join(&name).join(id);
+    let base_branch = crate::store::git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).ok_or_else(|| anyhow!("{repo} is not a git repository"))?;
+    Ok(Workspace {
+        cwd: path.to_string_lossy().into_owned(),
+        worktree: Some(path.to_string_lossy().into_owned()),
+        branch: Some(format!("forge/{short}-{}", slug(title))),
+        base: crate::store::git(root, &["rev-parse", "HEAD"]),
+        base_branch: Some(base_branch),
+        port: Some(free_port()?),
+    })
+}
+
+/// `git worktree add` on a new branch from HEAD, then copy what git does not track but the app needs: env files, the saved test login, and node_modules as hard links.
+pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Result<()> {
+    let root = Path::new(repo);
+    let wt = PathBuf::from(ws.worktree.as_deref().ok_or_else(|| anyhow!("no worktree path"))?);
+    let branch = ws.branch.as_deref().ok_or_else(|| anyhow!("no branch"))?;
+    std::fs::create_dir_all(wt.parent().unwrap())?;
+    log(format!("● worktree {} on branch {branch} (from {})", wt.display(), ws.base_branch.as_deref().unwrap_or("HEAD")));
+    let out = std::process::Command::new("git").args(["worktree", "add", "-b", branch]).arg(&wt).arg("HEAD").current_dir(root).output()?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let ignored = |rel: &str| std::process::Command::new("git").args(["check-ignore", "-q", rel]).current_dir(root).status().is_ok_and(|s| s.success());
+    for entry in std::fs::read_dir(root)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".env") && entry.path().is_file() && ignored(&name) {
+            std::fs::copy(entry.path(), wt.join(&name))?;
+            log(format!("  copied {name}"));
+        }
+    }
+    let auth = root.join(".forge/auth");
+    if auth.is_dir() {
+        std::fs::create_dir_all(wt.join(".forge/auth"))?;
+        for f in std::fs::read_dir(&auth)?.flatten() {
+            std::fs::copy(f.path(), wt.join(".forge/auth").join(f.file_name()))?;
+        }
+    }
+    let mut modules = vec!["node_modules".to_string()];
+    for entry in std::fs::read_dir(root)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().join("node_modules").is_dir() && !name.starts_with('.') && name != "node_modules" {
+            modules.push(format!("{name}/node_modules"));
+        }
+    }
+    for m in modules {
+        let (src, dst) = (root.join(&m), wt.join(&m));
+        if src.is_dir() && !dst.exists() && wt.join(Path::new(&m).parent().unwrap_or(Path::new(""))).is_dir() {
+            let ok = std::process::Command::new("cp").arg("-al").arg(&src).arg(&dst).status().is_ok_and(|s| s.success());
+            log(format!("  {} {m}", if ok { "linked" } else { "could not link" }));
+        }
+    }
+    log(format!("● dev server port {}", ws.port.unwrap_or(0)));
+    Ok(())
+}
+
+pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: bool) {
+    let root = Path::new(repo);
+    let _ = std::process::Command::new("git").args(["worktree", "remove", "--force", worktree]).current_dir(root).status();
+    let _ = std::process::Command::new("git").args(["branch", if force_branch { "-D" } else { "-d" }, branch]).current_dir(root).status();
+    let _ = std::fs::remove_dir_all(worktree);
+    let _ = std::process::Command::new("git").args(["worktree", "prune"]).current_dir(root).status();
 }
 
 fn unsafe_kill_group(pid: u32) {
@@ -340,8 +666,14 @@ pub fn agent_args(prompt: &str, resume: Option<&str>) -> Vec<String> {
     args
 }
 
-pub fn task_prompt(task: &str) -> String {
-    let commit = if app_settings()["commit"] == true { "When the work is done and verified, commit it on the current branch with a clear message. Never push." } else { "Do not commit; the owner reviews the uncommitted changes." };
+pub fn task_prompt(task: &str, ws: &Workspace) -> String {
+    let commit = if let Some(branch) = &ws.branch {
+        format!("You work in an isolated git worktree on branch {branch}; other agents may be working in other worktrees. When the work is done and verified, commit everything on {branch} with a clear message (the owner merges it after review). Never push, never switch branches.")
+    } else if app_settings()["commit"] == true {
+        "When the work is done and verified, commit it on the current branch with a clear message. Never push.".to_string()
+    } else {
+        "Do not commit; the owner reviews the uncommitted changes.".to_string()
+    };
     format!(
         "{task}\n\n---\nWork in this repository and follow AGENTS.md and the forge skill (.claude/skills/forge/SKILL.md): run `forge check` and `forge verify --changed`, look at the screenshots, and fix what fails. {commit} End with a short summary: what you changed, the verify run id, and anything the owner must decide."
     )
@@ -349,13 +681,76 @@ pub fn task_prompt(task: &str) -> String {
 
 pub fn rule_prompt(correction: &str) -> String {
     format!(
-        "The owner corrected an agent's work in this repository with this note:\n\n\"{correction}\"\n\nTurn the correction into a deterministic lint rule so no agent repeats the mistake.\n\n0. Run `forge init --no-install` so the rule loader and skill are current (it keeps settings, features, local rules and debt).\n1. Read .forge/rules/index.mjs to see the rule style (oxlint JS plugins use the ESLint rule API: meta.messages + create(context)).\n2. Add the new rule to .forge/rules/local.mjs (create it if missing) as `export default {{ \"rule-name\": {{ meta, create }} }}`; never edit index.mjs, which forge owns. Its message must tell the agent how to fix the root cause, not just what is wrong.\n3. Enable it in .oxlintrc.json as \"forge/<rule-name>\": \"error\".\n4. Run `forge baseline --add-rule forge/<rule-name>` so existing violations become recorded debt and only new ones fail.\n5. Prove it works: write a throwaway file that breaks the rule, confirm `forge check --no-typecheck` reports it, then delete the file.\n6. If the existing violations are few and mechanical, fix them (forge lowers the debt by itself).\n7. Run `forge check`, then commit with a message starting \"rule: \". Never push.\n\nEnd with: the rule name, what it catches, how many existing violations it found, and how many you fixed."
+        "The owner corrected an agent's work in this repository with this note:\n\n\"{correction}\"\n\nTurn the correction into a deterministic lint rule so no agent repeats the mistake.\n\n0. Run `forge init --no-install` so the rule loader and skill are current (it keeps settings, features, local rules and debt).\n1. Read .forge/rules/index.mjs to see the rule style (oxlint JS plugins use the ESLint rule API: meta.messages + create(context)).\n2. Add the new rule to .forge/rules/local.mjs (create it if missing) as `export default {{ \"rule-name\": {{ meta, create }} }}`; never edit index.mjs, which forge owns. Its message must tell the agent how to fix the root cause, not just what is wrong.\n3. Enable it in .oxlintrc.json as \"forge/<rule-name>\": \"error\".\n4. Run `forge baseline --add-rule forge/<rule-name>` so existing violations become recorded debt and only new ones fail.\n5. Prove it works: write a throwaway file that breaks the rule, confirm `forge check --no-typecheck` reports it, then delete the file.\n6. If the existing violations are few and mechanical, fix them (forge lowers the debt by itself).\n7. Run `forge check`, then commit with a message starting \"rule: \" on the current branch. Never push, never switch branches.\n\nEnd with: the rule name, what it catches, how many existing violations it found, and how many you fixed."
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    }
+
+    #[test]
+    fn tail_reads_only_new_whole_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let mut t = Tail::new(path.clone());
+        assert!(t.read().is_empty());
+        std::fs::write(&path, "one\ntw").unwrap();
+        assert_eq!(t.read(), vec!["one"]);
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"o\nthree").unwrap();
+        assert_eq!(t.read(), vec!["two"]);
+        assert_eq!(t.finish(), vec!["three"]);
+    }
+
+    #[test]
+    fn worktree_task_lifecycle_merges_and_cleans_up() {
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        git_in(root, &["config", "user.email", "t@t"]);
+        git_in(root, &["config", "user.name", "t"]);
+        std::fs::write(root.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::create_dir(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("node_modules/dep.js"), "x").unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+
+        let ws = plan_worktree(&repo_s, "1795660454730-agent", "Fix the thing!").unwrap();
+        assert_eq!(ws.branch.as_deref(), Some("forge/454730-fix-the-thing"));
+        create_worktree(&repo_s, &ws, |_| {}).unwrap();
+        let wt = PathBuf::from(ws.worktree.clone().unwrap());
+        assert_eq!(std::fs::read_to_string(wt.join(".env")).unwrap(), "SECRET=1\n");
+        assert!(wt.join("node_modules/dep.js").exists());
+
+        let jobs = Jobs::default();
+        let id = jobs.insert("1795660454730-agent".into(), &repo_s, "agent", "Fix the thing", None, None, &ws);
+        std::fs::write(wt.join("a.txt"), "two\n").unwrap();
+        assert!(jobs.merge(&id).unwrap_err().to_string().contains("uncommitted"));
+        git_in(&wt, &["commit", "-qam", "agent work"]);
+        assert!(jobs.merge(&id).unwrap().contains("into main"));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+        assert!(!wt.exists());
+        assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged"));
+
+        let ws2 = plan_worktree(&repo_s, "1795660999999-agent", "Throw away").unwrap();
+        create_worktree(&repo_s, &ws2, |_| {}).unwrap();
+        let id2 = jobs.insert("1795660999999-agent".into(), &repo_s, "agent", "Throw away", None, None, &ws2);
+        jobs.discard(&id2).unwrap();
+        assert!(!Path::new(ws2.worktree.as_deref().unwrap()).exists());
+        let branches = String::from_utf8(std::process::Command::new("git").args(["branch"]).current_dir(root).output().unwrap().stdout).unwrap();
+        assert!(!branches.contains("forge/"), "{branches}");
+    }
 
     #[test]
     fn parses_claude_stream_json() {

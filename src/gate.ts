@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { loadConfig, loadFeatures, readJson, writeJson } from "./config.ts";
 import { check } from "./check.ts";
 import { getPack } from "./packs.ts";
-import { readRuns } from "./runs.ts";
+import { gitInfo, readRuns } from "./runs.ts";
 import { changedFiles } from "./verify.ts";
 
 const MAX_BLOCKS_PER_SESSION = 3;
@@ -44,9 +44,10 @@ export function gate(root: string, base: string, input: HookInput): { block: boo
   const needed = loadFeatures(root).filter((f) => !f.skip && f.path && pack.featureAffected(f, touched)).map((f) => f.id);
   if (needed.length) {
     const lastChange = Math.max(...changed.map((f) => statSync(join(root, f)).mtimeMs));
+    const { branch } = gitInfo(root);
     const verified = new Set(
       readRuns(root)
-        .filter((r) => r.kind === "verify" && Date.parse(r.at) > lastChange)
+        .filter((r) => r.kind === "verify" && r.branch === branch && Date.parse(r.at) > lastChange)
         .flatMap((r) => (r.results as { id: string; ok: boolean }[]).filter((x) => x.ok).map((x) => x.id)),
     );
     const missing = needed.filter((id) => !verified.has(id));

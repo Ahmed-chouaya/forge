@@ -55,6 +55,9 @@ export function RunBadge({ ok }: { ok: boolean }) {
 export function JobBadge({ job }: { job: Pick<Job, "status" | "review"> }) {
   if (job.status === "running") return <Badge tone="fire">running</Badge>
   if (job.review === "approved") return <Badge tone="success">approved</Badge>
+  if (job.review === "merged") return <Badge tone="success">merged</Badge>
+  if (job.review === "discarded") return <Badge>discarded</Badge>
+  if (job.review === "dismissed") return <Badge>dismissed</Badge>
   if (job.review === "sent back") return <Badge>sent back</Badge>
   if (job.status === "ok") return <Badge tone="success">done</Badge>
   if (job.status === "cancelled") return <Badge>cancelled</Badge>

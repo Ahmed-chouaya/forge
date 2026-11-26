@@ -193,7 +193,8 @@ async fn start_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, 
             ("Check".to_string(), false, None, prog)
         }
         "verify" => {
-            if let Some(busy) = jobs.running(&r, &["verify", "agent", "rule"]) {
+            let blockers: &[&str] = if jobs::app_settings()["isolation"] == "inplace" { &["verify", "agent", "rule"] } else { &["verify"] };
+            if let Some(busy) = jobs.running(&r, blockers) {
                 return Err(ApiError(StatusCode::CONFLICT, format!("wait for {busy} to finish: it uses the same dev server")));
             }
             args.push("verify".into());
@@ -218,22 +219,30 @@ async fn start_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, 
             ("Update forge setup".to_string(), false, None, prog)
         }
         "agent" | "rule" => {
-            if let Some(busy) = jobs.running(&r, &["agent", "rule", "verify", "init"]) {
-                return Err(ApiError(StatusCode::CONFLICT, format!("one agent at a time per repository: {busy} is still running")));
-            }
-            let text = body.prompt.trim();
+            let text = body.prompt.trim().to_string();
             if text.is_empty() {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "write what the agent should do".into()));
             }
-            let full = if body.kind == "agent" { task_prompt(text) } else { rule_prompt(text) };
+            ensure_agent_slot(&jobs, &r)?;
             let title = format!("{}{}", if body.kind == "rule" { "Rule: " } else { "" }, text.lines().next().unwrap_or("").chars().take(90).collect::<String>());
-            args = agent_args(&full, None);
-            (title, true, Some(text.to_string()), "claude".to_string())
+            let is_rule = body.kind == "rule";
+            let t = text.clone();
+            let job = jobs.start_agent(&r, &body.kind, &title, Some(text), None, move |ws| agent_args(&if is_rule { rule_prompt(&t) } else { task_prompt(&t, ws) }, None))?;
+            return Ok(Json(json!({ "job": job })));
         }
         other => return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown job kind {other}"))),
     };
     let job = jobs.start(&r, &body.kind, &title, program, args, agent, None, prompt)?;
     Ok(Json(json!({ "job": job })))
+}
+
+fn ensure_agent_slot(jobs: &SharedJobs, repo: &str) -> Result<(), ApiError> {
+    let blockers: &[&str] = if jobs::app_settings()["isolation"] == "inplace" { &["agent", "rule", "verify", "init"] } else { &["init"] };
+    if let Some(busy) = jobs.running(repo, blockers) {
+        let why = if blockers.len() > 1 { "agents work in place (App settings), so one at a time per repository" } else { "the forge setup is being updated" };
+        return Err(ApiError(StatusCode::CONFLICT, format!("{why}: {busy} is still running")));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -273,41 +282,84 @@ struct Review {
 async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>, Json(body): Json<Review>) -> ApiResult {
     match body.action.as_str() {
         "approve" => {
+            let job = jobs.job(&id).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown job".into()))?;
+            if job.status == jobs::Status::Running {
+                return Err(ApiError(StatusCode::CONFLICT, "the agent is still working".into()));
+            }
+            if job.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()) {
+                let msg = jobs.merge(&id)?;
+                return Ok(Json(json!({ "ok": true, "message": msg })));
+            }
             jobs.set_review(&id, "approved")?;
             Ok(Json(json!({ "ok": true })))
         }
         "dismiss" => {
-            jobs.set_review(&id, "dismissed")?;
+            jobs.discard(&id)?;
             Ok(Json(json!({ "ok": true })))
         }
         "sendback" => {
-            let note = body.note.trim();
+            let note = body.note.trim().to_string();
             if note.is_empty() {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "say what to change".into()));
             }
-            let (repo_root, session) = jobs.session_of(&id).ok_or(ApiError(StatusCode::BAD_REQUEST, "this job has no agent session to continue".into()))?;
-            if let Some(busy) = jobs.running(&repo_root, &["agent", "rule", "verify", "init"]) {
-                return Err(ApiError(StatusCode::CONFLICT, format!("one agent at a time per repository: {busy} is still running")));
+            let parent = jobs.job(&id).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown job".into()))?;
+            let session = parent.session_id.clone().ok_or(ApiError(StatusCode::BAD_REQUEST, "this job has no agent session to continue".into()))?;
+            if parent.worktree.is_none() {
+                ensure_agent_slot(&jobs, &parent.repo)?;
+            }
+            if let Some(busy) = jobs.running(&parent.repo, &["agent", "rule"]).filter(|b| jobs.job(b).is_some_and(|j| j.worktree.is_some() && j.worktree == parent.worktree)) {
+                return Err(ApiError(StatusCode::CONFLICT, format!("{busy} is still working in this worktree")));
             }
             jobs.set_review(&id, "sent back")?;
-            let prompt = format!("The owner reviewed your work and sent it back:\n\n\"{note}\"\n\nFix it, then run forge check and forge verify --changed again. End with a short summary.");
-            let new = jobs.start(&repo_root, "agent", &format!("Send back: {}", note.chars().take(80).collect::<String>()), "claude".into(), agent_args(&prompt, Some(&session)), true, Some(id.clone()), Some(note.to_string()))?;
+            let prompt = format!("The owner reviewed your work and sent it back:\n\n\"{note}\"\n\nFix it, then run forge check and forge verify --changed again{}. End with a short summary.", if parent.branch.is_some() { ", and commit on your branch" } else { "" });
+            let title = format!("Send back: {}", note.chars().take(80).collect::<String>());
+            let new = jobs.start_agent(&parent.repo.clone(), "agent", &title, Some(note), Some(&parent), move |_| agent_args(&prompt, Some(&session)))?;
             Ok(Json(json!({ "job": new })))
         }
         "rule" => {
-            let note = body.note.trim();
+            let note = body.note.trim().to_string();
             if note.is_empty() {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "describe the correction to turn into a rule".into()));
             }
             let repo_root = jobs.repo_of(&id).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown job".into()))?;
-            if let Some(busy) = jobs.running(&repo_root, &["agent", "rule", "verify", "init"]) {
-                return Err(ApiError(StatusCode::CONFLICT, format!("one agent at a time per repository: {busy} is still running")));
-            }
-            let new = jobs.start(&repo_root, "rule", &format!("Rule: {}", note.chars().take(80).collect::<String>()), "claude".into(), agent_args(&rule_prompt(note), None), true, Some(id.clone()), Some(note.to_string()))?;
+            ensure_agent_slot(&jobs, &repo_root)?;
+            let title = format!("Rule: {}", note.chars().take(80).collect::<String>());
+            let n = note.clone();
+            let new = jobs.start_agent(&repo_root, "rule", &title, Some(note), None, move |_| agent_args(&rule_prompt(&n), None))?;
             Ok(Json(json!({ "job": new })))
         }
         other => Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown review action {other}"))),
     }
+}
+
+fn commits(dir: &Path, range: &str) -> Vec<Value> {
+    git(dir, &["log", "-30", "--format=%h\x1f%s\x1f%cr\x1f%an", range])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split('\x1f').collect();
+            (p.len() == 4).then(|| json!({ "sha": p[0], "subject": p[1], "when": p[2], "author": p[3] }))
+        })
+        .collect()
+}
+
+async fn job_diff(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let job = jobs.job(&id).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown job".into()))?;
+    let Some(wt) = job.worktree.as_deref().filter(|w| Path::new(w).is_dir()) else {
+        return Ok(Json(json!({ "isolated": job.worktree.is_some(), "exists": false })));
+    };
+    let wt = Path::new(wt);
+    let base = job.base.clone().unwrap_or_else(|| "HEAD".into());
+    Ok(Json(json!({
+        "isolated": true,
+        "exists": true,
+        "branch": job.branch,
+        "baseBranch": job.base_branch,
+        "committed": git(wt, &["diff", "--stat", &format!("{base}..HEAD")]).unwrap_or_default(),
+        "uncommitted": git(wt, &["diff", "--stat", "HEAD"]).unwrap_or_default(),
+        "untracked": git(wt, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default().lines().count(),
+        "commits": commits(wt, &format!("{base}..HEAD")),
+    })))
 }
 
 async fn diff_api(UrlPath(id): UrlPath<usize>) -> ApiResult {
@@ -329,6 +381,10 @@ async fn get_settings() -> ApiResult {
 }
 
 async fn put_settings(Json(body): Json<Value>) -> ApiResult {
+    let mut body = body;
+    if body.get("isolation").is_none() {
+        body["isolation"] = json!("worktree");
+    }
     jobs::save_app_settings(&body)?;
     Ok(Json(jobs::app_settings()))
 }
@@ -386,6 +442,7 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/jobs/{id}/review", post(review_job))
+        .route("/api/jobs/{id}/diff", get(job_diff))
         .fallback(static_file)
         .layer(axum::middleware::from_fn(guard))
         .with_state(jobs)

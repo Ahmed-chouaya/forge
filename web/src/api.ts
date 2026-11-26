@@ -58,6 +58,21 @@ export type Job = {
   costUsd: number | null
   review: string | null
   prompt: string | null
+  worktree: string | null
+  branch: string | null
+  base: string | null
+  baseBranch: string | null
+  port: number | null
+}
+export type JobDiff = {
+  isolated: boolean
+  exists: boolean
+  branch?: string
+  baseBranch?: string
+  committed?: string
+  uncommitted?: string
+  untracked?: number
+  commits?: { sha: string; subject: string; when: string; author: string }[]
 }
 export type Step = Record<string, unknown>
 export type Feature = { id: string; path: string | null; auth?: boolean; source?: string; skip?: string; steps?: Step[] }
@@ -80,7 +95,7 @@ export type Debt = {
   topFiles: { file: string; count: number }[]
   trend: { at: string; debt: number }[]
 } | null
-export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean }
+export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean; isolation: "worktree" | "inplace" }
 export type Health = { forgeCli: string; claude: boolean; node: boolean; git: boolean }
 export type GitInfo = { uncommitted: string; commits: { sha: string; subject: string; when: string; author: string }[] }
 

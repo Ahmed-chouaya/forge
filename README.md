@@ -21,12 +21,12 @@ forge app --open        # builds on first run, then serves http://127.0.0.1:4545
 From it you control every registered repository:
 
 - **Overview**: pass rates, revert rate, lint debt and how much of it is paid down; run Verify (changed pages or everything), Check and Find new pages with live output; every run with its screenshots, video, console errors and new lint violations.
-- **Agents**: start a Claude Code task in the repo (headless, with the forge stop hook), watch it live, read its summary, then **Approve**, **Send back** (continues the same session with your note) or **Make a rule** from your note.
+- **Agents**: start a Claude Code task (headless, with the forge stop hook), watch it live, read its summary, then **Merge**, **Send back** (continues the same session, in the same worktree, with your note), **Make a rule** from your note, or **Discard**. By default every task gets its own git worktree under `~/.forge/worktrees/<repo>/<task>` on a `forge/<id>-<slug>` branch from the checked-out branch, with the repo's ignored `.env*` files and the saved test login copied, `node_modules` hard-linked, and its own dev server port (`FORGE_DEV_PORT`), so several agents work on one repo at once. Their runs land in the repo's history (`FORGE_RUNS_ROOT`), `--changed` and the stop hook compare against the task's starting commit (`FORGE_BASE`), and the stop hook only accepts verify runs from the task's own branch. Merge refuses uncommitted work and aborts cleanly on conflicts; after a merge or discard the worktree and branch are removed. Agent output is written to log files the app tails, so restarting the app (or the service) never loses a running agent.
 - **Features**: the app's map. Edit paths, sign-in, steps (one JSON step per line) and skip reasons; verify one or a selection.
 - **Rules & debt**: switch rules and the stop hook on or off, see debt by rule and by file with its trend, and turn a correction into a lint rule (the rule forge: an agent writes it to `.forge/rules/local.mjs`, records existing cases as debt, proves it fires and commits).
 - **Settings**: everything in `forge.json` (dev server, typecheck, lint paths, desktop/phone, sign-in, rule globs, ignored console noise); update the setup or unregister the repo.
 - **Inbox**: only what needs you: finished agent work to review, failed agents, failing verification.
-- **App settings**: agent permission mode (edit files and run forge/npm/npx/node/git, or anything), model, whether agents commit.
+- **App settings**: where agents work (own worktree per task, or in place one at a time), agent permission mode (edit files and run forge/npm/npx/node/git, or anything), model, whether in-place agents commit, desktop notifications.
 
 It listens on 127.0.0.1 only. Writes need an `x-forge` header and the Host must be local, so other websites cannot drive it (set `--host 0.0.0.0` plus `FORGE_APP_HOSTS=my-box` to reach it from another device on a trusted network).
 

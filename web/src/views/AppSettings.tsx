@@ -42,8 +42,18 @@ export function AppSettings() {
               ]}
               hint="Agents run Claude Code headless in the repository folder. Use a separate branch or worktree for anything you care about."
             />
+            <Select
+              label="Where agents work"
+              value={s.isolation}
+              onChange={(e) => { setDraft({ ...s, isolation: e.target.value as Settings["isolation"] }); setSaved(false) }}
+              options={[
+                { value: "worktree", label: "Own worktree and branch per task (several at once)" },
+                { value: "inplace", label: "In the repository folder (one at a time)" },
+              ]}
+              hint="With worktrees, each task gets a branch, a copy of the env files, linked node_modules and its own dev server port. Approve merges the branch; Discard deletes it."
+            />
             <Input label="Model" placeholder="Claude Code default" value={s.model} onChange={(e) => { setDraft({ ...s, model: e.target.value }); setSaved(false) }} hint="Optional, e.g. claude-opus-5-5. Empty uses your Claude Code default." />
-            <Switch checked={s.commit} onCheckedChange={(commit) => { setDraft({ ...s, commit }); setSaved(false) }} label="Agents commit verified work on the current branch (never push)" />
+            <Switch checked={s.commit} onCheckedChange={(commit) => { setDraft({ ...s, commit }); setSaved(false) }} label="In-place agents commit verified work on the current branch (never push)" />
             <Switch checked={s.notify} onCheckedChange={(notify) => { setDraft({ ...s, notify }); setSaved(false) }} label="Desktop notification when an agent finishes" />
           </Card>
           <ErrorNote error={error ?? settings.error} />

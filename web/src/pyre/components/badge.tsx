@@ -9,5 +9,5 @@ const tones = {
 }
 
 export function Badge({ tone = "neutral", className, ...props }: HTMLAttributes<HTMLSpanElement> & { tone?: keyof typeof tones }) {
-  return <span className={cn("inline-flex h-5 items-center border px-1.5 text-[11px] font-medium uppercase", tones[tone], className)} {...props} />
+  return <span className={cn("inline-flex h-5 shrink-0 items-center border px-1.5 text-[11px] font-medium whitespace-nowrap uppercase", tones[tone], className)} {...props} />
 }

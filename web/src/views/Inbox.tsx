@@ -1,7 +1,8 @@
 import { Badge, Button, cn } from "../pyre"
 import { post, type Job, type Repo } from "../api"
 import { href } from "../hooks/useRoute"
-import { Empty, PageTitle, ago } from "../ui/bits"
+import { useState } from "react"
+import { Empty, ErrorNote, PageTitle, ago } from "../ui/bits"
 
 export type InboxItem = { key: string; repo: Repo; kind: "review" | "failed" | "verify"; title: string; detail: string; link: string; job?: Job; at: number }
 
@@ -29,13 +30,20 @@ const label = { review: "review", failed: "failed", verify: "failing" } as const
 
 export function Inbox({ repos, jobs, reload }: { repos: Repo[]; jobs: Job[]; reload: () => void }) {
   const items = inboxItems(repos, jobs)
+  const [error, setError] = useState<string | null>(null)
   const act = async (job: Job, action: string) => {
-    await post(`/api/jobs/${encodeURIComponent(job.id)}/review`, { action })
+    setError(null)
+    try {
+      await post(`/api/jobs/${encodeURIComponent(job.id)}/review`, { action })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
     reload()
   }
   return (
     <div className="grid max-w-4xl gap-6">
       <PageTitle eyebrow="Only what needs you" title="Inbox" />
+      <ErrorNote error={error} />
       {items.length === 0 ? (
         <Empty>Nothing needs you right now.</Empty>
       ) : (
@@ -51,8 +59,8 @@ export function Inbox({ repos, jobs, reload }: { repos: Repo[]; jobs: Job[]; rel
               </a>
               <div className="flex gap-2">
                 <a href={it.link} className="inline-flex h-8 items-center border border-line bg-surface px-3 font-display text-[11px] uppercase transition-colors hover:border-flame hover:text-flame focus-visible:outline-2 focus-visible:outline-flame">Open</a>
-                {it.job && it.kind === "review" && <Button size="sm" variant="secondary" onClick={() => void act(it.job!, "approve")}>Approve</Button>}
-                {it.job && <Button size="sm" variant="ghost" onClick={() => void act(it.job!, "dismiss")}>Dismiss</Button>}
+                {it.job && it.kind === "review" && <Button size="sm" variant="secondary" onClick={() => void act(it.job!, "approve")}>{it.job.worktree ? "Merge" : "Approve"}</Button>}
+                {it.job && !it.job.worktree && <Button size="sm" variant="ghost" onClick={() => void act(it.job!, "dismiss")}>Dismiss</Button>}
               </div>
             </li>
           ))}
