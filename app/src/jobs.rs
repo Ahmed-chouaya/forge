@@ -57,6 +57,8 @@ pub struct Job {
     pub agent: bool,
     #[serde(default)]
     pub pre_lines: usize,
+    #[serde(default)]
+    pub messages: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -171,6 +173,8 @@ impl Jobs {
                 let mut v = serde_json::to_value(j).unwrap();
                 v["lineCount"] = json!(j.lines.len());
                 v["lines"] = json!(j.lines.iter().rev().take(3).rev().collect::<Vec<_>>());
+                v["result"] = json!(Jobs::summary_of(j));
+                v.as_object_mut().unwrap().remove("messages");
                 v
             })
             .collect()
@@ -182,6 +186,8 @@ impl Jobs {
         let mut v = serde_json::to_value(job).unwrap();
         v["lines"] = json!(job.lines.iter().skip(since).collect::<Vec<_>>());
         v["lineCount"] = json!(job.lines.len());
+        v["result"] = json!(Jobs::summary_of(job));
+        v.as_object_mut().unwrap().remove("messages");
         Some(v)
     }
 
@@ -229,6 +235,19 @@ impl Jobs {
         Ok(())
     }
 
+    /// The agent's real summary: its final message, unless that is a short aside after a longer report (e.g. a reply to a hook that fired at the end).
+    pub fn summary_of(job: &Job) -> Option<String> {
+        let last = job.result.clone()?;
+        if last.chars().count() >= 600 {
+            return Some(last);
+        }
+        let report = job.messages.iter().rev().skip(1).find(|m| m.chars().count() >= 600 && m.chars().count() > last.chars().count() * 2);
+        Some(match report {
+            Some(r) => format!("{r}\n\n{last}"),
+            None => last,
+        })
+    }
+
     pub fn job(&self, id: &str) -> Option<Job> {
         self.jobs.lock().unwrap().get(id).cloned()
     }
@@ -271,6 +290,7 @@ impl Jobs {
             pid: None,
             agent: false,
             pre_lines: 0,
+            messages: vec![],
         };
         self.jobs.lock().unwrap().insert(id.clone(), job);
         self.persist(&id);
@@ -371,6 +391,9 @@ impl Jobs {
                     j.cost_usd = Some(cost);
                 }
                 j.lines.extend(parsed.lines);
+                j.messages.extend(parsed.texts);
+                let keep = j.messages.len().saturating_sub(6);
+                j.messages.drain(0..keep);
             });
         } else {
             self.log(id, line);
@@ -555,9 +578,12 @@ pub fn free_port() -> Result<u16> {
 }
 
 fn slug(title: &str) -> String {
+    const FILLER: &[&str] = &["a", "an", "the", "build", "add", "make", "please", "roadmap", "item", "items", "for", "of", "to", "in", "on", "and", "with", "this", "that", "docs", "md", "section", "rule", "fix", "implement", "create", "update"];
     let s: String = title.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
-    s.chars().take(32).collect::<String>().trim_end_matches('-').to_string()
+    let words: Vec<&str> = s.split('-').filter(|p| !p.is_empty()).collect();
+    let meaningful: Vec<&str> = words.iter().copied().filter(|w| !FILLER.contains(w) && !w.chars().all(|c| c.is_ascii_digit())).collect();
+    let picked = if meaningful.is_empty() { words } else { meaningful };
+    picked.join("-").chars().take(32).collect::<String>().trim_end_matches('-').to_string()
 }
 
 pub fn plan_worktree(repo: &str, id: &str, title: &str) -> Result<Workspace> {
@@ -680,6 +706,7 @@ pub struct AgentLine {
     pub session_id: Option<String>,
     pub result: Option<String>,
     pub cost: Option<f64>,
+    pub texts: Vec<String>,
 }
 
 fn short(value: &Value, max: usize) -> String {
@@ -705,7 +732,13 @@ pub fn parse_agent_line(line: &str) -> AgentLine {
         Some("assistant") => {
             for block in v["message"]["content"].as_array().into_iter().flatten() {
                 match block["type"].as_str() {
-                    Some("text") => out.lines.extend(block["text"].as_str().unwrap_or("").lines().map(String::from)),
+                    Some("text") => {
+                        let text = block["text"].as_str().unwrap_or("");
+                        out.lines.extend(text.lines().map(String::from));
+                        if !text.trim().is_empty() {
+                            out.texts.push(text.to_string());
+                        }
+                    }
                     Some("tool_use") => {
                         let input = &block["input"];
                         let detail = input.get("command").or_else(|| input.get("file_path")).or_else(|| input.get("pattern")).or_else(|| input.get("description")).map(|d| short(d, 160)).unwrap_or_else(|| short(input, 160));
@@ -859,7 +892,8 @@ mod tests {
         let repo_s = root.to_string_lossy().into_owned();
 
         let ws = plan_worktree(&repo_s, "1795660454730-agent", "Fix the thing!").unwrap();
-        assert_eq!(ws.branch.as_deref(), Some("forge/454730-fix-the-thing"));
+        assert_eq!(ws.branch.as_deref(), Some("forge/454730-thing"));
+        assert_eq!(slug("Build the roadmap item 'Platform split on brand pages' (docs/roadmap.md section 5)"), "platform-split-brand-pages");
         create_worktree(&repo_s, &ws, |_| {}).unwrap();
         let wt = PathBuf::from(ws.worktree.clone().unwrap());
         assert_eq!(std::fs::read_to_string(wt.join(".env")).unwrap(), "SECRET=1\n");
@@ -882,6 +916,18 @@ mod tests {
         assert!(!Path::new(ws2.worktree.as_deref().unwrap()).exists());
         let branches = String::from_utf8(std::process::Command::new("git").args(["branch"]).current_dir(root).output().unwrap().stdout).unwrap();
         assert!(!branches.contains("forge/"), "{branches}");
+    }
+
+    #[test]
+    fn summary_survives_a_short_final_aside() {
+        let report = format!("Done. {}", "details ".repeat(100));
+        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()] };
+        let s = Jobs::summary_of(&job).unwrap();
+        assert!(s.starts_with("Done.") && s.ends_with("left it."));
+        job.messages = vec!["short".into(), "On the design hook: left it.".into()];
+        assert_eq!(Jobs::summary_of(&job).unwrap(), "On the design hook: left it.");
+        job.result = Some(report.clone());
+        assert_eq!(Jobs::summary_of(&job).unwrap(), report);
     }
 
     #[test]
