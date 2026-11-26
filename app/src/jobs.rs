@@ -59,6 +59,10 @@ pub struct Job {
     pub pre_lines: usize,
     #[serde(default)]
     pub messages: Vec<String>,
+    #[serde(default)]
+    pub result_ok: Option<bool>,
+    #[serde(default)]
+    pub result_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -291,6 +295,8 @@ impl Jobs {
             agent: false,
             pre_lines: 0,
             messages: vec![],
+            result_ok: None,
+            result_at: None,
         };
         self.jobs.lock().unwrap().insert(id.clone(), job);
         self.persist(&id);
@@ -392,6 +398,10 @@ impl Jobs {
                 }
                 j.lines.extend(parsed.lines);
                 j.messages.extend(parsed.texts);
+                if let Some(ok) = parsed.success {
+                    j.result_ok = Some(ok);
+                    j.result_at = Some(now_secs());
+                }
                 let keep = j.messages.len().saturating_sub(6);
                 j.messages.drain(0..keep);
             });
@@ -422,6 +432,17 @@ impl Jobs {
                     None => (!pid.is_some_and(pid_alive)).then_some(true),
                 };
             }
+            if exit_ok.is_none() {
+                if let Some((ok, at)) = self.job(&id).and_then(|j| Some((j.result_ok?, j.result_at?))) {
+                    if now_secs() - at > LINGER_SECS {
+                        self.log(&id, format!("[the agent reported its result {LINGER_SECS}s ago but its process is still running (a leftover background command); stopping it]"));
+                        if let Some(p) = pid {
+                            unsafe_kill_group(p);
+                        }
+                        exit_ok = Some(ok);
+                    }
+                }
+            }
             if exit_ok.is_some() && !progressed {
                 break;
             }
@@ -436,7 +457,11 @@ impl Jobs {
             self.log(&id, line);
         }
         self.pids.lock().unwrap().remove(&id);
-        let ok = exit_ok.unwrap_or(false) && (child.is_some() || !agent || self.job(&id).is_some_and(|j| j.result.is_some()));
+        let reported = self.job(&id).and_then(|j| j.result_ok);
+        let ok = match (agent, reported) {
+            (true, Some(r)) => r,
+            _ => exit_ok.unwrap_or(false) && (child.is_some() || !agent || self.job(&id).is_some_and(|j| j.result.is_some())),
+        };
         self.update(&id, |j| {
             j.ended = Some(now_secs());
             if j.status == Status::Running {
@@ -498,6 +523,8 @@ impl Jobs {
         Ok(())
     }
 }
+
+const LINGER_SECS: i64 = 60;
 
 fn logs_dir() -> PathBuf {
     forge_home().join("app").join("logs")
@@ -743,6 +770,7 @@ pub struct AgentLine {
     pub result: Option<String>,
     pub cost: Option<f64>,
     pub texts: Vec<String>,
+    pub success: Option<bool>,
 }
 
 fn short(value: &Value, max: usize) -> String {
@@ -792,6 +820,7 @@ pub fn parse_agent_line(line: &str) -> AgentLine {
             }
         }
         Some("result") => {
+            out.success = Some(v["subtype"] == "success" && v["is_error"] != true);
             out.result = v["result"].as_str().map(String::from);
             out.cost = v["total_cost_usd"].as_f64();
             out.lines.push(format!("● done: {} · {} turns · ${:.2}", v["subtype"].as_str().unwrap_or("?"), v["num_turns"], v["total_cost_usd"].as_f64().unwrap_or(0.0)));
@@ -961,7 +990,7 @@ mod tests {
     #[test]
     fn summary_survives_a_short_final_aside() {
         let report = format!("Done. {}", "details ".repeat(100));
-        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()] };
+        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None };
         let s = Jobs::summary_of(&job).unwrap();
         assert!(s.starts_with("Done.") && s.ends_with("left it."));
         job.messages = vec!["short".into(), "On the design hook: left it.".into()];
@@ -979,6 +1008,8 @@ mod tests {
         let done = parse_agent_line(r#"{"type":"result","subtype":"success","result":"All done","total_cost_usd":0.42,"num_turns":7,"session_id":"s1"}"#);
         assert_eq!(done.result.as_deref(), Some("All done"));
         assert_eq!(done.cost, Some(0.42));
+        assert_eq!(done.success, Some(true));
+        assert_eq!(parse_agent_line(r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true}"#).success, Some(false));
         assert_eq!(parse_agent_line("plain text").lines, vec!["plain text"]);
     }
 }
