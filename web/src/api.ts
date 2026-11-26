@@ -22,6 +22,7 @@ export type FeatureResult = {
   ms: number
   problems: string[]
   warnings?: string[]
+  flaky?: boolean
   consoleErrors: string[]
   pageErrors: string[]
   failedRequests: string[]
@@ -37,6 +38,7 @@ export type Run = {
   ms: number
   passed?: number
   failed?: number
+  flaky?: number
   failedFeatures?: string[]
   results?: FeatureResult[]
   typecheck?: { ok: boolean; errors: number; output?: string }

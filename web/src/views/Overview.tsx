@@ -6,7 +6,7 @@ import { ErrorNote, Empty, JobLog, RunBadge, Stat, ago, pct, rowButton, seconds,
 import type { RepoProps } from "./RepoView"
 
 function summary(r: Run) {
-  if (r.kind === "verify") return `${r.passed ?? 0} passed, ${r.failed ?? 0} failed${r.failedFeatures?.length ? `: ${r.failedFeatures.slice(0, 3).join(", ")}${r.failedFeatures.length > 3 ? "…" : ""}` : ""}`
+  if (r.kind === "verify") return `${r.passed ?? 0} passed${r.flaky ? ` (${r.flaky} flaky)` : ""}, ${r.failed ?? 0} failed${r.failedFeatures?.length ? `: ${r.failedFeatures.slice(0, 3).join(", ")}${r.failedFeatures.length > 3 ? "…" : ""}` : ""}`
   const parts: string[] = []
   if (r.typecheck && !r.typecheck.ok) parts.push(`${r.typecheck.errors} type error(s)`)
   parts.push(r.lint?.newCount ? `${r.lint.newCount} new lint violation(s)` : "no new lint violations")
@@ -65,7 +65,7 @@ export function RunDetail({ repoId, runId, onClose }: { repoId: number; runId: s
                 <div className="grid gap-2 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-sm font-bold">{f.id} <span className="font-normal text-muted">{f.viewport}</span></span>
-                    <RunBadge ok={f.ok} />
+                    <span className="flex gap-1">{f.flaky && <Badge>flaky</Badge>}<RunBadge ok={f.ok} /></span>
                   </div>
                   <span className="truncate text-xs text-muted">{new URL(f.finalUrl || "http://x/").pathname} · {seconds(f.ms)}</span>
                   {f.video && <Button size="sm" variant="ghost" onClick={() => setView({ src: evidenceUrl(repoId, r.id, dir, "video.webm"), kind: "video" })}>Watch video</Button>}

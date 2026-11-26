@@ -38,6 +38,7 @@ export type ForgeConfig = {
   auth?: { loginPath: string; emailEnv: string; passwordEnv: string };
   viewports?: ("desktop" | "phone")[];
   concurrency?: number;
+  retries?: number;
   ignoreConsole?: string[];
 };
 

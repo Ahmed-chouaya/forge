@@ -87,7 +87,7 @@ async function main() {
       }
       const failed = run.results.filter((r) => !r.ok);
       print(
-        [`${run.ok ? "PASS" : "FAIL"} forge verify ${run.id}: ${run.passed} passed, ${run.failed} failed (${(run.ms / 1000).toFixed(0)} s)`,
+        [`${run.ok ? "PASS" : "FAIL"} forge verify ${run.id}: ${run.passed} passed${run.flaky ? ` (${run.flaky} flaky)` : ""}, ${run.failed} failed (${(run.ms / 1000).toFixed(0)} s)`,
           `evidence: ${run.evidence}`,
           ...failed.map((r) => `\n${r.id} (${r.viewport}): ${r.problems.join("; ")}\n  screenshot: ${run.evidence}/${r.id}--${r.viewport}/screenshot.png`),
         ].join("\n"),

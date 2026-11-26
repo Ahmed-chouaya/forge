@@ -143,6 +143,7 @@ export type FeatureResult = {
   pageErrors: string[];
   failedRequests: string[];
   warnings: string[];
+  flaky?: boolean;
   screenshot: string;
   video: string | null;
 };
@@ -257,6 +258,21 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
       }
     };
     await Promise.all(Array.from({ length: Math.max(1, Math.min(config.concurrency ?? 3, queue.length)) }, worker));
+    for (let i = 0; i < results.length; i++) {
+      const first = results[i]!;
+      if (first.ok || (config.retries ?? 1) < 1) continue;
+      const feature = features.find((f) => f.id === first.id)!;
+      const again = await verifyFeature(browser, feature, first.viewport as keyof typeof VIEWPORTS, config, dir, feature.auth ? storageState : undefined);
+      if (again.ok) {
+        again.flaky = true;
+        again.warnings = [`flaky: failed once (${first.problems.join("; ")}), passed on retry`, ...again.warnings];
+        console.log(`ok   ${first.id} (${first.viewport}) on retry: flaky`);
+        results[i] = again;
+      } else {
+        console.log(`FAIL ${first.id} (${first.viewport}) again on retry`);
+        results[i] = again;
+      }
+    }
     results.sort((a, b) => (order.get(`${a.id}--${a.viewport}`) ?? 0) - (order.get(`${b.id}--${b.viewport}`) ?? 0));
   } finally {
     await browser.close();
@@ -270,6 +286,7 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
     ok: results.every((r) => r.ok),
     ms: Date.now() - started,
     passed: results.filter((r) => r.ok).length,
+    flaky: results.filter((r) => r.flaky).length,
     failed: results.filter((r) => !r.ok).length,
     evidence: dir,
     results,
