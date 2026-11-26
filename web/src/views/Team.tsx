@@ -303,9 +303,20 @@ function stuckReason(task: TeamTask): string {
 
 const byLabel: Record<string, string> = { verifier: "verifier", gate: "forge's merge check", runtime: "agent run" }
 
+/** What a task still waits for: dependencies followed to their replacements; done or dropped work holds nothing back. */
+function waitsFor(team: TeamT, task: TeamTask): string[] {
+  const target = (id: string) => {
+    let t = team.tasks.find((x) => x.id === id)
+    for (let i = 0; i < 20 && t?.replacedBy; i++) t = team.tasks.find((x) => x.id === t!.replacedBy) ?? t
+    return t
+  }
+  return task.deps.map(target).filter((t): t is TeamTask => Boolean(t) && t!.status !== "done" && t!.status !== "cancelled").map((t) => t.id)
+}
+
 function TaskCard({ repoId, task, team, selected }: { repoId: number; task: TeamTask; team: TeamT; selected: boolean }) {
   const live = task.status === "verifying" && task.verifyJob ? team.jobs[task.verifyJob] : task.workerJob ? team.jobs[task.workerJob] : undefined
-  const waiting = task.status === "todo" && task.deps.some((d) => team.tasks.find((t) => t.id === d)?.status !== "done")
+  const waits = task.status === "todo" ? waitsFor(team, task) : []
+  const waiting = waits.length > 0
   return (
     <a href={href.repo(repoId, "team", task.id)} aria-current={selected ? "true" : undefined} className={cn("grid gap-1.5 border p-3 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame", selected ? "border-flame bg-surface-2" : "border-line bg-surface hover:bg-surface-2", task.status === "cancelled" && "opacity-50")}>
       <span className="flex items-center justify-between gap-2 text-[11px] text-muted">
@@ -323,7 +334,7 @@ function TaskCard({ repoId, task, team, selected }: { repoId: number; task: Team
       {task.status === "verifying" && !task.verifyJob && <span className="text-xs text-muted">waiting for a verifier</span>}
       {task.status === "merging" && <span className="text-xs text-flame">forge is checking and merging</span>}
       {task.status === "review" && <span className="text-xs text-flame">passed: waits for your review</span>}
-      {waiting && <span className="text-xs text-muted">after {task.deps.join(", ")}</span>}
+      {waiting && <span className="text-xs text-muted">waiting for {waits.join(", ")}</span>}
       {task.status === "blocked" && (task.awaitingLead ? <span className="text-xs text-flame">The lead is deciding what to do with it.</span> : <span className="text-xs text-danger">{stuckReason(task)}</span>)}
       {task.note && <span className="text-xs text-muted">{task.note}</span>}
     </a>

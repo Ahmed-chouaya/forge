@@ -389,9 +389,26 @@ impl Team {
         self.tasks.iter().any(|t| matches!(t.status, TaskStatus::Working | TaskStatus::Verifying | TaskStatus::Merging))
     }
 
+    /// The task a dependency really points at now: a replaced task is followed to its replacement.
+    fn dep_target(&self, id: &str) -> Option<&Task> {
+        let mut t = self.tasks.iter().find(|t| t.id == id)?;
+        for _ in 0..20 {
+            match t.replaced_by.as_deref().and_then(|r| self.tasks.iter().find(|x| x.id == r)) {
+                Some(next) => t = next,
+                None => break,
+            }
+        }
+        Some(t)
+    }
+
+    /// Dependencies still holding a task back (as the tasks they now point at). Done work and work cancelled without
+    /// a replacement hold nothing back.
+    fn waits_for(&self, task: &Task) -> Vec<String> {
+        task.deps.iter().filter_map(|d| self.dep_target(d)).filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)).map(|t| t.id.clone()).collect()
+    }
+
     fn ready(&self) -> Vec<String> {
-        let done = |id: &str| self.tasks.iter().any(|t| t.id == id && t.status == TaskStatus::Done);
-        self.tasks.iter().filter(|t| t.status == TaskStatus::Todo && t.deps.iter().all(|d| done(d))).map(|t| t.id.clone()).collect()
+        self.tasks.iter().filter(|t| t.status == TaskStatus::Todo && self.waits_for(t).is_empty()).map(|t| t.id.clone()).collect()
     }
 
     fn model(&self, role: &str) -> String {
@@ -531,7 +548,8 @@ fn status_table(team: &Team) -> String {
         .iter()
         .map(|t| {
             let last = t.verdicts.last().map(|v| format!(" · last verdict ({}): {}", v.by, v.notes.lines().next().unwrap_or("").chars().take(160).collect::<String>())).unwrap_or_default();
-            format!("- {} [{}] {}{}{}", t.id, format!("{:?}", t.status).to_lowercase(), t.title, if t.attempts > 0 { format!(" · attempts {}", t.attempts) } else { String::new() }, last)
+            let waits = if t.status == TaskStatus::Todo { team.waits_for(t) } else { vec![] };
+            format!("- {} [{}] {}{}{}{}", t.id, format!("{:?}", t.status).to_lowercase(), t.title, if t.attempts > 0 { format!(" · attempts {}", t.attempts) } else { String::new() }, if waits.is_empty() { String::new() } else { format!(" · waits for {}", waits.join(", ")) }, last)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -788,6 +806,12 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
                 o.replaced_by = Some(id.clone());
                 o.note = Some(format!("Replaced by {id}: the lead re-planned this work."));
                 o.awaiting_lead = false;
+            }
+            // Work that waited for the old task now waits for its replacement.
+            for x in team.tasks.iter_mut() {
+                for d in x.deps.iter_mut().filter(|d| **d == old) {
+                    *d = id.clone();
+                }
             }
         }
         team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, verify_resume: None, fresh_session: false, replaced_by: None, awaiting_lead: false, note: None, created: now_secs(), finished: None });
@@ -1561,6 +1585,20 @@ mod tests {
         apply_plan(&mut team, &json!({ "keys": [{ "name": "GOOGLE_CLIENT_ID_WEB", "file": ".env" }, { "name": "bad name" }, { "name": "X", "file": "../.env" }] }), "j");
         assert!(team.keys.is_empty(), "keys are only requested for git-ignored env files in the repository (here /r is no repo)");
         assert!(lead_prompt(&team).contains("Never ask the owner to paste a key"));
+
+        {
+            let mut t2 = team.clone();
+            t2.tasks = vec![];
+            t2.next_task = 1;
+            apply_plan(&mut t2, &json!({ "tasks": [{ "key": "a", "title": "Sign-in" }, { "key": "b", "title": "Capture", "deps": ["a"] }] }), "j");
+            t2.tasks[0].status = TaskStatus::Blocked;
+            apply_plan(&mut t2, &json!({ "tasks": [{ "title": "Sign-in again", "replaces": ["T1"] }] }), "j");
+            assert_eq!(t2.tasks[1].deps, vec!["T3"], "dependents follow the replacement");
+            t2.tasks[1].deps = vec!["T1".into()];
+            assert_eq!(t2.waits_for(&t2.tasks[1].clone()), vec!["T3"], "old data resolves through replaced_by too");
+            t2.tasks[2].status = TaskStatus::Done;
+            assert_eq!(t2.ready(), vec!["T2"]);
+        }
 
         let blocked = team.tasks[0].id.clone();
         team.tasks[0].status = TaskStatus::Blocked;
