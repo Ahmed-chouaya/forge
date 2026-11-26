@@ -361,7 +361,8 @@ async fn job_diff(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>) 
         return Ok(Json(json!({ "isolated": job.worktree.is_some(), "exists": false })));
     };
     let wt = Path::new(wt);
-    let base = job.base.clone().unwrap_or_else(|| "HEAD".into());
+    let since_fork = job.base_branch.as_deref().and_then(|b| git(wt, &["merge-base", b, "HEAD"]));
+    let base = since_fork.or_else(|| job.base.clone()).unwrap_or_else(|| "HEAD".into());
     Ok(Json(json!({
         "isolated": true,
         "exists": true,
@@ -370,7 +371,7 @@ async fn job_diff(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>) 
         "committed": git(wt, &["diff", "--stat", &format!("{base}..HEAD")]).unwrap_or_default(),
         "uncommitted": git(wt, &["diff", "--stat", "HEAD"]).unwrap_or_default(),
         "untracked": git(wt, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default().lines().count(),
-        "commits": commits(wt, &format!("{base}..HEAD")),
+        "commits": commits(wt, &format!("{base}..HEAD")).into_iter().filter(|c| !c["subject"].as_str().unwrap_or("").starts_with("Merge ")).collect::<Vec<_>>(),
     })))
 }
 

@@ -45,7 +45,9 @@ export function init(root: string, opts: { pack: string; installDeps: boolean })
   }
   log.push(".forge/rules: updated from the pack");
   write(".oxlintrc.json", JSON.stringify(pack.oxlintConfig(), null, 2) + "\n");
-  write(".claude/skills/forge/SKILL.md", readFileSync(pack.skillFile, "utf8"));
+  mkdirSync(join(root, ".claude", "skills", "forge"), { recursive: true });
+  writeFileSync(join(root, ".claude", "skills", "forge", "SKILL.md"), readFileSync(pack.skillFile, "utf8"));
+  log.push(".claude/skills/forge/SKILL.md: updated from the pack");
 
   const settingsFile = join(root, ".claude", "settings.json");
   const settings = existsSync(settingsFile) ? readJson<Record<string, any>>(settingsFile) : {};
