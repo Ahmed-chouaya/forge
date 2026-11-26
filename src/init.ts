@@ -19,7 +19,7 @@ export function discoverFeatures(root: string, force = false): string {
   if (existsSync(file) && !force) {
     const existing = readJson<{ features: { id: string }[] }>(file).features;
     const added = fresh.filter((f) => !existing.some((e) => e.id === f.id));
-    writeJson(file, { features: [...existing, ...added] });
+    if (added.length) writeJson(file, { features: [...existing, ...added] });
     return `features.json: ${added.length} new feature(s) added, existing ones kept`;
   }
   writeJson(file, { features: fresh });

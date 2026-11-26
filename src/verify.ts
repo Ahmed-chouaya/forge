@@ -247,13 +247,17 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
   const results: FeatureResult[] = [];
   try {
     const storageState = features.some((f) => f.auth) ? await authState(root, config, browser) : undefined;
-    for (const feature of features) {
-      for (const viewport of config.viewports ?? ["desktop"]) {
-        const result = await verifyFeature(browser, feature, viewport, config, dir, feature.auth ? storageState : undefined);
-        console.log(`${result.ok ? "ok  " : "FAIL"} ${feature.id} (${viewport}) ${result.problems.join("; ")}`);
+    const queue = features.flatMap((feature) => (config.viewports ?? ["desktop"]).map((viewport) => ({ feature, viewport })));
+    const order = new Map(queue.map((q, i) => [`${q.feature.id}--${q.viewport}`, i]));
+    const worker = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const result = await verifyFeature(browser, next.feature, next.viewport, config, dir, next.feature.auth ? storageState : undefined);
+        console.log(`${result.ok ? "ok  " : "FAIL"} ${next.feature.id} (${next.viewport}) ${result.problems.join("; ")}`);
         results.push(result);
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(config.concurrency ?? 3, queue.length)) }, worker));
+    results.sort((a, b) => (order.get(`${a.id}--${a.viewport}`) ?? 0) - (order.get(`${b.id}--${b.viewport}`) ?? 0));
   } finally {
     await browser.close();
     stopServer(server);
