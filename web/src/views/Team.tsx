@@ -143,7 +143,7 @@ function TaskCard({ repoId, task, team, selected }: { repoId: number; task: Team
           {task.kind === "setup" && <Badge>setup</Badge>}
           {task.status === "cancelled" ? <Badge>{task.replacedBy ? `→ ${task.replacedBy}` : "cancelled"}</Badge>
             : task.status === "done" ? (task.attempts > 0 && <Badge>{task.attempts + 1} tries</Badge>)
-            : task.status === "blocked" ? <Badge tone="danger">{team.maxAttempts}/{team.maxAttempts} tries used</Badge>
+            : task.status === "blocked" ? <Badge tone={task.awaitingLead ? "neutral" : "danger"}>{team.maxAttempts}/{team.maxAttempts} tries used</Badge>
             : task.attempts > 0 && <Badge>try {task.attempts + 1} of {team.maxAttempts}</Badge>}
         </span>
       </span>
@@ -153,7 +153,7 @@ function TaskCard({ repoId, task, team, selected }: { repoId: number; task: Team
       {task.status === "merging" && <span className="text-xs text-flame">forge is checking and merging</span>}
       {task.status === "review" && <span className="text-xs text-flame">passed: waits for your review</span>}
       {waiting && <span className="text-xs text-muted">after {task.deps.join(", ")}</span>}
-      {task.status === "blocked" && <span className="text-xs text-danger">{stuckReason(task)}</span>}
+      {task.status === "blocked" && (task.awaitingLead ? <span className="text-xs text-flame">The lead is deciding what to do with it.</span> : <span className="text-xs text-danger">{stuckReason(task)}</span>)}
       {task.note && <span className="text-xs text-muted">{task.note}</span>}
     </a>
   )
@@ -169,7 +169,7 @@ function TaskDetail({ repoId, task, team, reload }: { repoId: number; task: Team
       {task.status === "blocked" && (
         <div className="grid gap-2 border border-danger/50 bg-danger/10 p-3">
           <span className="text-xs font-bold text-danger uppercase">Why it's stuck</span>
-          <p className="text-sm text-ink">{stuckReason(task)} After {team.maxAttempts} tries forge stops and asks: the lead usually re-plans it, or you decide below.</p>
+          <p className="text-sm text-ink">{stuckReason(task)} {task.awaitingLead ? "The lead is looking at it now and will replace it, cancel it, or leave it for you." : "The lead left it for you: try again with a note, or cancel it."}</p>
           {task.feedback && <div className="max-h-64 overflow-auto border-t border-danger/30 pt-2"><Markdown text={task.feedback} /></div>}
         </div>
       )}

@@ -80,6 +80,9 @@ pub struct Task {
     /// The task the lead created to take this one over.
     #[serde(default)]
     pub replaced_by: Option<String>,
+    /// Stuck, and the lead has not decided yet whether to replace, cancel or hand it to the owner.
+    #[serde(default)]
+    pub awaiting_lead: bool,
     /// One plain sentence for the board ("main already has this work").
     #[serde(default)]
     pub note: Option<String>,
@@ -394,6 +397,7 @@ Questions still waiting for the owner (keep the team busy with work that does no
 - Ask the owner only about decisions that are expensive to reverse (architecture, data model, paid services, product direction the brief leaves open). Never ask about things you can decide.
 - Every decision listed above already exists. Never ask it again as a new question. When the owner asked you something about a decision, answer it in "replies" (plainly, with your recommendation); to refine or reopen a decision, reply in its thread, optionally with new "options".
 - Re-plan freely: cancel tasks that no longer make sense; split tasks that failed repeatedly. When a new task takes over a stuck or obsolete one, list it in "replaces" so the board closes the old one.
+- Only the forge-plan block changes the board. A decision written only in the report (cancelling, replacing, merging duplicates) does not happen. Every stuck task needs a decision: replace it, cancel it with a reason, or leave it for the owner and say why in the report.
 
 # Your answer
 Write a short report for the owner first (progress, what the team does next, risks), then end with exactly one fenced block:
@@ -401,7 +405,7 @@ Write a short report for the owner first (progress, what the team does next, ris
 ```forge-plan
 {{"report": "the report for the owner, in markdown",
  "tasks": [{{"key": "short-key", "title": "...", "description": "what and why, enough context for a fresh agent", "acceptance": ["checkable criterion", "..."], "deps": ["T3 or another key from this list"], "kind": "agent", "replaces": ["T4 when this task takes over a stuck or obsolete task"]}}],
- "cancel": ["T5"],
+ "cancel": [{{"id": "T5", "why": "one line: why it is no longer needed"}}],
  "questions": [{{"question": "a NEW decision only", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
  "replies": [{{"decision": "D4", "text": "your answer to the owner's question in that decision's thread", "options": ["optional new choices"]}}],
  "done": false}}
@@ -530,8 +534,12 @@ fn reject(team: &mut Team, tid: &str, by: &str, notes: String, job: Option<Strin
     if t.attempts >= max {
         t.status = TaskStatus::Blocked;
         t.feedback = Some(notes);
+        t.awaiting_lead = true;
         let title = t.title.clone();
-        team.event(format!("{tid} is blocked after {max} attempts: {title}. It needs the owner, or the lead re-plans it."), None);
+        team.event(format!("{tid} is stuck after {max} attempts: {title}. The lead decides what to do with it first."), None);
+        // The lead looks at a stuck task right away; only what it leaves stuck goes to the owner.
+        team.replan = true;
+        team.replan_after = None;
     } else {
         t.status = TaskStatus::Todo;
         t.feedback = Some(notes);
@@ -543,9 +551,16 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
     if let Some(r) = plan["report"].as_str().filter(|r| !r.trim().is_empty()) {
         team.reports.push(Note { at: now_secs(), text: r.to_string(), job: Some(job.into()) });
     }
-    for c in plan["cancel"].as_array().into_iter().flatten().filter_map(|c| c.as_str()) {
-        if let Some(t) = team.task_mut(c).filter(|t| matches!(t.status, TaskStatus::Todo | TaskStatus::Blocked)) {
+    for c in plan["cancel"].as_array().into_iter().flatten() {
+        // "T5" or {"id": "T5", "why": "duplicate of T10, already merged"}
+        let (id, why) = match c.as_str() {
+            Some(id) => (id.to_string(), None),
+            None => (c["id"].as_str().unwrap_or("").to_string(), c["why"].as_str().map(String::from)),
+        };
+        if let Some(t) = team.task_mut(&id).filter(|t| matches!(t.status, TaskStatus::Todo | TaskStatus::Blocked)) {
             t.status = TaskStatus::Cancelled;
+            t.awaiting_lead = false;
+            t.note = Some(format!("Cancelled by the lead{}", why.map(|w| format!(": {w}")).unwrap_or_else(|| ".".into())));
         }
     }
     let mut keys: Vec<(String, String)> = vec![];
@@ -570,9 +585,10 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
                 o.status = TaskStatus::Cancelled;
                 o.replaced_by = Some(id.clone());
                 o.note = Some(format!("Replaced by {id}: the lead re-planned this work."));
+                o.awaiting_lead = false;
             }
         }
-        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, fresh_session: false, replaced_by: None, note: None, created: now_secs(), finished: None });
+        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, fresh_session: false, replaced_by: None, awaiting_lead: false, note: None, created: now_secs(), finished: None });
         added += 1;
     }
     let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
@@ -709,6 +725,10 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                 }
                 team.event(format!("the lead's answer had no readable plan ({})", if lead.status == Status::Ok { "no forge-plan block" } else { "the run failed" }), Some(&lead.id));
             }
+        }
+        // Whatever the lead left stuck is now the owner's to decide.
+        for t in team.tasks.iter_mut().filter(|t| t.status == TaskStatus::Blocked) {
+            t.awaiting_lead = false;
         }
         }
     }
@@ -997,8 +1017,12 @@ mod tests {
 
         reject(&mut team, "T1", "verifier", "broken".into(), None);
         assert_eq!(team.tasks[0].status, TaskStatus::Todo);
+        assert!(!team.tasks[0].awaiting_lead);
         reject(&mut team, "T1", "gate", "still broken".into(), None);
         reject(&mut team, "T1", "gate", "still broken".into(), None);
         assert_eq!(team.tasks[0].status, TaskStatus::Blocked);
+        assert!(team.tasks[0].awaiting_lead && team.replan && team.replan_after.is_none(), "the lead looks at a stuck task before the owner does");
+        apply_plan(&mut team, &json!({ "cancel": [{ "id": "T1", "why": "duplicate of T10" }] }), "j");
+        assert_eq!(team.tasks[0].note.as_deref(), Some("Cancelled by the lead: duplicate of T10"));
     }
 }

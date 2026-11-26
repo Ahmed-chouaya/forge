@@ -154,6 +154,7 @@ export type TeamTask = {
   verdicts: Verdict[]
   feedback: string | null
   replacedBy?: string | null
+  awaitingLead?: boolean
   note?: string | null
   created: number
   finished: number | null
