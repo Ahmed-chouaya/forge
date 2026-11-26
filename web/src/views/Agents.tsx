@@ -105,7 +105,8 @@ export function Agents({ repo, jobs, reload, item }: RepoProps) {
           <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void start() }}>
             <Textarea label="What should the agent do?" rows={6} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Fix the empty state on /lists when the user has no lists, with a phone layout too." />
             <p className="text-xs text-muted">{settings.data?.isolation === "inplace" ? `Runs Claude Code in ${repo.root}.` : "Runs Claude Code in its own worktree and branch, so several tasks can run at once; you merge what you like."} {modeText[settings.data?.permissionMode ?? "acceptEdits"]} The forge stop hook keeps it working until checks pass and the pages it touched are verified.</p>
-            <Button type="submit" lit={Boolean(prompt.trim())} disabled={!prompt.trim()}>Start agent</Button>
+            <p className="text-xs text-muted">Budget: up to <span className="text-ink">${Math.min(repo.spend.taskLimit, Math.max(0, repo.spend.dailyLimit - repo.spend.today)).toFixed(2)}</span> for this task · <span className="text-ink">${Math.max(0, repo.spend.dailyLimit - repo.spend.today).toFixed(2)}</span> of ${repo.spend.dailyLimit} left today. Agents cannot push.</p>
+            <Button type="submit" lit={Boolean(prompt.trim())} disabled={!prompt.trim() || repo.spend.today >= repo.spend.dailyLimit}>Start agent</Button>
             <ErrorNote error={error} />
           </form>
         </Card>

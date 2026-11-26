@@ -88,7 +88,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree" });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0 });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -105,6 +105,13 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
     }
     if !["worktree", "inplace"].contains(&value["isolation"].as_str().unwrap_or("worktree")) {
         bail!("isolation must be worktree or inplace");
+    }
+    for key in ["maxTaskUsd", "dailyRepoUsd"] {
+        if let Some(v) = value.get(key) {
+            if !v.as_f64().is_some_and(|n| n > 0.0 && n <= 10_000.0) {
+                bail!("{key} must be a dollar amount above 0");
+            }
+        }
     }
     write_json(&forge_home().join("app/settings.json"), value)
 }
@@ -176,6 +183,10 @@ impl Jobs {
         v["lines"] = json!(job.lines.iter().skip(since).collect::<Vec<_>>());
         v["lineCount"] = json!(job.lines.len());
         Some(v)
+    }
+
+    pub fn spent_since(&self, repo: &str, since: i64) -> f64 {
+        self.jobs.lock().unwrap().values().filter(|j| j.repo == repo && j.started >= since).filter_map(|j| j.cost_usd).sum()
     }
 
     pub fn running(&self, repo: &str, kinds: &[&str]) -> Option<String> {
@@ -275,7 +286,14 @@ impl Jobs {
 
     /// Agent jobs: prepare the workspace (a fresh worktree, or the parent's), then run Claude Code inside it.
     pub fn start_agent(self: &Arc<Self>, repo: &str, kind: &str, title: &str, prompt: Option<String>, parent: Option<&Job>, make_args: impl FnOnce(&Workspace) -> Vec<String> + Send + 'static) -> Result<String> {
-        let isolate = app_settings()["isolation"] != "inplace";
+        let settings = app_settings();
+        let remaining = settings["dailyRepoUsd"].as_f64().unwrap_or(40.0) - self.spent_since(repo, day_start());
+        if remaining < 0.25 {
+            bail!("the daily agent budget for this repository is used up (${:.2} spent today; App settings → daily budget)", self.spent_since(repo, day_start()));
+        }
+        let budget = settings["maxTaskUsd"].as_f64().unwrap_or(10.0).min(remaining);
+        let instructions = read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["agent"]["instructions"].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
+        let isolate = settings["isolation"] != "inplace";
         let reuse = parent.filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
         let id_hint = new_id(kind);
         let ws = match reuse {
@@ -300,14 +318,13 @@ impl Jobs {
                     Err(e) => return me.fail(&id, format!("worktree setup crashed: {e}")),
                 }
             }
-            let mut env = vec![("FORGE_RUNS_ROOT".to_string(), repo.clone())];
-            if let Some(port) = ws.port {
-                env.push(("FORGE_DEV_PORT".into(), port.to_string()));
+            let env = agent_env(&repo, &ws);
+            let mut args = make_args(&ws);
+            if let (Some(text), Some(prompt)) = (&instructions, args.get_mut(1)) {
+                prompt.push_str(&format!("\n\nInstructions from the owner for every task in this repository (they override conflicting rules in AGENTS.md or CLAUDE.md):\n{text}"));
             }
-            if let Some(base) = &ws.base {
-                env.push(("FORGE_BASE".into(), base.clone()));
-            }
-            let args = make_args(&ws);
+            args.extend(["--max-budget-usd".into(), format!("{budget:.2}")]);
+            me.log(&id, format!("● budget ${budget:.2} for this task · pushing is blocked"));
             if let Err(e) = me.spawn_process(&id, &ws, Launch { program: "claude".into(), args, agent: true }, env) {
                 me.fail(&id, format!("{e:#}"));
             }
@@ -509,6 +526,30 @@ impl Tail {
     }
 }
 
+/// Environment for every agent process: runs land in the repo, the task's port and base, and git that cannot push anywhere.
+pub fn agent_env(repo: &str, ws: &Workspace) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("FORGE_RUNS_ROOT".to_string(), repo.to_string()),
+        ("GIT_CONFIG_COUNT".into(), "2".into()),
+        ("GIT_CONFIG_KEY_0".into(), "remote.pushDefault".into()),
+        ("GIT_CONFIG_VALUE_0".into(), "forge-push-blocked".into()),
+        ("GIT_CONFIG_KEY_1".into(), "url.forge-push-blocked:.pushInsteadOf".into()),
+        ("GIT_CONFIG_VALUE_1".into(), "".into()),
+    ];
+    if let Some(port) = ws.port {
+        env.push(("FORGE_DEV_PORT".into(), port.to_string()));
+    }
+    if let Some(base) = &ws.base {
+        env.push(("FORGE_BASE".into(), base.clone()));
+    }
+    env
+}
+
+pub fn day_start() -> i64 {
+    let now = now_secs();
+    now - now.rem_euclid(86_400)
+}
+
 pub fn free_port() -> Result<u16> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
@@ -698,6 +739,7 @@ pub fn agent_args(prompt: &str, resume: Option<&str>) -> Vec<String> {
     if s["permissionMode"] != "bypassPermissions" {
         args.extend(["--allowedTools".into(), "Bash(forge:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(git:*) Bash(ls:*) Bash(cat:*) Bash(grep:*) Bash(rg:*) Bash(find:*) Edit Write Read Glob Grep".into()]);
     }
+    args.extend(["--disallowedTools".into(), "Bash(git push:*) Bash(git remote:*) Bash(git config:*)".into()]);
     if let Some(model) = s["model"].as_str().filter(|m| !m.is_empty()) {
         args.extend(["--model".into(), model.to_string()]);
     }
@@ -765,6 +807,22 @@ mod tests {
         assert!(build_caches(dir.path()).is_empty());
         write_json(&dir.path().join("forge.json"), &json!({ "pack": "ts-web", "worktree": { "copy": [".turbo", "../escape", "/abs"] } })).unwrap();
         assert_eq!(build_caches(dir.path()), vec![".turbo"]);
+    }
+
+    #[test]
+    fn agents_cannot_push_but_can_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = dir.path().join("remote.git");
+        let work = dir.path().join("work");
+        git_in(dir.path(), &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        git_in(dir.path(), &["clone", "-q", remote.to_str().unwrap(), work.to_str().unwrap()]);
+        git_in(&work, &["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x"]);
+        let env = agent_env(work.to_str().unwrap(), &Workspace::default());
+        let run = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&work).envs(env.clone()).output().unwrap().status.success();
+        assert!(!run(&["push", "origin", "HEAD:main"]), "explicit push must fail");
+        assert!(!run(&["push"]), "bare push must fail");
+        assert!(run(&["fetch", "-q"]), "fetch keeps working");
+        assert!(std::process::Command::new("git").args(["push", "-q", "origin", "HEAD:main"]).current_dir(&work).status().unwrap().success(), "the owner's own git is untouched");
     }
 
     #[test]

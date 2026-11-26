@@ -10,7 +10,8 @@ export type Stats = {
   initialized: boolean
   outdated: boolean
 }
-export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null }
+export type Spend = { today: number; week: number; dailyLimit: number; taskLimit: number }
+export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null; spend: Spend }
 export type Violation = { file: string; line: number; rule: string; message: string }
 export type FeatureResult = {
   id: string
@@ -85,6 +86,7 @@ export type ForgeConfig = {
   auth?: { loginPath: string; emailEnv: string; passwordEnv: string }
   viewports?: ("desktop" | "phone")[]
   ignoreConsole?: string[]
+  agent?: { instructions?: string }
 }
 export type Rules = { rules: { name: string; on: boolean; level: string }[]; gate: boolean }
 export type Debt = {
@@ -95,7 +97,7 @@ export type Debt = {
   topFiles: { file: string; count: number }[]
   trend: { at: string; debt: number }[]
 } | null
-export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean; isolation: "worktree" | "inplace" }
+export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean; isolation: "worktree" | "inplace"; maxTaskUsd: number; dailyRepoUsd: number }
 export type Health = { forgeCli: string; claude: boolean; node: boolean; git: boolean }
 export type GitInfo = { uncommitted: string; commits: { sha: string; subject: string; when: string; author: string }[] }
 

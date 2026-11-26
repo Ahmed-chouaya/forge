@@ -46,14 +46,17 @@ fn root_str(root: &Path) -> String {
     root.to_string_lossy().into_owned()
 }
 
-async fn list_repos_api() -> ApiResult {
+async fn list_repos_api(State(jobs): State<SharedJobs>) -> ApiResult {
+    let settings = jobs::app_settings();
     let repos: Vec<Value> = list_repos()
         .iter()
         .enumerate()
         .map(|(i, r)| {
             let root = PathBuf::from(r);
             let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)) })
+            let today = jobs.spent_since(r, jobs::day_start());
+            let spend = json!({ "today": today, "week": jobs.spent_since(r, jobs::day_start() - 6 * 86_400), "dailyLimit": settings["dailyRepoUsd"], "taskLimit": settings["maxTaskUsd"] });
+            json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)), "spend": spend })
         })
         .collect();
     Ok(Json(json!(repos)))

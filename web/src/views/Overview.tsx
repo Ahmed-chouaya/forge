@@ -127,11 +127,12 @@ export function Overview({ repo, jobs, reload }: RepoProps) {
           <Button size="sm" variant="secondary" disabled={updating} onClick={() => void start("init")}>{updating ? "Updating…" : "Update setup"}</Button>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Stat label="Checks passing · 7 d" value={pct(s.check.rate)} sub={`${s.check.passed} of ${s.check.runs} runs`} tone={s.check.rate === null ? undefined : s.check.rate >= 0.8 ? "good" : "bad"} />
         <Stat label="Verify passing · 7 d" value={pct(s.verify.rate)} sub={`${s.verify.passed} of ${s.verify.runs} runs`} tone={s.verify.rate === null ? undefined : s.verify.rate >= 0.8 ? "good" : "bad"} />
         <Stat label="Revert rate · 30 d" value={pct(s.reverts30d.rate)} sub={`${s.reverts30d.reverts} of ${s.reverts30d.commits} commits`} />
         <Stat label="Lint debt" value={s.debt?.now ?? "–"} sub={s.debt ? `from ${s.debt.initial} at start` : "no baseline"} />
+        <Stat label="Agent spend today" value={`$${repo.spend.today.toFixed(2)}`} sub={`of $${repo.spend.dailyLimit} · 7 d $${repo.spend.week.toFixed(2)}`} tone={repo.spend.today >= repo.spend.dailyLimit ? "bad" : undefined} />
       </div>
       {s.debt && <FireProgress value={debtPaid} label="Debt paid down" />}
 

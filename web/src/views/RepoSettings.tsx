@@ -63,6 +63,9 @@ export function RepoSettings({ repo, reload }: RepoProps) {
               <Switch checked={viewports.includes("phone")} onCheckedChange={(on) => setViewport("phone", on)} label="Verify on phone (fails on sideways overflow)" />
             </div>
           </Card>
+          <Card title="Agents">
+            <Textarea label="Instructions for every agent task" rows={4} value={c.agent?.instructions ?? ""} onChange={(e) => edit({ ...c, agent: { ...c.agent, instructions: e.target.value } })} hint="Added to every task in this repository. They override conflicting rules in AGENTS.md or CLAUDE.md, e.g. skip a workflow that pauses for a human." />
+          </Card>
           <Card title="Signed-in pages">
             <div className="grid gap-4 md:grid-cols-3">
               <Input label="Login path" value={c.auth?.loginPath ?? ""} onChange={(e) => edit({ ...c, auth: { loginPath: e.target.value, emailEnv: c.auth?.emailEnv ?? "TEST_USER_EMAIL", passwordEnv: c.auth?.passwordEnv ?? "TEST_USER_PASSWORD" } })} />
