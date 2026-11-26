@@ -21,7 +21,7 @@
           "expectVisible": "nav[aria-label='Sections'] >> text=Overview"
         },
         {
-          "expectText": "Checks passing"
+          "expectText": "Checks on"
         },
         {
           "expectText": "Runs"
