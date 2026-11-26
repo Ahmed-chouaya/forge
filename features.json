@@ -126,6 +126,37 @@
         },
         {
           "expectText": "claude found"
+        },
+        {
+          "expectText": "Remote access"
+        }
+      ]
+    },
+    {
+      "id": "automations",
+      "path": "/#/r/0/automations",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "expectText": "Add from a template"
+        },
+        {
+          "click": "li:has-text('Verify every page') >> role=button[name='Set up']"
+        },
+        {
+          "expectVisible": "dialog[open] >> text=What it does"
+        }
+      ]
+    },
+    {
+      "id": "rule-ideas",
+      "path": "/#/r/0/rules",
+      "auth": false,
+      "source": "web/src/views",
+      "steps": [
+        {
+          "expectText": "Rule ideas from your corrections"
         }
       ]
     }

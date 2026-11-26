@@ -17,6 +17,9 @@ test("phone overflow check: real overflow is named, a table in its own scroll bo
     const wide = await run(`<div class="hero" style="width:600px;height:10px"></div>`);
     assert.match(wide[0]!, /page scrolls sideways/);
     assert.ok(wide.some((x) => x.startsWith("div.hero")), wide.join(" | "));
+    const spill = await run(`<div style="width:300px"><p class="idea">${"x".repeat(120)}</p></div>`);
+    assert.ok(spill.some((x) => x.startsWith("p.idea") && x.includes("spills")), spill.join(" | "));
+    assert.deepEqual(await run(`<div style="width:300px"><p style="overflow-wrap:anywhere">${"x".repeat(120)}</p></div>`), []);
     assert.deepEqual(await run(`<div style="position:relative;overflow-x:auto"><table style="width:800px"><tr><th style="text-align:right">x<span style="${srOnly}">label</span></th></tr></table></div>`), []);
   } finally {
     await browser.close();

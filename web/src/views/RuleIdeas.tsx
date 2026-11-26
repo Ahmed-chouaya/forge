@@ -47,7 +47,7 @@ export function RuleIdeas({ repoId, reload }: { repoId: number; reload: () => vo
       {d && d.ideas.length > 0 && (
         <ul className="grid gap-3">
           {d.ideas.map((idea) => (
-            <li key={idea.title} className="grid gap-2 border border-line bg-bg p-3">
+            <li key={idea.title} className="grid gap-2 border border-line bg-bg p-3 [overflow-wrap:anywhere]">
               <div className="flex items-start justify-between gap-2">
                 <span className="text-sm font-bold">{idea.title}</span>
                 {idea.count ? <Badge tone="fire">{idea.count}×</Badge> : null}

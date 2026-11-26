@@ -16,6 +16,14 @@ export const OFFSCREEN = () => {
   if (width > window.innerWidth + 1) out.push(`page scrolls sideways (${width}px wide)`);
   for (const el of document.querySelectorAll("body *")) {
     const r = el.getBoundingClientRect();
+    const contentRight = r.left + el.scrollWidth;
+    const textSpills = getComputedStyle(el).overflowX === "visible" && el.scrollWidth > el.clientWidth + 1 && contentRight > window.innerWidth + 1 && r.right <= window.innerWidth + 1;
+    if (textSpills && !el.querySelector("*:not(br):not(span):not(code):not(strong):not(em):not(a)")) {
+      const cls = typeof el.className === "string" && el.className ? `.${el.className.split(" ")[0]}` : "";
+      out.push(`${el.tagName.toLowerCase()}${cls} (its content spills to ${Math.round(contentRight)}px: long unbreakable text? allow wrapping with overflow-wrap: anywhere)`);
+      if (out.length >= 5) break;
+      continue;
+    }
     if (r.width === 0 || r.height === 0 || r.right <= window.innerWidth + 1) continue;
     let inScroller = false;
     for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
