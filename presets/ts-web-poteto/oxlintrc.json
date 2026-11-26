@@ -1,0 +1,16 @@
+{
+  "jsPlugins": [
+    "./.forge/rules/index.mjs"
+  ],
+  "rules": {
+    "forge/no-comments": "error",
+    "forge/no-use-effect": "error",
+    "forge/no-raw-timers": "error",
+    "forge/client-server-boundary": "error"
+  },
+  "ignorePatterns": [
+    ".next/**",
+    "node_modules/**",
+    ".forge/**"
+  ]
+}

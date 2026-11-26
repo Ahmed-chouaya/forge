@@ -9,17 +9,20 @@ import { verify } from "./verify.ts";
 import { stats } from "./stats.ts";
 import { serveUi } from "./ui.ts";
 import { gate, readHookInput } from "./gate.ts";
+import { applyPreset, listPresets } from "./presets.ts";
 
 const HELP = `forge: a quality environment for AI coding agents
 
-  forge init [--pack ts-web] [--no-install]   set up this repo (config, rules, skill, lint baseline)
-  forge check [--no-typecheck] [--json]       typecheck + lint; fails only on NEW violations, lowers debt as it is fixed
+  forge init [--preset name] [--no-install]  set up this repo from the tools it already uses (no opinions); optionally copy a preset
+  forge preset list | apply <name>           optional starting points a team copies and then owns (e.g. ts-web-poteto, python-ruff)
+  forge check [--only a,b] [--fast] [--json] run this repo's checks; recorded debt may only go down, anything new fails (--fast skips pass/fail checks)
   forge verify [ids...] [--changed [--base ref]] [--json]
                                              open features in a real browser: screenshots, video, errors
   forge discover [--force]                   add new pages to features.json
   forge baseline [--add-rule forge/x]        re-record all lint debt (owner only), or record one new rule's existing violations
   forge stats [--json]                       pass rates, revert rate, lint debt
-  forge gate [--base ref]                     Claude Code Stop hook: blocks the agent until check passes and changed features are verified
+  forge gate [--base ref] [--merge]          the method: blocks an agent until checks pass, touched features are verified and nothing it may not change was changed
+                                             (--merge: the app's independent pre-merge check, exit 1 with the problems)
   forge app [--port 4545] [--open]           the forge app: control every repo, run checks, agents and rules (Rust)
   forge app --install [--host 0.0.0.0]       keep the app always on as a systemd user service (--host to reach it from other devices)
   forge ui [--port 4545]                     legacy read-only dashboard
@@ -42,9 +45,13 @@ async function main() {
     args: rest,
     allowPositionals: true,
     options: {
-      pack: { type: "string", default: "ts-web" },
+      preset: { type: "string" },
       "no-install": { type: "boolean", default: false },
+      fast: { type: "boolean", default: false },
       "no-typecheck": { type: "boolean", default: false },
+      only: { type: "string" },
+      merge: { type: "boolean", default: false },
+      injected: { type: "boolean", default: false },
       changed: { type: "boolean", default: false },
       base: { type: "string" },
       "add-rule": { type: "string" },
@@ -60,16 +67,29 @@ async function main() {
 
   switch (command) {
     case "init": {
-      for (const line of init(repoRoot(), { pack: values.pack!, installDeps: !values["no-install"] })) console.log(`- ${line}`);
-      console.log("\nNext: commit forge.json, features.json, .oxlintrc.json, .forge/rules, .forge/baseline.json and the skill; then `forge verify`.");
+      for (const line of init(repoRoot(), { preset: values.preset, installDeps: !values["no-install"] })) console.log(`- ${line}`);
+      console.log("\nNext: review forge.json (your checks, verifiers and method), commit it with features.json, .forge/ and the skill, then `forge check` and `forge verify`.");
+      return;
+    }
+    case "preset": {
+      const [sub, name] = positionals;
+      if (sub === "apply" && name) {
+        for (const line of applyPreset(repoRoot(), name, { install: !values["no-install"] })) console.log(`- ${line}`);
+        return;
+      }
+      if (values.json) {
+        console.log(JSON.stringify(listPresets().map((p) => ({ name: p.name, description: p.description, checks: p.config?.checks ?? [], files: Object.keys(p.files ?? {}), install: p.install ?? null }))));
+        return;
+      }
+      for (const p of listPresets()) console.log(`${p.name}\n  ${p.description}\n`);
       return;
     }
     case "check": {
-      const run = check(repoRoot(), { skipTypecheck: values["no-typecheck"] });
+      const run = check(repoRoot(), { skipExit: values.fast || values["no-typecheck"], only: values.only?.split(",").map((x) => x.trim()).filter(Boolean) });
       const lines = [
         `${run.ok ? "PASS" : "FAIL"} forge check (${(run.ms / 1000).toFixed(1)} s)`,
-        `typecheck: ${run.typecheck.ok ? "ok" : `${run.typecheck.errors} error(s)`}`,
-        `lint: ${run.lint.newCount ? `${run.lint.newCount} NEW violation(s)` : "no new violations"} · debt ${run.lint.debt} (started at ${run.lint.initialDebt})`,
+        ...run.checks.map((c) => `${c.ok ? "ok  " : "FAIL"} ${c.name}${c.format === "exit" ? "" : ` · ${c.problems} finding(s)`}${c.error ? ` · ${c.error}` : ""}`),
+        `new problems: ${run.lint.newCount} · recorded debt ${run.lint.debt} (started at ${run.lint.initialDebt})`,
         ...(run.typecheck.ok ? [] : ["", run.typecheck.output.slice(0, 4000)]),
         ...run.newViolations.slice(0, 50).map((d) => `\n${d.file}:${d.line} ${d.rule}\n  ${d.message}`),
       ];
@@ -89,7 +109,7 @@ async function main() {
       print(
         [`${run.ok ? "PASS" : "FAIL"} forge verify ${run.id}: ${run.passed} passed${run.flaky ? ` (${run.flaky} flaky)` : ""}, ${run.failed} failed (${(run.ms / 1000).toFixed(0)} s)`,
           `evidence: ${run.evidence}`,
-          ...failed.map((r) => `\n${r.id} (${r.viewport}): ${r.problems.join("; ")}\n  screenshot: ${run.evidence}/${r.id}--${r.viewport}/screenshot.png`),
+          ...failed.map((r) => `\n${r.id} (${r.viewport}): ${r.problems.join("; ")}\n  evidence: ${r.evidence.map((f) => `${run.evidence}/${r.id}--${r.viewport}/${f}`).join(", ")}`),
         ].join("\n"),
         run,
       );
@@ -124,8 +144,14 @@ async function main() {
       return;
     }
     case "gate": {
+      if (process.env.FORGE_GATE_INJECTED && !values.injected && !values.merge) return;
       const root = repoRoot();
-      const result = gate(root, values.base ?? defaultBase(root), readHookInput());
+      const result = gate(root, values.base ?? defaultBase(root), values.merge ? {} : readHookInput(), values.merge ? "merge" : "hook");
+      if (values.merge) {
+        console.log(JSON.stringify(result));
+        process.exitCode = result.block ? 1 : 0;
+        return;
+      }
       if (result.block) {
         console.error(result.reason);
         process.exitCode = 2;

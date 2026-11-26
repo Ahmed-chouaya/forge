@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { affectedFiles, featureAffected } from "../packs/ts-web/pack.ts";
-import type { Feature, ForgeConfig } from "../src/config.ts";
+import { affectedFiles, featureAffected } from "../src/features.ts";
+import { upgradeConfig, type Feature } from "../src/config.ts";
 
 test("a change reaches only the pages that import it, through any depth", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-graph-"));
@@ -21,13 +21,13 @@ test("a change reaches only the pages that import it, through any depth", () => 
     mkdirSync(join(root, dirname(file)), { recursive: true });
     writeFileSync(join(root, file), body);
   }
-  const config: ForgeConfig = { pack: "ts-web", dev: { command: "", url: "" }, lint: { paths: ["src"] }, rules: { aliases: { "@/": "src/" } } };
+  const config = upgradeConfig({ version: 2, checks: [], verifiers: [], features: { discover: "next-app-router", trace: "ts-imports", aliases: { "@/": "src/" } } });
   const features: Feature[] = [
     { id: "pricing", path: "/pricing", source: "src/app/(public)/pricing" },
     { id: "brands", path: "/brands", source: "src/app/(app)/brands" },
     { id: "brand", path: "/brands/x", source: "src/app/(app)/brands/[slug]" },
   ];
-  const hit = (changed: string[]) => features.filter((f) => featureAffected(f, affectedFiles(root, config, changed))).map((f) => f.id);
+  const hit = (changed: string[]) => features.filter((f) => featureAffected(f, affectedFiles(root, config, changed), config)).map((f) => f.id);
   assert.deepEqual(hit(["src/lib/format.ts"]), ["pricing"]);
   assert.deepEqual(hit(["src/components/Other.tsx"]), ["brands", "brand"]);
   assert.deepEqual(hit(["src/app/(app)/layout.tsx"]), ["brands", "brand"]);

@@ -1,0 +1,16 @@
+{
+  "name": "python-ruff",
+  "description": "Python with ruff: findings are ratcheted (old ones recorded as debt, new ones fail). Comes with a starter ruff.toml you edit to choose your own rules.",
+  "files": {
+    "ruff.toml": "ruff.toml"
+  },
+  "config": {
+    "checks": [
+      {
+        "name": "ruff",
+        "command": "ruff check --output-format json .",
+        "format": "ruff"
+      }
+    ]
+  }
+}

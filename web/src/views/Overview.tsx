@@ -32,8 +32,9 @@ export function RunDetail({ repoId, runId, onClose }: { repoId: number; runId: s
         <div className="grid gap-4">
           <div className="flex flex-wrap gap-2">
             <RunBadge ok={r.ok} />
-            <Badge tone={r.typecheck?.ok ? "success" : "danger"}>typecheck {r.typecheck?.ok ? "ok" : `${r.typecheck?.errors} errors`}</Badge>
-            <Badge tone={r.lint?.newCount ? "danger" : "success"}>{r.lint?.newCount ?? 0} new violations</Badge>
+            {(r.checks ?? []).map((c) => <Badge key={c.name} tone={c.ok ? "success" : "danger"} title={c.error}>{c.name}{c.format !== "exit" ? ` · ${c.problems}` : ""}</Badge>)}
+            {!r.checks && <Badge tone={r.typecheck?.ok ? "success" : "danger"}>typecheck {r.typecheck?.ok ? "ok" : `${r.typecheck?.errors} errors`}</Badge>}
+            <Badge tone={r.lint?.newCount ? "danger" : "success"}>{r.lint?.newCount ?? 0} new problems</Badge>
             <Badge>debt {r.lint?.debt}</Badge>
           </div>
           {r.typecheck?.output && <pre className="max-h-80 overflow-auto border border-line bg-bg p-3 text-xs whitespace-pre-wrap">{r.typecheck.output}</pre>}
@@ -55,20 +56,32 @@ export function RunDetail({ repoId, runId, onClose }: { repoId: number; runId: s
         <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
           {(r.results ?? []).map((f) => {
             const dir = `${f.id}--${f.viewport}`
-            const shot = evidenceUrl(repoId, r.id, dir, "screenshot.png")
+            const files = f.evidence ?? ["screenshot.png", ...(f.video ? ["video.webm"] : [])]
+            const image = f.screenshot === undefined ? "screenshot.png" : f.screenshot
+            const shot = image ? evidenceUrl(repoId, r.id, dir, image) : null
+            const others = files.filter((x) => x !== image && x !== f.video)
             const issues = [...f.problems, ...f.pageErrors.slice(0, 2), ...f.consoleErrors.slice(0, 3), ...f.failedRequests.slice(0, 3)]
             return (
               <article key={dir} className={cn("grid content-start border bg-surface", f.ok ? "border-line" : "border-danger/60")}>
-                <button type="button" onClick={() => setView({ src: shot, kind: "img" })} className="block border-b border-line bg-bg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">
-                  <img src={shot} alt={`Screenshot of ${f.id} (${f.viewport})`} loading="lazy" className="h-40 w-full object-cover object-top" />
-                </button>
+                {shot ? (
+                  <button type="button" onClick={() => setView({ src: shot, kind: "img" })} className="block border-b border-line bg-bg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">
+                    <img src={shot} alt={`Screenshot of ${f.id} (${f.viewport})`} loading="lazy" className="h-40 w-full object-cover object-top" />
+                  </button>
+                ) : (
+                  <div className="grid h-40 place-items-center border-b border-line bg-bg text-xs text-muted">{f.verifier ?? f.viewport}: no image</div>
+                )}
                 <div className="grid gap-2 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-sm font-bold">{f.id} <span className="font-normal text-muted">{f.viewport}</span></span>
                     <span className="flex gap-1">{f.flaky && <Badge>flaky</Badge>}<RunBadge ok={f.ok} /></span>
                   </div>
                   <span className="truncate text-xs text-muted">{new URL(f.finalUrl || "http://x/").pathname} · {seconds(f.ms)}</span>
-                  {f.video && <Button size="sm" variant="ghost" onClick={() => setView({ src: evidenceUrl(repoId, r.id, dir, "video.webm"), kind: "video" })}>Watch video</Button>}
+                  {f.video && <Button size="sm" variant="ghost" onClick={() => setView({ src: evidenceUrl(repoId, r.id, dir, f.video!), kind: "video" })}>Watch video</Button>}
+                  {others.length > 0 && (
+                    <ul className="flex flex-wrap gap-2 text-xs">
+                      {others.map((x) => <li key={x}><a className="text-flame underline-offset-4 hover:underline" href={evidenceUrl(repoId, r.id, dir, x)} target="_blank" rel="noreferrer">{x}</a></li>)}
+                    </ul>
+                  )}
                   {issues.length > 0 && <ul className="grid gap-1 text-xs break-words text-danger">{issues.map((x, i) => <li key={i}>{x}</li>)}</ul>}
                   {(f.warnings ?? []).length > 0 && <ul className="grid gap-1 text-xs break-words text-muted">{f.warnings!.slice(0, 3).map((x, i) => <li key={i}>{x}</li>)}</ul>}
                 </div>

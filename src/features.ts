@@ -1,12 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import type { Feature, ForgeConfig } from "../../src/config.ts";
+import { join, matchesGlob, relative } from "node:path";
+import type { Feature, ForgeConfig } from "./config.ts";
 
-export const name = "ts-web";
-export const rulesDir = new URL("./rules/", import.meta.url).pathname;
-export const skillFile = new URL("./skill/SKILL.md", import.meta.url).pathname;
-
-export function appDir(root: string): string | null {
+export function nextAppDir(root: string): string | null {
   for (const dir of ["src/app", "app"]) if (existsSync(join(root, dir))) return dir;
   return null;
 }
@@ -20,8 +16,8 @@ function pageDirs(dir: string): string[] {
   return out;
 }
 
-export function discover(root: string, authGroups: string[]): Feature[] {
-  const app = appDir(root);
+export function discoverNextPages(root: string, authGroups: string[]): Feature[] {
+  const app = nextAppDir(root);
   if (!app) return [];
   return pageDirs(join(root, app))
     .map((dir) => {
@@ -32,7 +28,7 @@ export function discover(root: string, authGroups: string[]): Feature[] {
       const dynamic = routeSegments.some((s) => s.startsWith("["));
       const id = routeSegments.length ? routeSegments.join("-").replace(/[[\].]/g, "") : "home";
       const feature: Feature = {
-        id: groups.length && !routeSegments.length ? `${id}-${groups[0].slice(1, -1)}` : id,
+        id: groups.length && !routeSegments.length ? `${id}-${groups[0]!.slice(1, -1)}` : id,
         path: dynamic ? null : path,
         auth: groups.some((g) => authGroups.includes(g)),
         source: relative(root, dir),
@@ -44,42 +40,15 @@ export function discover(root: string, authGroups: string[]): Feature[] {
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
-export function defaultConfig(root: string): ForgeConfig {
-  const pkg = existsSync(join(root, "package.json")) ? JSON.parse(readFileSync(join(root, "package.json"), "utf8")) : {};
-  const devScript: string = pkg.scripts?.dev ?? "";
-  const port = devScript.match(/-p\s*(\d+)|--port[= ](\d+)/)?.slice(1).find(Boolean) ?? "3000";
-  const src = existsSync(join(root, "src")) ? "src" : ".";
-  const serverOnly = ["db", "lib/server", "server"].map((d) => `${src}/${d}`).filter((d) => existsSync(join(root, d))).map((d) => `${d}/**`);
-  return {
-    pack: name,
-    dev: { command: "npm run dev", url: `http://localhost:${port}` },
-    typecheck: pkg.scripts?.typecheck ? "npm run typecheck" : "npx tsc --noEmit",
-    lint: { paths: [src] },
-    rules: { aliases: { "@/": `${src}/` }, serverOnly, effectsAllowed: [], timersAllowed: [], commentsAllowed: [] },
-    auth: { loginPath: "/login", emailEnv: "TEST_USER_EMAIL", passwordEnv: "TEST_USER_PASSWORD" },
-    viewports: ["desktop"],
-    ignoreConsole: [],
-  };
+export function discover(root: string, config: ForgeConfig): Feature[] {
+  if (config.features?.discover === "next-app-router") return discoverNextPages(root, config.features.authGroups ?? ["(app)", "(dashboard)", "(protected)"]);
+  return [];
 }
 
-export function oxlintConfig() {
-  return {
-    $schema: "./node_modules/oxlint/configuration_schema.json",
-    jsPlugins: ["./.forge/rules/index.mjs"],
-    rules: {
-      "forge/no-comments": "error",
-      "forge/no-use-effect": "error",
-      "forge/no-raw-timers": "error",
-      "forge/client-server-boundary": "error",
-    },
-    ignorePatterns: [".next/**", "node_modules/**", ".forge/**"],
-  };
-}
-
-const CODE = /\.(tsx?|jsx?|mjs|css)$/;
-const SPECIFIER = /(?:^|[;\s])(?:import|export)\s+(?:type\s+)?(?:[^'"]*?\sfrom\s*)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
+const CODE = /\.(tsx?|jsx?|mjs|cjs|css|scss)$/;
+const SPECIFIER = /(?:^|[;\s])(?:import|export)\s+(?:type\s+)?(?:[^'"]*?\sfrom\s*)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|require\(\s*["']([^"']+)["']\s*\)/g;
 const RESOLVE_SUFFIXES = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js"];
-const ROUTE_WRAPPERS = /^(layout|template|loading|error|not-found)\.(tsx?|jsx?)$/;
+const NEXT_WRAPPERS = /^(layout|template|loading|error|not-found)\.(tsx?|jsx?)$/;
 
 function walk(root: string, dir: string, out: string[]) {
   if (!existsSync(join(root, dir))) return;
@@ -92,14 +61,15 @@ function walk(root: string, dir: string, out: string[]) {
 
 export function importGraph(root: string, config: ForgeConfig): Map<string, Set<string>> {
   const files: string[] = [];
-  for (const p of config.lint.paths) walk(root, p, files);
+  walk(root, ".", files);
   const known = new Set(files);
+  const aliases = Object.entries(config.features?.aliases ?? {});
   const importers = new Map<string, Set<string>>();
   for (const file of files) {
-    if (file.endsWith(".css")) continue;
+    if (/\.s?css$/.test(file)) continue;
     for (const m of readFileSync(join(root, file), "utf8").matchAll(SPECIFIER)) {
-      const spec = m[1] ?? m[2];
-      const alias = Object.entries(config.rules.aliases ?? {}).find(([a]) => spec.startsWith(a));
+      const spec = m[1] ?? m[2] ?? m[3]!;
+      const alias = aliases.find(([a]) => spec.startsWith(a));
       const base = alias ? alias[1] + spec.slice(alias[0].length) : spec.startsWith(".") ? join(file, "..", spec) : null;
       if (!base) continue;
       const target = RESOLVE_SUFFIXES.map((s) => join(base + s)).find((c) => known.has(c));
@@ -110,6 +80,7 @@ export function importGraph(root: string, config: ForgeConfig): Map<string, Set<
 }
 
 export function affectedFiles(root: string, config: ForgeConfig, changed: string[]): Set<string> {
+  if (config.features?.trace !== "ts-imports") return new Set(changed);
   const importers = importGraph(root, config);
   const seen = new Set(changed);
   const queue = [...changed];
@@ -124,13 +95,16 @@ export function affectedFiles(root: string, config: ForgeConfig, changed: string
   return seen;
 }
 
-export function featureAffected(feature: Feature, files: Set<string>): boolean {
+export function featureAffected(feature: Feature, files: Set<string>, config?: ForgeConfig): boolean {
+  if (feature.paths?.length) return [...files].some((f) => feature.paths!.some((g) => matchesGlob(f, g)));
   if (!feature.source) return false;
+  const nextRules = config?.features?.discover === "next-app-router";
   for (const file of files) {
     const dir = file.slice(0, file.lastIndexOf("/"));
     const name = file.slice(file.lastIndexOf("/") + 1);
     if (dir === feature.source) return true;
-    if (ROUTE_WRAPPERS.test(name) && feature.source.startsWith(dir + "/")) return true;
+    if (!nextRules && file.startsWith(feature.source + "/")) return true;
+    if (nextRules && NEXT_WRAPPERS.test(name) && feature.source.startsWith(dir + "/")) return true;
   }
   return false;
 }

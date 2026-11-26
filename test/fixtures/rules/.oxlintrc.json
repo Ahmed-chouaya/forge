@@ -1,2 +1,2 @@
-{ "jsPlugins": ["../../../packs/ts-web/rules/index.mjs"], "categories": { "correctness": "off" },
+{ "jsPlugins": ["../../../presets/ts-web-poteto/rules/index.mjs"], "categories": { "correctness": "off" },
   "rules": { "forge/no-comments": "error", "forge/no-use-effect": "error", "forge/no-raw-timers": "error", "forge/client-server-boundary": "error" } }

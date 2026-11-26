@@ -39,8 +39,9 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [refused, setRefused] = useState(false)
   const isolated = Boolean(job.worktree)
-  const done = job.review === "merged" || job.review === "discarded" || job.review === "approved"
+  const done = Boolean(job.review?.startsWith("merged")) || job.review === "discarded" || job.review === "approved"
   const act = async (action: string) => {
     setError(null)
     setMessage(null)
@@ -52,7 +53,9 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
       reload()
       if (res.job) location.hash = href.repo(repoId, "agents", res.job)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(msg)
+      setRefused(action === "approve" && msg.includes("will not merge it"))
     }
   }
   if (job.status === "running") return null
@@ -73,7 +76,8 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
         )}
       </div>
       {message && <p role="status" className="text-sm text-success">{message}</p>}
-      <ErrorNote error={error} />
+      {error ? <pre className="max-h-72 overflow-auto border border-danger/50 bg-danger/10 p-3 text-xs whitespace-pre-wrap text-danger">{error}</pre> : null}
+      {refused && <Button variant="ghost" size="sm" className="justify-self-start text-danger" onClick={() => void act("force-merge")}>Merge anyway as the owner</Button>}
     </div>
   )
 }

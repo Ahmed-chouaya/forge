@@ -23,6 +23,9 @@ export type FeatureResult = {
   problems: string[]
   warnings?: string[]
   flaky?: boolean
+  verifier?: string
+  evidence?: string[]
+  screenshot?: string | null
   consoleErrors: string[]
   pageErrors: string[]
   failedRequests: string[]
@@ -42,6 +45,7 @@ export type Run = {
   failedFeatures?: string[]
   results?: FeatureResult[]
   typecheck?: { ok: boolean; errors: number; output?: string }
+  checks?: { name: string; format: string; ok: boolean; problems: number; ms: number; error?: string }[]
   lint?: { ok: boolean; newCount: number; debt: number; initialDebt: number }
   newViolations?: Violation[]
 }
@@ -79,17 +83,26 @@ export type JobDiff = {
 }
 export type Step = Record<string, unknown>
 export type Feature = { id: string; path: string | null; auth?: boolean; source?: string; skip?: string; steps?: Step[] }
+export type CheckFormat = "oxlint" | "eslint" | "sarif" | "ruff" | "lines" | "exit"
+export type Check = { name: string; command: string; format: CheckFormat; pattern?: string; ratchet?: boolean }
+export type Verifier = { name: string; kind: "browser" } | { name: string; kind: "command"; command: string; server?: boolean }
+export type Method = { gate: boolean; ratchet: boolean; requireVerification: boolean; requireEvidence: boolean; protectConfig: boolean; protect: string[] }
 export type ForgeConfig = {
-  pack: string
-  dev: { command: string; url: string }
-  typecheck?: string
-  lint: { paths: string[] }
-  rules: { aliases?: Record<string, string>; serverOnly?: string[]; effectsAllowed?: string[]; timersAllowed?: string[]; commentsAllowed?: string[] }
-  auth?: { loginPath: string; emailEnv: string; passwordEnv: string }
-  viewports?: ("desktop" | "phone")[]
-  ignoreConsole?: string[]
+  version: 2
+  checks: Check[]
+  verifiers: Verifier[]
+  method?: Partial<Method>
+  dev?: { command: string; url: string }
+  features?: { discover?: "next-app-router" | null; trace?: "ts-imports" | null; aliases?: Record<string, string>; authGroups?: string[] }
+  browser?: { auth?: { loginPath: string; emailEnv: string; passwordEnv: string }; viewports?: ("desktop" | "phone")[]; ignoreConsole?: string[] }
+  concurrency?: number
+  retries?: number
+  rules?: Record<string, unknown>
+  preset?: string
   agent?: { instructions?: string }
+  worktree?: { setup?: string; teardown?: string; env?: Record<string, string>; copy?: string[] }
 }
+export type Preset = { name: string; description: string; checks: Check[]; files: string[]; install: string | null }
 export type Rules = { rules: { name: string; on: boolean; level: string }[]; gate: boolean }
 export type Debt = {
   now: number

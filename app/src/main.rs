@@ -122,8 +122,12 @@ async fn evidence(UrlPath((id, run, feature, file)): UrlPath<(usize, String, Str
     let root = repo(id)?;
     let path = safe_evidence_path(&root, &run, &feature, &file).ok_or(ApiError(StatusCode::NOT_FOUND, "no such evidence".into()))?;
     let bytes = tokio::fs::read(&path).await.map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
-    let mime = if file.ends_with(".png") { "image/png" } else { "video/webm" };
-    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=3600")], bytes).into_response())
+    let mime = evidence_type(&file).unwrap_or("application/octet-stream");
+    Ok((
+        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=3600"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src 'self'; media-src 'self'")],
+        bytes,
+    )
+        .into_response())
 }
 
 fn file_api(root: &Path, name: &str) -> ApiResult {
@@ -172,6 +176,37 @@ async fn put_gate(UrlPath(id): UrlPath<usize>, Json(t): Json<Toggle>) -> ApiResu
     let root = repo(id)?;
     set_gate(&root, t.on)?;
     Ok(Json(rules(&root)?))
+}
+
+async fn get_method(UrlPath(id): UrlPath<usize>) -> ApiResult {
+    Ok(Json(method(&repo(id)?)?))
+}
+
+async fn put_method(UrlPath(id): UrlPath<usize>, Json(body): Json<Value>) -> ApiResult {
+    Ok(Json(set_method(&repo(id)?, &body)?))
+}
+
+async fn list_presets() -> ApiResult {
+    let (prog, mut args) = forge_cli();
+    args.extend(["preset".into(), "list".into(), "--json".into()]);
+    let out = tokio::process::Command::new(prog).args(args).output().await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::from_slice(&out.stdout).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("forge preset list: {e}")))?))
+}
+
+#[derive(Deserialize)]
+struct ApplyPreset {
+    name: String,
+}
+
+async fn apply_preset(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, Json(body): Json<ApplyPreset>) -> ApiResult {
+    let root = repo(id)?;
+    if !body.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "bad preset name".into()));
+    }
+    let (prog, mut args) = forge_cli();
+    args.extend(["preset".into(), "apply".into(), body.name.clone()]);
+    let job = jobs.start(&root_str(&root), "init", &format!("Apply preset {}", body.name), prog, args, false, None, None)?;
+    Ok(Json(json!({ "job": job })))
 }
 
 async fn get_debt(UrlPath(id): UrlPath<usize>) -> ApiResult {
@@ -241,7 +276,8 @@ pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob) -> Result<String, Api
             let title = body.title.clone().unwrap_or_else(|| format!("{}{}", if body.kind == "rule" { "Rule: " } else { "" }, text.lines().next().unwrap_or("").chars().take(90).collect::<String>()));
             let is_rule = body.kind == "rule";
             let t = text.clone();
-            return Ok(jobs.start_agent(&r, &body.kind, &title, Some(text), None, move |ws| agent_args(&if is_rule { rule_prompt(&t) } else { task_prompt(&t, ws) }, None))?);
+            let repo_root = r.clone();
+            return Ok(jobs.start_agent(&r, &body.kind, &title, Some(text), None, move |ws| agent_args(&if is_rule { rule_prompt(&t, &repo_root) } else { task_prompt(&t, ws) }, None))?);
         }
         other => return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown job kind {other}"))),
     };
@@ -299,11 +335,17 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
                 return Err(ApiError(StatusCode::CONFLICT, "the agent is still working".into()));
             }
             if job.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()) {
-                let msg = jobs.merge(&id)?;
+                let (j, jid) = (jobs.clone(), id.clone());
+                let msg = tokio::task::spawn_blocking(move || j.merge(&jid, false)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
                 return Ok(Json(json!({ "ok": true, "message": msg })));
             }
             jobs.set_review(&id, "approved")?;
             Ok(Json(json!({ "ok": true })))
+        }
+        "force-merge" => {
+            let (j, jid) = (jobs.clone(), id.clone());
+            let msg = tokio::task::spawn_blocking(move || j.merge(&jid, true)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+            Ok(Json(json!({ "ok": true, "message": msg })))
         }
         "dismiss" => {
             jobs.discard(&id)?;
@@ -337,7 +379,8 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
             ensure_agent_slot(&jobs, &repo_root)?;
             let title = format!("Rule: {}", note.chars().take(80).collect::<String>());
             let n = note.clone();
-            let new = jobs.start_agent(&repo_root, "rule", &title, Some(note), None, move |_| agent_args(&rule_prompt(&n), None))?;
+            let rr = repo_root.clone();
+            let new = jobs.start_agent(&repo_root, "rule", &title, Some(note), None, move |_| agent_args(&rule_prompt(&n, &rr), None))?;
             Ok(Json(json!({ "job": new })))
         }
         other => Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown review action {other}"))),
@@ -574,6 +617,9 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/rules", get(get_rules).put(put_rule))
         .route("/api/repos/{id}/gate", axum::routing::put(put_gate))
         .route("/api/repos/{id}/debt", get(get_debt))
+        .route("/api/repos/{id}/method", get(get_method).put(put_method))
+        .route("/api/repos/{id}/preset", post(apply_preset))
+        .route("/api/presets", get(list_presets))
         .route("/api/repos/{id}/git", get(diff_api))
         .route("/api/repos/{id}/jobs", post(start_job))
         .route("/api/repos/{id}/schedules", get(list_schedules).post(create_schedule))

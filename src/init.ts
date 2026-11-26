@@ -1,21 +1,88 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readJson, registerRepo, writeJson, type ForgeConfig } from "./config.ts";
+import { DEFAULT_METHOD, loadConfig, readJson, registerRepo, writeJson, type Check, type ForgeConfig } from "./config.ts";
 import { writeBaseline } from "./check.ts";
-import { getPack } from "./packs.ts";
+import { discover } from "./features.ts";
+import { applyPreset } from "./presets.ts";
+
 const AGENTS_MARKER = "<!-- forge -->";
 const AGENTS_SNIPPET = `
 ${AGENTS_MARKER}
 ## Forge (always on)
-Every change must pass \`forge check\` and \`forge verify --changed\` before it is done. Follow \`.claude/skills/forge/SKILL.md\`: look at the screenshots, report the verify run id, and never disable a forge lint rule to get past it.
+Every change must pass \`forge check\` and \`forge verify --changed\` before it is done. Follow \`.claude/skills/forge/SKILL.md\`: look at the evidence, report the verify run id, and never change or disable the repository's checks and rules to get past them.
 `;
+
+export const skillFile = new URL("../skill/SKILL.md", import.meta.url).pathname;
+
+type Pkg = { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+
+const has = (root: string, ...names: string[]) => names.some((n) => existsSync(join(root, n)));
+const anyFile = (root: string, re: RegExp) => {
+  try {
+    return readdirSync(root).some((f) => re.test(f));
+  } catch {
+    return false;
+  }
+};
+
+export function detect(root: string): { config: ForgeConfig; notes: string[] } {
+  const notes: string[] = [];
+  const pkg: Pkg = has(root, "package.json") ? readJson<Pkg>(join(root, "package.json")) : {};
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const scripts = pkg.scripts ?? {};
+  const checks: Check[] = [];
+  const add = (c: Check, why: string) => {
+    checks.push(c);
+    notes.push(`check ${c.name}: ${why}`);
+  };
+
+  if (scripts.typecheck) add({ name: "types", command: "npm run typecheck", format: "exit" }, "package.json has a typecheck script");
+  else if (has(root, "tsconfig.json")) add({ name: "types", command: "npx tsc --noEmit", format: "exit" }, "tsconfig.json found");
+  if (deps.oxlint || has(root, ".oxlintrc.json")) add({ name: "oxlint", command: "npx oxlint --format json .", format: "oxlint" }, "oxlint is installed or configured");
+  if (deps.eslint || anyFile(root, /^(eslint\.config\.[cm]?[jt]s|\.eslintrc(\..+)?)$/)) add({ name: "eslint", command: "npx eslint --format json .", format: "eslint" }, "ESLint is installed or configured");
+  if (deps["@biomejs/biome"] || has(root, "biome.json", "biome.jsonc")) add({ name: "biome", command: "npx biome check .", format: "exit" }, "Biome is configured");
+  if (has(root, "ruff.toml", ".ruff.toml") || (has(root, "pyproject.toml") && readFileSync(join(root, "pyproject.toml"), "utf8").includes("[tool.ruff"))) add({ name: "ruff", command: "ruff check --output-format json .", format: "ruff" }, "ruff is configured");
+  if (has(root, "mypy.ini") || (has(root, "pyproject.toml") && readFileSync(join(root, "pyproject.toml"), "utf8").includes("[tool.mypy"))) add({ name: "mypy", command: "mypy .", format: "exit" }, "mypy is configured");
+  if (has(root, "Cargo.toml")) add({ name: "clippy", command: "cargo clippy --quiet -- -D warnings", format: "exit" }, "Cargo.toml found");
+  if (has(root, "go.mod")) add({ name: "vet", command: "go vet ./...", format: "exit" }, "go.mod found");
+  if (anyFile(root, /^\.?semgrep(\.ya?ml)?$/)) {
+    const cfg = readdirSync(root).find((f) => /^\.?semgrep(\.ya?ml)?$/.test(f))!;
+    add({ name: "semgrep", command: `semgrep --config ${cfg} --sarif --quiet`, format: "sarif" }, "a Semgrep config found");
+  }
+
+  let dev: ForgeConfig["dev"];
+  if (scripts.dev) {
+    const port = scripts.dev.match(/-p\s*(\d+)|--port[= ](\d+)/)?.slice(1).find(Boolean) ?? (deps.vite ? "5173" : "3000");
+    dev = { command: "npm run dev", url: `http://localhost:${port}` };
+    notes.push(`dev server: npm run dev on port ${port}`);
+  }
+  const web = Boolean(dev) && Boolean(deps.next || deps.vite || deps.react || deps.vue || deps.svelte || deps["@sveltejs/kit"] || deps.astro || deps.nuxt);
+  const features: ForgeConfig["features"] = {};
+  if (deps.next && (has(root, "src/app") || has(root, "app"))) features.discover = "next-app-router";
+  if (has(root, "tsconfig.json")) {
+    features.trace = "ts-imports";
+    const ts = readFileSync(join(root, "tsconfig.json"), "utf8");
+    const alias = ts.match(/"(@[^"*]*)\/\*"\s*:\s*\[\s*"\.?\/?([^"*]*)\*"/);
+    if (alias) features.aliases = { [`${alias[1]}/`]: alias[2]! };
+  }
+  if (!checks.length) notes.push("no checker found: add the repository's linters and checks in forge.json (or apply a preset)");
+  return {
+    config: {
+      version: 2,
+      checks,
+      verifiers: web ? [{ name: "browser", kind: "browser" }] : [],
+      method: { ...DEFAULT_METHOD },
+      dev,
+      features,
+      browser: web ? { viewports: ["desktop", "phone"], ignoreConsole: [] } : undefined,
+    },
+    notes,
+  };
+}
 
 export function discoverFeatures(root: string, force = false): string {
   const file = join(root, "features.json");
-  const config = readJson<ForgeConfig>(join(root, "forge.json"));
-  const pack = getPack(config.pack);
-  const fresh = pack.discover(root, ["(app)", "(dashboard)", "(protected)"]);
+  const fresh = discover(root, loadConfig(root));
   if (existsSync(file) && !force) {
     const existing = readJson<{ features: { id: string }[] }>(file).features;
     const added = fresh.filter((f) => !existing.some((e) => e.id === f.id));
@@ -23,31 +90,28 @@ export function discoverFeatures(root: string, force = false): string {
     return `features.json: ${added.length} new feature(s) added, existing ones kept`;
   }
   writeJson(file, { features: fresh });
-  return `features.json: ${fresh.length} features (${fresh.filter((f) => f.skip).length} dynamic routes need an example path)`;
+  return fresh.length ? `features.json: ${fresh.length} features found (${fresh.filter((f) => f.skip).length} need an example path)` : "features.json: created empty; add the features agents must verify";
 }
 
-export function init(root: string, opts: { pack: string; installDeps: boolean }) {
-  const pack = getPack(opts.pack);
+export function init(root: string, opts: { preset?: string; installDeps: boolean }) {
   const log: string[] = [];
-  const write = (rel: string, content: string) => {
-    if (existsSync(join(root, rel))) return log.push(`${rel}: exists, left as is`);
-    mkdirSync(join(root, rel, ".."), { recursive: true });
-    writeFileSync(join(root, rel), content);
-    log.push(`${rel}: created`);
-  };
-
-  write("forge.json", JSON.stringify(pack.defaultConfig(root), null, 2) + "\n");
+  if (existsSync(join(root, "forge.json"))) {
+    const raw = readJson<Record<string, unknown>>(join(root, "forge.json"));
+    if (raw.version !== 2) {
+      writeJson(join(root, "forge.json"), loadConfig(root));
+      log.push("forge.json: upgraded to version 2 (your checks, rules and settings kept)");
+    } else log.push("forge.json: exists, kept");
+  } else {
+    const { config, notes } = detect(root);
+    writeJson(join(root, "forge.json"), config);
+    log.push(`forge.json: created from what this repository uses`, ...notes.map((n) => `  ${n}`));
+  }
+  if (opts.preset) log.push(...applyPreset(root, opts.preset, { install: opts.installDeps }));
   log.push(discoverFeatures(root));
 
-  mkdirSync(join(root, ".forge", "rules"), { recursive: true });
-  for (const file of readdirSync(pack.rulesDir)) {
-    if (file !== "local.mjs") copyFileSync(join(pack.rulesDir, file), join(root, ".forge", "rules", file));
-  }
-  log.push(".forge/rules: updated from the pack");
-  write(".oxlintrc.json", JSON.stringify(pack.oxlintConfig(), null, 2) + "\n");
   mkdirSync(join(root, ".claude", "skills", "forge"), { recursive: true });
-  writeFileSync(join(root, ".claude", "skills", "forge", "SKILL.md"), readFileSync(pack.skillFile, "utf8"));
-  log.push(".claude/skills/forge/SKILL.md: updated from the pack");
+  writeFileSync(join(root, ".claude", "skills", "forge", "SKILL.md"), readFileSync(skillFile, "utf8"));
+  log.push(".claude/skills/forge/SKILL.md: the forge method for agents");
 
   const settingsFile = join(root, ".claude", "settings.json");
   const settings = existsSync(settingsFile) ? readJson<Record<string, any>>(settingsFile) : {};
@@ -55,7 +119,7 @@ export function init(root: string, opts: { pack: string; installDeps: boolean })
   if (!JSON.stringify(stop).includes("forge gate")) {
     stop.push({ hooks: [{ type: "command", command: "forge gate", timeout: 300 }] });
     writeJson(settingsFile, settings);
-    log.push(".claude/settings.json: Stop hook `forge gate` added (agents cannot finish with failing checks or unverified changes)");
+    log.push(".claude/settings.json: stop hook for interactive sessions (forge app agents get it injected)");
   }
 
   const agentsFile = ["AGENTS.md", "CLAUDE.md"].map((f) => join(root, f)).find(existsSync) ?? join(root, "AGENTS.md");
@@ -69,16 +133,10 @@ export function init(root: string, opts: { pack: string; installDeps: boolean })
   const missing = [".forge/runs/", ".forge/evidence/", ".forge/auth/"].filter((l) => !ignored.split("\n").includes(l));
   if (missing.length) appendFileSync(gitignore, `${ignored.endsWith("\n") || !ignored ? "" : "\n"}${missing.join("\n")}\n`);
 
-  if (!existsSync(join(root, "node_modules", ".bin", "oxlint"))) {
-    if (!opts.installDeps) throw new Error("oxlint is not installed: rerun without --no-install, or npm i -D oxlint");
-    const res = spawnSync("npm", ["i", "-D", "--no-audit", "--no-fund", "oxlint@^1.95.0"], { cwd: root, stdio: "inherit" });
-    if (res.status !== 0) throw new Error("npm i -D oxlint failed");
-    log.push("oxlint: installed as a dev dependency");
-  }
-
+  const config = loadConfig(root);
   if (existsSync(join(root, ".forge", "baseline.json"))) log.push(".forge/baseline.json: exists, debt kept");
-  else log.push(`.forge/baseline.json: ${writeBaseline(root).initialTotal} existing violations recorded as debt (new ones will fail)`);
+  else if (config.checks.some((c) => c.format !== "exit")) log.push(`.forge/baseline.json: ${writeBaseline(root).initialTotal} existing problems recorded as debt (new ones will fail)`);
   registerRepo(root);
-  log.push("registered with forge ui");
+  log.push("registered with the forge app");
   return log;
 }

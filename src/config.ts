@@ -19,28 +19,98 @@ export type Feature = {
   path: string | null;
   auth?: boolean;
   source?: string;
+  paths?: string[];
+  verifier?: string;
   skip?: string;
   steps?: Step[];
 };
 
+export type CheckFormat = "oxlint" | "eslint" | "sarif" | "ruff" | "lines" | "exit";
+
+export type Check = {
+  name: string;
+  command: string;
+  format: CheckFormat;
+  pattern?: string;
+  ratchet?: boolean;
+};
+
+export type Verifier =
+  | { name: string; kind: "browser" }
+  | { name: string; kind: "command"; command: string; server?: boolean };
+
+export type Method = {
+  gate: boolean;
+  ratchet: boolean;
+  requireVerification: boolean;
+  requireEvidence: boolean;
+  protectConfig: boolean;
+  protect?: string[];
+};
+
+export const DEFAULT_METHOD: Method = { gate: true, ratchet: true, requireVerification: true, requireEvidence: true, protectConfig: true };
+
 export type ForgeConfig = {
-  pack: string;
-  dev: { command: string; url: string };
-  typecheck?: string;
-  lint: { paths: string[] };
-  rules: {
-    aliases?: Record<string, string>;
-    serverOnly?: string[];
-    effectsAllowed?: string[];
-    timersAllowed?: string[];
-    commentsAllowed?: string[];
+  version: 2;
+  checks: Check[];
+  verifiers: Verifier[];
+  method: Method;
+  dev?: { command: string; url: string };
+  features?: { discover?: "next-app-router" | null; trace?: "ts-imports" | null; aliases?: Record<string, string>; authGroups?: string[] };
+  browser?: {
+    auth?: { loginPath: string; emailEnv: string; passwordEnv: string };
+    viewports?: ("desktop" | "phone")[];
+    ignoreConsole?: string[];
   };
-  auth?: { loginPath: string; emailEnv: string; passwordEnv: string };
-  viewports?: ("desktop" | "phone")[];
   concurrency?: number;
   retries?: number;
-  ignoreConsole?: string[];
+  rules?: Record<string, unknown>;
+  preset?: string;
+  agent?: { instructions?: string };
+  worktree?: { setup?: string; teardown?: string; env?: Record<string, string>; copy?: string[] };
 };
+
+type LegacyConfig = {
+  pack?: string;
+  dev?: { command: string; url: string };
+  typecheck?: string;
+  lint?: { paths: string[] };
+  rules?: Record<string, unknown> & { aliases?: Record<string, string> };
+  auth?: { loginPath: string; emailEnv: string; passwordEnv: string };
+  viewports?: ("desktop" | "phone")[];
+  ignoreConsole?: string[];
+  concurrency?: number;
+  retries?: number;
+  agent?: { instructions?: string };
+  worktree?: ForgeConfig["worktree"];
+};
+
+export function upgradeConfig(raw: Record<string, unknown>): ForgeConfig {
+  if (raw.version === 2) {
+    const c = raw as unknown as ForgeConfig;
+    return { ...c, checks: c.checks ?? [], verifiers: c.verifiers ?? [], method: { ...DEFAULT_METHOD, ...c.method } };
+  }
+  const v1 = raw as LegacyConfig;
+  const checks: Check[] = [];
+  if (v1.typecheck) checks.push({ name: "types", command: v1.typecheck, format: "exit" });
+  if (v1.lint?.paths?.length) checks.push({ name: "lint", command: `npx oxlint --format json ${v1.lint.paths.join(" ")}`, format: "oxlint" });
+  const { aliases, ...ruleOptions } = v1.rules ?? {};
+  return {
+    version: 2,
+    checks,
+    verifiers: v1.dev ? [{ name: "browser", kind: "browser" }] : [],
+    method: { ...DEFAULT_METHOD },
+    dev: v1.dev,
+    features: v1.pack === "ts-web" ? { discover: "next-app-router", trace: "ts-imports", aliases } : { aliases },
+    browser: { auth: v1.auth, viewports: v1.viewports, ignoreConsole: v1.ignoreConsole },
+    concurrency: v1.concurrency,
+    retries: v1.retries,
+    rules: { ...ruleOptions, aliases },
+    preset: v1.pack === "ts-web" ? "ts-web-poteto" : undefined,
+    agent: v1.agent,
+    worktree: v1.worktree,
+  };
+}
 
 export function repoRoot(cwd = process.cwd()): string {
   try {
@@ -64,11 +134,11 @@ export function writeJson(file: string, value: unknown): void {
 export function loadConfig(root: string): ForgeConfig {
   const file = join(root, "forge.json");
   if (!existsSync(file)) throw new Error(`no forge.json in ${root}: run \`forge init\` first`);
-  return withPortOverride(readJson<ForgeConfig>(file), process.env.FORGE_DEV_PORT);
+  return withPortOverride(upgradeConfig(readJson<Record<string, unknown>>(file)), process.env.FORGE_DEV_PORT);
 }
 
 export function withPortOverride(config: ForgeConfig, port: string | undefined): ForgeConfig {
-  if (!port || !/^\d+$/.test(port)) return config;
+  if (!port || !/^\d+$/.test(port) || !config.dev) return config;
   const url = new URL(config.dev.url);
   const old = url.port || (url.protocol === "https:" ? "443" : "80");
   url.port = port;
@@ -98,6 +168,7 @@ export function listRepos(): string[] {
 }
 
 export function registerRepo(root: string): void {
+  if (process.env.FORGE_RUNS_ROOT || root.includes("/.forge/worktrees/")) return;
   const repos = listRepos();
   if (!repos.includes(root)) writeJson(registryFile(), { repos: [...repos, root] });
 }

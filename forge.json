@@ -1,19 +1,49 @@
 {
-  "pack": "ts-web",
+  "version": 2,
+  "checks": [
+    {
+      "name": "types",
+      "command": "npx tsc --noEmit && npm --prefix web run typecheck && cargo check --manifest-path app/Cargo.toml --quiet",
+      "format": "exit"
+    },
+    {
+      "name": "lint",
+      "command": "npx oxlint --format json src presets web/src",
+      "format": "oxlint"
+    }
+  ],
+  "verifiers": [
+    {
+      "name": "browser",
+      "kind": "browser"
+    }
+  ],
+  "method": {
+    "gate": true,
+    "ratchet": true,
+    "requireVerification": true,
+    "requireEvidence": true,
+    "protectConfig": true
+  },
   "dev": {
     "command": "npm --prefix web run build && cargo run --release --manifest-path app/Cargo.toml -- --port 4546",
     "url": "http://localhost:4546"
   },
-  "typecheck": "npx tsc --noEmit && npm --prefix web run typecheck && cargo check --manifest-path app/Cargo.toml --quiet",
-  "lint": {
-    "paths": [
-      "src",
-      "packs",
-      "web/src"
+  "features": {
+    "discover": null,
+    "trace": "ts-imports",
+    "aliases": {}
+  },
+  "browser": {
+    "viewports": [
+      "desktop",
+      "phone"
+    ],
+    "ignoreConsole": [
+      "fonts\\.(googleapis|gstatic)\\.com"
     ]
   },
   "rules": {
-    "aliases": {},
     "serverOnly": [],
     "effectsAllowed": [
       "web/src/hooks/**",
@@ -23,13 +53,8 @@
       "web/src/hooks/**",
       "web/src/pyre/**"
     ],
-    "commentsAllowed": []
+    "commentsAllowed": [],
+    "aliases": {}
   },
-  "viewports": [
-    "desktop",
-    "phone"
-  ],
-  "ignoreConsole": [
-    "fonts\\.(googleapis|gstatic)\\.com"
-  ]
+  "preset": "ts-web-poteto"
 }

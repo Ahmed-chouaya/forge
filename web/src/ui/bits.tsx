@@ -56,6 +56,7 @@ export function JobBadge({ job }: { job: Pick<Job, "status" | "review"> }) {
   if (job.status === "running") return <Badge tone="fire">running</Badge>
   if (job.review === "approved") return <Badge tone="success">approved</Badge>
   if (job.review === "merged") return <Badge tone="success">merged</Badge>
+  if (job.review === "merged by owner override") return <Badge tone="danger">owner merged</Badge>
   if (job.review === "discarded") return <Badge>discarded</Badge>
   if (job.review === "dismissed") return <Badge>dismissed</Badge>
   if (job.review === "sent back") return <Badge>sent back</Badge>

@@ -332,6 +332,7 @@ impl Jobs {
         let repo = repo.to_string();
         let create = isolate && reuse.is_none();
         let job_id = id.clone();
+        let kind_owned = kind.to_string();
         tokio::spawn(async move {
             let id = job_id;
             if create {
@@ -344,7 +345,7 @@ impl Jobs {
                     Err(e) => return me.fail(&id, format!("worktree setup crashed: {e}")),
                 }
             }
-            let env = agent_env(&repo, &ws);
+            let env = agent_env_for(&repo, &ws, &kind_owned);
             let mut args = make_args(&ws);
             if let (Some(text), Some(prompt)) = (&instructions, args.get_mut(1)) {
                 prompt.push_str(&format!("\n\nInstructions from the owner for every task in this repository (they override conflicting rules in AGENTS.md or CLAUDE.md):\n{text}"));
@@ -489,12 +490,23 @@ impl Jobs {
     }
 
     /// Merge an isolated task's branch into the branch the repository has checked out, then remove its worktree.
-    pub fn merge(&self, id: &str) -> Result<String> {
+    pub fn merge(&self, id: &str, force: bool) -> Result<String> {
         let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
         let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
         let repo = Path::new(&job.repo);
         if crate::store::git(Path::new(&worktree), &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
             bail!("the agent left uncommitted changes in its worktree; send it back and ask it to commit");
+        }
+        if !force {
+            let ws = Workspace { cwd: worktree.clone(), worktree: Some(worktree.clone()), branch: Some(branch.clone()), base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
+            let (prog, mut cli) = forge_cli();
+            cli.extend(["gate".into(), "--merge".into()]);
+            let out = std::process::Command::new(&prog).args(&cli).current_dir(&worktree).envs(agent_env_for(&job.repo, &ws, &job.kind)).output()?;
+            if !out.status.success() {
+                let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
+                let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
+                bail!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n"));
+            }
         }
         let target = crate::store::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
         let ahead = crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{branch}")]).unwrap_or_default();
@@ -508,7 +520,7 @@ impl Jobs {
             bail!("merging {branch} into {target} failed, nothing changed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         }
         remove_worktree(&job.repo, &worktree, &branch, false);
-        self.update(id, |j| j.review = Some("merged".into()));
+        self.update(id, |j| j.review = Some(if force { "merged by owner override".into() } else { "merged".into() }));
         self.persist(id);
         Ok(format!("merged {branch} into {target}"))
     }
@@ -577,9 +589,11 @@ impl Tail {
 }
 
 /// Environment for every agent process: runs land in the repo, the task's port and base, and git that cannot push anywhere.
-pub fn agent_env(repo: &str, ws: &Workspace) -> Vec<(String, String)> {
+pub fn agent_env_for(repo: &str, ws: &Workspace, kind: &str) -> Vec<(String, String)> {
     let mut env = vec![
         ("FORGE_RUNS_ROOT".to_string(), repo.to_string()),
+        ("FORGE_GATE_INJECTED".into(), "1".into()),
+        ("FORGE_TASK_KIND".into(), if kind == "rule" { "rule".into() } else { "agent".into() }),
         ("GIT_CONFIG_COUNT".into(), "2".into()),
         ("GIT_CONFIG_KEY_0".into(), "remote.pushDefault".into()),
         ("GIT_CONFIG_VALUE_0".into(), "forge-push-blocked".into()),
@@ -862,6 +876,9 @@ pub fn agent_args(prompt: &str, resume: Option<&str>) -> Vec<String> {
         args.extend(["--allowedTools".into(), "Bash(forge:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(git:*) Bash(ls:*) Bash(cat:*) Bash(grep:*) Bash(rg:*) Bash(find:*) Edit Write Read Glob Grep".into()]);
     }
     args.extend(["--disallowedTools".into(), "Bash(git push:*) Bash(git remote:*) Bash(git config:*)".into()]);
+    let (prog, cli) = forge_cli();
+    let gate = format!("{} {} gate --injected", prog, cli.join(" ")).replace("  ", " ");
+    args.extend(["--settings".into(), json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": gate, "timeout": 600 }] }] } }).to_string()]);
     if let Some(model) = s["model"].as_str().filter(|m| !m.is_empty()) {
         args.extend(["--model".into(), model.to_string()]);
     }
@@ -884,9 +901,15 @@ pub fn task_prompt(task: &str, ws: &Workspace) -> String {
     )
 }
 
-pub fn rule_prompt(correction: &str) -> String {
+pub fn rule_prompt(correction: &str, repo: &str) -> String {
+    let checks = read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["checks"].as_array().cloned()).unwrap_or_default();
+    let list = if checks.is_empty() {
+        "none yet".to_string()
+    } else {
+        checks.iter().map(|c| format!("{} ({}: {})", c["name"].as_str().unwrap_or("?"), c["format"].as_str().unwrap_or("?"), c["command"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("; ")
+    };
     format!(
-        "The owner corrected an agent's work in this repository with this note:\n\n\"{correction}\"\n\nTurn the correction into a deterministic lint rule so no agent repeats the mistake.\n\n0. Run `forge init --no-install` so the rule loader and skill are current (it keeps settings, features, local rules and debt).\n1. Read .forge/rules/index.mjs to see the rule style (oxlint JS plugins use the ESLint rule API: meta.messages + create(context)).\n2. Add the new rule to .forge/rules/local.mjs (create it if missing) as `export default {{ \"rule-name\": {{ meta, create }} }}`; never edit index.mjs, which forge owns. Its message must tell the agent how to fix the root cause, not just what is wrong.\n3. Enable it in .oxlintrc.json as \"forge/<rule-name>\": \"error\".\n4. Run `forge baseline --add-rule forge/<rule-name>` so existing violations become recorded debt and only new ones fail.\n5. Prove it works: write a throwaway file that breaks the rule, confirm `forge check --no-typecheck` reports it, then delete the file.\n6. If the existing violations are few and mechanical, fix them (forge lowers the debt by itself).\n7. Run `forge check`, then commit with a message starting \"rule: \" on the current branch. Never push, never switch branches.\n\nEnd with: the rule name, what it catches, how many existing violations it found, and how many you fixed."
+        "The owner corrected an agent's work in this repository with this note:\n\n\"{correction}\"\n\nTurn the correction into a deterministic check in this repository's own tools, so no agent repeats the mistake. The repository's checks (forge.json): {list}.\n\n1. Pick the right tool. If one of the configured checkers supports custom rules, add the rule there, in its normal configuration (for oxlint or ESLint JavaScript plugins in this repo, that is .forge/rules/local.mjs plus enabling it in the linter config; for Semgrep, a rule in its config; for ruff, a built-in rule it already has). If none fits, add a small script check: a script under .forge/checks/ that prints one line per finding as `file:line: rule-name message`, registered in forge.json \"checks\" with format \"lines\" and pattern \"^(?<file>[^:]+):(?<line>\\\\d+): (?<rule>[\\\\w-]+) (?<message>.*)$\". Do not change any other check or the method.\n2. The message must tell the next agent how to fix the root cause, not only what is wrong.\n3. Run `forge baseline --add-rule <rule as forge check reports it>` so existing cases become recorded debt and only new ones fail.\n4. Prove it: write a throwaway file that breaks the rule, confirm `forge check --fast` reports it, delete the file.\n5. If the existing cases are few and mechanical, fix them (forge lowers the debt by itself).\n6. Run `forge check`, then commit with a message starting \"rule: \" on the current branch. Never push, never switch branches.\n\nEnd with: the rule, the tool it lives in, what it catches, how many existing cases it found, and how many you fixed."
     )
 }
 
@@ -939,14 +962,14 @@ mod tests {
         git_in(dir.path(), &["init", "-q", "--bare", remote.to_str().unwrap()]);
         git_in(dir.path(), &["clone", "-q", remote.to_str().unwrap(), work.to_str().unwrap()]);
         git_in(&work, &["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x"]);
-        let env = agent_env(work.to_str().unwrap(), &Workspace::default());
+        let env = agent_env_for(work.to_str().unwrap(), &Workspace::default(), "agent");
         let run = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&work).envs(env.clone()).output().unwrap().status.success();
         assert!(!run(&["push", "origin", "HEAD:main"]), "explicit push must fail");
         assert!(!run(&["push"]), "bare push must fail");
         assert!(run(&["fetch", "-q"]), "fetch keeps working");
         assert!(std::process::Command::new("git").args(["push", "-q", "origin", "HEAD:main"]).current_dir(&work).status().unwrap().success(), "the owner's own git is untouched");
         write_json(&work.join("forge.json"), &json!({ "worktree": { "env": { "E2E_PORT": "{port}", "GIT_CONFIG_COUNT": "0", "bad key": "x" } } })).unwrap();
-        let env = agent_env(work.to_str().unwrap(), &Workspace { port: Some(4321), ..Default::default() });
+        let env = agent_env_for(work.to_str().unwrap(), &Workspace { port: Some(4321), ..Default::default() }, "agent");
         assert!(env.contains(&("E2E_PORT".into(), "4321".into())));
         assert_eq!(env.iter().filter(|(k, _)| k == "GIT_CONFIG_COUNT").count(), 1, "repo config cannot override the push block");
     }
@@ -1008,12 +1031,12 @@ mod tests {
         let jobs = Jobs::default();
         let id = jobs.insert("1795660454730-agent".into(), &repo_s, "agent", "Fix the thing", None, None, &ws);
         std::fs::write(wt.join("a.txt"), "two\n").unwrap();
-        assert!(jobs.merge(&id).unwrap_err().to_string().contains("uncommitted"));
+        assert!(jobs.merge(&id, true).unwrap_err().to_string().contains("uncommitted"));
         git_in(&wt, &["commit", "-qam", "agent work"]);
-        assert!(jobs.merge(&id).unwrap().contains("into main"));
+        assert!(jobs.merge(&id, true).unwrap().contains("into main"));
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
         assert!(!wt.exists());
-        assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged"));
+        assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged by owner override"));
 
         write_json(&root.join("forge.json"), &json!({ "worktree": { "setup": "echo \"made $FORGE_TASK\" > hook.txt", "teardown": "echo \"gone $FORGE_TASK\" >> ../teardown.log" } })).unwrap();
         let ws2 = plan_worktree(&repo_s, "1795660999999-agent", "Throw away").unwrap();

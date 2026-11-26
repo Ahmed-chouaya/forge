@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { discover } from "../packs/ts-web/pack.ts";
+import { discoverNextPages as discover } from "../src/features.ts";
 
 test("discovers Next app router pages with groups, auth and dynamic routes", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-discover-"));

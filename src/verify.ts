@@ -1,11 +1,11 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import { createServer, type AddressInfo } from "node:net";
-import { loadConfig, loadDotenv, loadFeatures, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step } from "./config.ts";
+import { loadConfig, loadDotenv, loadFeatures, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step, type Verifier } from "./config.ts";
 import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
-import { getPack } from "./packs.ts";
+import { affectedFiles, featureAffected } from "./features.ts";
 
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
 const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
@@ -62,17 +62,17 @@ export function freePort(): Promise<number> {
   });
 }
 
-async function startOn(root: string, config: ForgeConfig): Promise<ChildProcess | null> {
-  console.log(`starting dev server: ${config.dev.command}`);
-  const child = spawn("sh", ["-c", config.dev.command], { cwd: root, detached: true, stdio: "ignore" });
+async function startOn(root: string, dev: { command: string; url: string }): Promise<ChildProcess | null> {
+  console.log(`starting dev server: ${dev.command}`);
+  const child = spawn("sh", ["-c", dev.command], { cwd: root, detached: true, stdio: "ignore" });
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) return null;
-    if (await reachable(config.dev.url)) return child;
+    if (await reachable(dev.url)) return child;
     await new Promise((r) => setTimeout(r, 500));
   }
   stopServer(child);
-  throw new Error(`dev server not reachable at ${config.dev.url} after 180s`);
+  throw new Error(`dev server not reachable at ${dev.url} after 180s`);
 }
 
 export function processesIn(root: string): number[] {
@@ -102,13 +102,14 @@ function stopStaleDevServers(root: string): number {
 }
 
 export async function ensureServer(root: string, config: ForgeConfig): Promise<{ server: ChildProcess | null; config: ForgeConfig }> {
+  if (!config.dev) throw new Error("this repository has no dev server in forge.json (dev.command and dev.url)");
   const inAgentWorktree = Boolean(process.env.FORGE_DEV_PORT);
   const answering = await reachable(config.dev.url);
   if (answering && !inAgentWorktree) return { server: null, config };
   const strangerOnTaskPort = answering && inAgentWorktree;
   let current = strangerOnTaskPort ? withPortOverride(config, String(await freePort())) : config;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const server = await startOn(root, current);
+    const server = await startOn(root, current.dev!);
     if (server) return { server, config: current };
     if (!inAgentWorktree) throw new Error("dev server exited before it answered: run its command by hand to see why");
     const stale = stopStaleDevServers(root);
@@ -116,7 +117,7 @@ export async function ensureServer(root: string, config: ForgeConfig): Promise<{
       console.log(`stopped ${stale} leftover dev server process(es) in this worktree (only one may run per folder)`);
       await new Promise((r) => setTimeout(r, 1500));
     }
-    console.log(`dev server exited early (port ${new URL(current.dev.url).port} taken?), retrying on a new port`);
+    console.log(`dev server exited early (port ${new URL(current.dev!.url).port} taken?), retrying on a new port`);
     current = withPortOverride(config, String(await freePort()));
   }
   throw new Error("dev server exited early three times: run its command by hand to see why");
@@ -133,18 +134,19 @@ function stopServer(child: ChildProcess | null) {
 async function authState(root: string, config: ForgeConfig, browser: Browser): Promise<string> {
   const file = join(root, ".forge", "auth", "state.json");
   if (existsSync(file) && Date.now() - statSync(file).mtimeMs < AUTH_MAX_AGE_MS) return file;
-  if (!config.auth) throw new Error("a feature needs auth but forge.json has no auth section");
+  const auth = config.browser?.auth;
+  if (!auth || !config.dev) throw new Error("a feature needs sign-in but forge.json has no browser.auth section or dev server");
   const env = { ...loadDotenv(root), ...process.env };
-  const email = env[config.auth.emailEnv];
-  const password = env[config.auth.passwordEnv];
-  if (!email || !password) throw new Error(`set ${config.auth.emailEnv} and ${config.auth.passwordEnv} (env or .env.local) for signed-in features`);
+  const email = env[auth.emailEnv];
+  const password = env[auth.passwordEnv];
+  if (!email || !password) throw new Error(`set ${auth.emailEnv} and ${auth.passwordEnv} (env or .env.local) for signed-in features`);
   const context = await browser.newContext();
   const page = await context.newPage();
-  await page.goto(new URL(config.auth.loginPath, config.dev.url).href, { timeout: 120_000 });
+  await page.goto(new URL(auth.loginPath, config.dev.url).href, { timeout: 120_000 });
   await page.locator('input[type="email"], input[name="email"]').first().fill(email);
   await page.locator('input[type="password"]').first().fill(password);
   await page.locator('input[type="password"]').first().press("Enter");
-  await page.waitForURL((url) => !url.pathname.startsWith(config.auth!.loginPath), { timeout: 60_000 });
+  await page.waitForURL((url) => !url.pathname.startsWith(auth.loginPath), { timeout: 60_000 });
   mkdirSync(join(root, ".forge", "auth"), { recursive: true });
   await context.storageState({ path: file });
   await context.close();
@@ -175,7 +177,9 @@ export type FeatureResult = {
   failedRequests: string[];
   warnings: string[];
   flaky?: boolean;
-  screenshot: string;
+  verifier: string;
+  evidence: string[];
+  screenshot: string | null;
   video: string | null;
 };
 
@@ -185,8 +189,11 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   mkdirSync(outDir, { recursive: true });
   const context = await browser.newContext({ viewport: VIEWPORTS[viewport], storageState, recordVideo: { dir: outDir, size: VIEWPORTS[viewport] } });
   const page = await context.newPage();
-  const ignore = (config.ignoreConsole ?? []).map((p) => new RegExp(p));
-  const origin = new URL(config.dev.url).origin;
+  if (!config.dev) throw new Error("the browser verifier needs a dev server in forge.json");
+  const dev = config.dev;
+  const loginPath = config.browser?.auth?.loginPath;
+  const ignore = (config.browser?.ignoreConsole ?? []).map((p) => new RegExp(p));
+  const origin = new URL(dev.url).origin;
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   const failedRequests: string[] = [];
@@ -207,14 +214,14 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   });
   let status: number | null = null;
   try {
-    const res = await page.goto(new URL(feature.path!, config.dev.url).href, { timeout: 120_000, waitUntil: "load" });
+    const res = await page.goto(new URL(feature.path!, dev.url).href, { timeout: 120_000, waitUntil: "load" });
     status = res?.status() ?? null;
     await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
     if (status !== null && status >= 400) problems.push(`HTTP ${status}`);
-    if (feature.auth && config.auth && new URL(page.url()).pathname.startsWith(config.auth.loginPath)) problems.push("redirected to login: the signed-in session did not work");
+    if (feature.auth && loginPath && new URL(page.url()).pathname.startsWith(loginPath)) problems.push("redirected to login: the signed-in session did not work");
     for (const step of feature.steps ?? []) {
       try {
-        await runStep(page, step, config.dev.url);
+        await runStep(page, step, dev.url);
       } catch (err) {
         problems.push(`step ${JSON.stringify(step)} failed: ${String(err).split("\n")[0]}`);
         break;
@@ -240,7 +247,35 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   if (pageErrors.length) problems.push(`${pageErrors.length} uncaught error(s)`);
   if (consoleErrors.length) problems.push(`${consoleErrors.length} console error(s)`);
   if (failedRequests.length) problems.push(`${failedRequests.length} server error response(s)`);
-  return { id: feature.id, viewport, ok: problems.length === 0, status, finalUrl, ms: Date.now() - started, problems, warnings, consoleErrors, pageErrors, failedRequests, screenshot: "screenshot.png", video: video ? "video.webm" : null };
+  const evidence = ["screenshot.png", ...(video ? ["video.webm"] : [])].filter((f) => existsSync(join(outDir, f)));
+  return { id: feature.id, viewport, verifier: "browser", ok: problems.length === 0, status, finalUrl, ms: Date.now() - started, problems, warnings, consoleErrors, pageErrors, failedRequests, evidence, screenshot: evidence.includes("screenshot.png") ? "screenshot.png" : null, video: video ? "video.webm" : null };
+}
+
+const EVIDENCE = /\.(png|jpe?g|gif|webp|webm|mp4|txt|log|json|cast|md|csv)$/i;
+
+async function verifyWithCommand(root: string, feature: Feature, verifier: Extract<Verifier, { kind: "command" }>, config: ForgeConfig, dir: string): Promise<FeatureResult> {
+  const started = Date.now();
+  const outDir = join(dir, `${feature.id}--${verifier.name}`);
+  mkdirSync(outDir, { recursive: true });
+  const env = { ...process.env, FORGE_FEATURE_ID: feature.id, FORGE_FEATURE: JSON.stringify(feature), FORGE_EVIDENCE_DIR: outDir, FORGE_DEV_URL: config.dev?.url ?? "" };
+  const res = await new Promise<{ code: number | null; output: string }>((resolve) => {
+    const child = spawn("sh", ["-c", verifier.command], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    child.on("close", (code) => resolve({ code, output }));
+  });
+  writeFileSync(join(outDir, "output.log"), res.output);
+  const evidence = readdirSync(outDir).filter((f) => EVIDENCE.test(f) && f !== "output.log");
+  const problems: string[] = [];
+  if (res.code !== 0) problems.push(`${verifier.name} exited with ${res.code}: ${res.output.trim().split("\n").slice(-3).join(" | ").slice(0, 400)}`);
+  if (config.method.requireEvidence && evidence.length === 0) problems.push(`${verifier.name} saved no evidence to $FORGE_EVIDENCE_DIR (video, screenshots, recordings, request/response logs)`);
+  return { id: feature.id, viewport: verifier.name, verifier: verifier.name, ok: problems.length === 0, status: res.code, finalUrl: "", ms: Date.now() - started, problems, warnings: [], consoleErrors: [], pageErrors: [], failedRequests: [], evidence: [...evidence, "output.log"], screenshot: evidence.find((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)) ?? null, video: evidence.find((f) => /\.(webm|mp4)$/i.test(f)) ?? null };
+}
+
+export function verifierFor(feature: Feature, config: ForgeConfig): Verifier | null {
+  if (feature.verifier) return config.verifiers.find((v) => v.name === feature.verifier) ?? null;
+  return config.verifiers[0] ?? null;
 }
 
 export function changedFiles(root: string, base: string): string[] {
@@ -249,8 +284,8 @@ export function changedFiles(root: string, base: string): string[] {
   return [...new Set([...out.split("\n"), ...dirty].filter(Boolean))];
 }
 
-export function selectFeatures(all: Feature[], ids: string[], affected: ((f: Feature) => boolean) | null): Feature[] {
-  const runnable = all.filter((f) => !f.skip && f.path);
+export function selectFeatures(all: Feature[], ids: string[], affected: ((f: Feature) => boolean) | null, config?: ForgeConfig): Feature[] {
+  const runnable = all.filter((f) => !f.skip && (f.path || (config && verifierFor(f, config)?.kind === "command")));
   if (ids.length) {
     const unknown = ids.filter((id) => !all.some((f) => f.id === id));
     if (unknown.length) throw new Error(`unknown feature(s): ${unknown.join(", ")}`);
@@ -263,23 +298,31 @@ export function selectFeatures(all: Feature[], ids: string[], affected: ((f: Fea
 export async function verify(root: string, opts: { ids: string[]; changedBase?: string }) {
   const started = Date.now();
   const configured = loadConfig(root);
-  const pack = getPack(configured.pack);
   let affected: ((f: Feature) => boolean) | null = null;
   if (opts.changedBase) {
-    const files = pack.affectedFiles(root, configured, changedFiles(root, opts.changedBase));
-    affected = (f) => pack.featureAffected(f, files);
+    const files = affectedFiles(root, configured, changedFiles(root, opts.changedBase));
+    affected = (f) => featureAffected(f, files, configured);
   }
-  const features = selectFeatures(loadFeatures(root), opts.ids, affected);
+  const features = selectFeatures(loadFeatures(root), opts.ids, affected, configured);
   if (!features.length && affected) return null;
   if (!features.length) throw new Error("no runnable features selected (check features.json)");
+  type Unit = { feature: Feature; verifier: Verifier; viewport: string };
+  const units = features.flatMap((feature): Unit[] => {
+    const verifier = verifierFor(feature, configured);
+    if (!verifier) throw new Error(`no verifier for feature ${feature.id}: add one to forge.json "verifiers"`);
+    return verifier.kind === "browser" ? (configured.browser?.viewports ?? ["desktop"]).map((viewport) => ({ feature, verifier, viewport: viewport as string })) : [{ feature, verifier, viewport: verifier.name }];
+  });
   const id = newRunId("verify");
   const dir = join(evidenceDir(root), id);
-  const { server, config } = await ensureServer(root, configured);
-  const browser = await chromium.launch();
+  const needsServer = units.some((u) => u.verifier.kind === "browser" || (u.verifier.kind === "command" && u.verifier.server));
+  const { server, config } = needsServer ? await ensureServer(root, configured) : { server: null, config: configured };
+  const browser = units.some((u) => u.verifier.kind === "browser") ? await chromium.launch() : null;
   const results: FeatureResult[] = [];
+  const runUnit = (u: Unit, storageState?: string) =>
+    u.verifier.kind === "browser" ? verifyFeature(browser!, u.feature, u.viewport as keyof typeof VIEWPORTS, config, dir, u.feature.auth ? storageState : undefined) : verifyWithCommand(root, u.feature, u.verifier, config, dir);
   try {
-    const storageState = features.some((f) => f.auth) ? await authState(root, config, browser) : undefined;
-    const queue = features.flatMap((feature) => (config.viewports ?? ["desktop"]).map((viewport) => ({ feature, viewport })));
+    const storageState = browser && features.some((f) => f.auth && verifierFor(f, config)?.kind === "browser") ? await authState(root, config, browser) : undefined;
+    const queue = [...units];
     const order = new Map(queue.map((q, i) => [`${q.feature.id}--${q.viewport}`, i]));
     const busy = new Set<string>();
     const takeNext = () => {
@@ -295,7 +338,7 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
         }
         busy.add(next.feature.id);
         try {
-          const result = await verifyFeature(browser, next.feature, next.viewport, config, dir, next.feature.auth ? storageState : undefined);
+          const result = await runUnit(next, storageState);
           console.log(`${result.ok ? "ok  " : "FAIL"} ${next.feature.id} (${next.viewport}) ${result.problems.join("; ")}`);
           results.push(result);
         } finally {
@@ -307,21 +350,20 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
     for (let i = 0; i < results.length; i++) {
       const first = results[i]!;
       if (first.ok || (config.retries ?? 1) < 1) continue;
-      const feature = features.find((f) => f.id === first.id)!;
-      const again = await verifyFeature(browser, feature, first.viewport as keyof typeof VIEWPORTS, config, dir, feature.auth ? storageState : undefined);
+      const unit = units.find((u) => u.feature.id === first.id && u.viewport === first.viewport)!;
+      const again = await runUnit(unit, storageState);
       if (again.ok) {
         again.flaky = true;
         again.warnings = [`flaky: failed once (${first.problems.join("; ")}), passed on retry`, ...again.warnings];
         console.log(`ok   ${first.id} (${first.viewport}) on retry: flaky`);
-        results[i] = again;
       } else {
         console.log(`FAIL ${first.id} (${first.viewport}) again on retry`);
-        results[i] = again;
       }
+      results[i] = again;
     }
     results.sort((a, b) => (order.get(`${a.id}--${a.viewport}`) ?? 0) - (order.get(`${b.id}--${b.viewport}`) ?? 0));
   } finally {
-    await browser.close();
+    await browser?.close();
     stopServer(server);
   }
   const run = {

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const oxlint = fileURLToPath(new URL("../node_modules/.bin/oxlint", import.meta.url));
-const rules = fileURLToPath(new URL("../packs/ts-web/rules/", import.meta.url));
+const rules = fileURLToPath(new URL("../presets/ts-web-poteto/rules/", import.meta.url));
 
 test("repo-local rules in .forge/rules/local.mjs run next to the pack rules", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-local-"));

@@ -35,9 +35,10 @@ test("over-count files report only violations on changed lines when it can tell"
 
 test("FORGE_DEV_PORT moves the dev server of a worktree to its own port", async () => {
   const { withPortOverride } = await import("../src/config.ts");
-  const config = { pack: "ts-web", dev: { command: "npx next dev -p 3100", url: "http://localhost:3100" }, lint: { paths: ["src"] }, rules: {} };
+  const { upgradeConfig } = await import("../src/config.ts");
+  const config = upgradeConfig({ version: 2, checks: [], verifiers: [], dev: { command: "npx next dev -p 3100", url: "http://localhost:3100" } });
   assert.deepEqual(withPortOverride(config, "3217").dev, { command: "npx next dev -p 3217", url: "http://localhost:3217" });
   assert.deepEqual(withPortOverride(config, undefined).dev, config.dev);
   const deflt = { ...config, dev: { command: "npm run dev", url: "http://localhost" } };
-  assert.equal(withPortOverride(deflt, "3300").dev.url, "http://localhost:3300");
+  assert.equal(withPortOverride(deflt, "3300").dev!.url, "http://localhost:3300");
 });

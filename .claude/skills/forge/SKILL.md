@@ -1,36 +1,38 @@
 ---
 name: forge
-description: Use on every code change in this repo. Runs forge's checks (typecheck + lint ratchet) and runtime verification (the app opened in a real browser, with screenshots and video) before you call work done. Also use when adding a page or screen (register it in features.json) and when a forge lint rule blocks you.
+description: Use on every code change in this repo. Forge runs this repository's own checks and verification and will not let you finish until they pass and you have looked at the evidence. Also use when adding a feature (register it in features.json) and when a check blocks you.
 ---
 
-# Forge: prove it works before you say it works
+# Forge: the method
 
-This repo uses forge. A change is done only when both commands pass and you have looked at the evidence.
+This codebase is the input for every future agent. It must only get cleaner. Forge enforces that with this repository's own tools and rules (see `forge.json`): you follow the method, the repository decides the rules.
 
 ## The loop
 
-1. Make the change.
-2. `forge check` — typecheck plus lint. Existing lint debt is allowed; anything **new** fails. Fix every new violation at the root cause.
-3. `forge verify --changed` — starts the dev server if needed, follows imports from your changed files to the pages that use them, opens those in a real browser, records screenshots, video, console errors, uncaught errors and 5xx responses. Use `forge verify <feature-id>` to target one, `forge verify` for all.
-4. Open the screenshots it lists (Read the PNG files) and confirm the screen shows what the task asked for. A green run on the wrong screen is not done.
-5. In your final message, give the verify run id and say what you saw.
+1. Make the change. Keep it small and about one thing.
+2. `forge check` runs every check this repository defines (its linters, type checker, scripts). Existing problems are recorded debt; anything **new** fails. Fix each new problem at its root cause.
+3. `forge verify --changed` runs this repository's verification on every feature your change touches and saves evidence (video and screenshots for screens; whatever the repository's verifiers record otherwise). `forge verify <feature-id>` targets one, `forge verify` runs all.
+4. Look at the evidence (open the screenshots and files it lists) and confirm it shows what the task asked for. A green run on the wrong screen is not done.
+5. End with: what you changed, the verify run id, what the evidence shows, and anything the owner must decide.
 
-A Stop hook (`forge gate`) enforces this: you cannot finish while `forge check` fails or a feature you touched has no passing verification since your last edit.
+A stop hook (`forge gate`) enforces this: you cannot finish while a check fails, while a feature you touched has no passing verification since your last edit, or while you changed what constrains you.
 
-## When a lint rule blocks you
+## What you may not change
 
-The rules encode corrections the owner already made. Never add `eslint-disable`, `oxlint-disable`, `@ts-ignore` or an allowlist entry to get past one. Read the message: it says how to fix the cause. If you believe a rule is wrong, finish the task without breaking it and say why in your final message.
+The rules, the checks and the method belong to the owner. Do not edit `forge.json`, `.forge/` rule files, linter or checker configuration, or recorded debt, and never disable a rule inline (`eslint-disable`, `noqa`, `@ts-ignore`, `#[allow]` and the like) to get past a check. The gate blocks it. Read the message: it says how to fix the cause. If you believe a rule is wrong or missing an allowance, finish the task without breaking it and say so in your summary.
+
+(Rule tasks are the exception: when the owner asks you to turn a correction into a rule, you add that rule.)
 
 ## Features
 
-`features.json` is the map of the app from the user's point of view. Each feature has an `id`, a `path`, `auth` (needs a signed-in user) and optional `steps`:
+`features.json` maps the product from the user's side. Each feature has an `id` and either a `path` (a screen) or files it owns (`paths`, globs), an optional `verifier`, and optional `steps` for screens:
 
 ```json
-{ "id": "pricing", "path": "/pricing", "auth": false, "steps": [{ "click": "text=Yearly" }, { "expectText": "per year" }] }
+{ "id": "pricing", "path": "/pricing", "steps": [{ "click": "text=Yearly" }, { "expectText": "per year" }] }
 ```
 
-Step kinds: `goto`, `click` (Playwright selector), `fill` (`{ "selector", "value" }`), `press` (`{ "selector", "key" }`), `expectUrl` (regex), `expectText`, `expectVisible`, `wait` (ms). With `"phone"` in `forge.json` viewports, every feature is also checked at phone width and fails if the layout overflows sideways. Broken third-party resources (images from other sites) show as warnings, not failures. When you add a page, add its feature in the same change. When you change a behavior, add steps that exercise it. Dynamic routes are skipped until someone sets a real example `path`.
+Step kinds: `goto`, `click`, `fill` (`{ "selector", "value" }`), `press` (`{ "selector", "key" }`), `expectUrl` (regex), `expectText`, `expectVisible`, `wait` (ms). When you add a screen or behavior, add its feature or steps in the same change. When behavior changes, add steps that exercise it.
 
 ## Gardening
 
-When you touch a file that has old lint debt, fix it while you are there: forge lowers the recorded debt automatically, and debt can never grow back.
+When you touch a file with old debt, fix it while you are there: forge lowers the recorded debt by itself, and it can never grow back.

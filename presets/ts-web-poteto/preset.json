@@ -1,0 +1,38 @@
+{
+  "name": "ts-web-poteto",
+  "description": "poteto's React/Next.js rules as a starting point: no comments, no useEffect outside allowed hooks, no raw timers in client components, no server code in client components. Copy it, then change any rule.",
+  "files": {
+    ".forge/rules/index.mjs": "rules/index.mjs",
+    ".oxlintrc.json": "oxlintrc.json"
+  },
+  "install": "npm i -D --no-audit --no-fund oxlint@^1.95.0",
+  "config": {
+    "checks": [
+      {
+        "name": "lint",
+        "command": "npx oxlint --format json src",
+        "format": "oxlint"
+      }
+    ],
+    "features": {
+      "discover": "next-app-router",
+      "trace": "ts-imports",
+      "aliases": {
+        "@/": "src/"
+      }
+    },
+    "rules": {
+      "aliases": {
+        "@/": "src/"
+      },
+      "serverOnly": [],
+      "effectsAllowed": [
+        "src/hooks/**"
+      ],
+      "timersAllowed": [
+        "src/hooks/**"
+      ],
+      "commentsAllowed": []
+    }
+  }
+}

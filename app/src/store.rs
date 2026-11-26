@@ -123,14 +123,17 @@ pub fn stats(root: &Path) -> Value {
 }
 
 pub fn setup_outdated(root: &Path) -> bool {
-    let pack = read_json(&root.join("forge.json")).ok().and_then(|c| c["pack"].as_str().map(String::from)).unwrap_or_else(|| "ts-web".into());
-    let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packs").join(&pack);
-    let differs = |pack_file: &str, repo_file: &str| match (fs::read(packs.join(pack_file)), fs::read(root.join(repo_file))) {
+    if !root.join("forge.json").exists() {
+        return false;
+    }
+    let old_format = read_json(&root.join("forge.json")).map(|c| c["version"] != 2).unwrap_or(false);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skill/SKILL.md");
+    let skill_differs = match (fs::read(skill), fs::read(root.join(".claude/skills/forge/SKILL.md"))) {
         (Ok(a), Ok(b)) => a != b,
         (Ok(_), Err(_)) => true,
         _ => false,
     };
-    root.join("forge.json").exists() && (differs("rules/index.mjs", ".forge/rules/index.mjs") || differs("skill/SKILL.md", ".claude/skills/forge/SKILL.md"))
+    old_format || skill_differs
 }
 
 pub fn summarize_run(run: &Value) -> Value {
@@ -202,29 +205,87 @@ pub fn validate_features(value: &Value) -> Result<()> {
 }
 
 pub fn validate_config(value: &Value) -> Result<()> {
-    if !value["dev"]["command"].is_string() || !value["dev"]["url"].as_str().is_some_and(|u| u.starts_with("http")) {
-        bail!("dev.command and dev.url (http…) are required");
+    if value["version"] != 2 {
+        bail!("forge.json must be version 2 (run `forge init` once to upgrade it)");
     }
-    if !value["lint"]["paths"].as_array().is_some_and(|p| !p.is_empty() && p.iter().all(|x| x.is_string())) {
-        bail!("lint.paths must be a non-empty list of paths");
-    }
-    if let Some(v) = value.get("viewports") {
-        let ok = v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|x| x == "desktop" || x == "phone"));
-        if !ok {
-            bail!("viewports must list desktop and/or phone");
+    let checks = value["checks"].as_array().ok_or_else(|| anyhow!("checks must be a list"))?;
+    let mut names = std::collections::HashSet::new();
+    for c in checks {
+        let name = c["name"].as_str().filter(|n| !n.trim().is_empty()).ok_or_else(|| anyhow!("every check needs a name"))?;
+        if !names.insert(name) {
+            bail!("two checks are named {name}");
+        }
+        if !c["command"].as_str().is_some_and(|c| !c.trim().is_empty()) {
+            bail!("check {name} needs a command");
+        }
+        let format = c["format"].as_str().unwrap_or("");
+        if !["oxlint", "eslint", "sarif", "ruff", "lines", "exit"].contains(&format) {
+            bail!("check {name}: format must be oxlint, eslint, sarif, ruff, lines or exit");
+        }
+        if format == "lines" && !c["pattern"].as_str().is_some_and(|p| p.contains("?<file>")) {
+            bail!("check {name}: a lines check needs a pattern with a (?<file>…) group");
         }
     }
-    for key in ["serverOnly", "effectsAllowed", "timersAllowed", "commentsAllowed"] {
-        if let Some(v) = value["rules"].get(key) {
-            if !v.as_array().is_some_and(|a| a.iter().all(|x| x.is_string())) {
-                bail!("rules.{key} must be a list of strings");
+    for v in value["verifiers"].as_array().ok_or_else(|| anyhow!("verifiers must be a list"))? {
+        let name = v["name"].as_str().filter(|n| !n.trim().is_empty()).ok_or_else(|| anyhow!("every verifier needs a name"))?;
+        match v["kind"].as_str() {
+            Some("browser") => {
+                if !value["dev"]["url"].as_str().is_some_and(|u| u.starts_with("http")) || !value["dev"]["command"].is_string() {
+                    bail!("the browser verifier {name} needs dev.command and dev.url (http…)");
+                }
             }
+            Some("command") => {
+                if !v["command"].as_str().is_some_and(|c| !c.trim().is_empty()) {
+                    bail!("verifier {name} needs a command");
+                }
+            }
+            _ => bail!("verifier {name}: kind must be browser or command"),
+        }
+    }
+    if let Some(v) = value["browser"].get("viewports") {
+        let ok = v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|x| x == "desktop" || x == "phone"));
+        if !ok {
+            bail!("browser.viewports must list desktop and/or phone");
         }
     }
     Ok(())
 }
 
+pub fn method(root: &Path) -> Result<Value> {
+    let cfg = read_json(&root.join("forge.json"))?;
+    let defaults = json!({ "gate": true, "ratchet": true, "requireVerification": true, "requireEvidence": true, "protectConfig": true, "protect": [] });
+    let mut m = defaults.clone();
+    if let Some(obj) = cfg["method"].as_object() {
+        for (k, v) in obj {
+            m[k] = v.clone();
+        }
+    }
+    Ok(m)
+}
+
+pub fn set_method(root: &Path, value: &Value) -> Result<Value> {
+    let path = root.join("forge.json");
+    let mut cfg = read_json(&path)?;
+    if cfg["version"] != 2 {
+        bail!("upgrade forge.json first (Settings → Update forge setup)");
+    }
+    for key in ["gate", "ratchet", "requireVerification", "requireEvidence", "protectConfig"] {
+        if !value[key].is_boolean() {
+            bail!("method.{key} must be true or false");
+        }
+    }
+    if !value["protect"].as_array().is_some_and(|a| a.iter().all(|g| g.as_str().is_some_and(|g| !g.trim().is_empty() && !g.starts_with('/') && !g.contains("..")))) {
+        bail!("method.protect must be a list of paths or globs inside the repository");
+    }
+    cfg["method"] = value.clone();
+    write_json(&path, &cfg)?;
+    method(root)
+}
+
 pub fn rules(root: &Path) -> Result<Value> {
+    if !root.join(".oxlintrc.json").exists() {
+        return Ok(json!({ "rules": [], "gate": gate_enabled(root) }));
+    }
     let cfg = read_json(&root.join(".oxlintrc.json"))?;
     let rules = cfg["rules"].as_object().cloned().unwrap_or_default();
     let list: Vec<Value> = rules
@@ -266,12 +327,30 @@ pub fn set_gate(root: &Path, on: bool) -> Result<()> {
     write_json(&path, &settings)
 }
 
+pub const EVIDENCE_TYPES: &[(&str, &str)] = &[
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+    ("webm", "video/webm"),
+    ("mp4", "video/mp4"),
+    ("txt", "text/plain; charset=utf-8"),
+    ("log", "text/plain; charset=utf-8"),
+    ("md", "text/plain; charset=utf-8"),
+    ("csv", "text/plain; charset=utf-8"),
+    ("cast", "text/plain; charset=utf-8"),
+    ("json", "text/plain; charset=utf-8"),
+];
+
+pub fn evidence_type(file: &str) -> Option<&'static str> {
+    let ext = file.rsplit_once('.')?.1.to_ascii_lowercase();
+    EVIDENCE_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, t)| *t)
+}
+
 pub fn safe_evidence_path(root: &Path, run: &str, feature: &str, file: &str) -> Option<PathBuf> {
-    if !["screenshot.png", "video.webm"].contains(&file) {
-        return None;
-    }
-    let ok = |s: &str| !s.is_empty() && !s.contains('/') && !s.contains('\\') && s != "." && s != "..";
-    if !ok(run) || !ok(feature) {
+    let ok = |s: &str| !s.is_empty() && s.len() < 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && !s.starts_with('.');
+    if !ok(run) || !ok(feature) || !ok(file) || evidence_type(file).is_none() {
         return None;
     }
     let path = root.join(".forge/evidence").join(run).join(feature).join(file);
@@ -322,7 +401,9 @@ mod tests {
         assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "screenshot.png").is_some());
         assert!(safe_evidence_path(dir.path(), "..", "f--desktop", "screenshot.png").is_none());
         assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "../../x").is_none());
-        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "secret.txt").is_none());
+        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "secret.sh").is_none());
+        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "page.html").is_none(), "html is never served from the app's origin");
+        assert_eq!(evidence_type("response.JSON"), Some("text/plain; charset=utf-8"), "json evidence is shown as text, never executed");
     }
 
     #[test]
