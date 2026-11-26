@@ -1,0 +1,325 @@
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub fn forge_home() -> PathBuf {
+    std::env::var_os("FORGE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".forge"))
+}
+
+pub fn read_json(path: &Path) -> Result<Value> {
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
+}
+
+pub fn write_json(path: &Path, value: &Value) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    fs::write(&tmp, serde_json::to_string_pretty(value)? + "\n")?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn registry_file() -> PathBuf {
+    forge_home().join("repos.json")
+}
+
+pub fn list_repos() -> Vec<String> {
+    read_json(&registry_file())
+        .ok()
+        .and_then(|v| v.get("repos").cloned())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_repos(repos: &[String]) -> Result<()> {
+    write_json(&registry_file(), &json!({ "repos": repos }))
+}
+
+pub fn repo_at(id: usize) -> Result<PathBuf> {
+    list_repos().get(id).map(PathBuf::from).ok_or_else(|| anyhow!("unknown repo {id}"))
+}
+
+pub fn git(root: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git").args(args).current_dir(root).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+pub fn read_runs(root: &Path) -> Vec<Value> {
+    fs::read_to_string(root.join(".forge/runs/runs.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn parse_time(iso: &str) -> Option<i64> {
+    let (date, time) = iso.split_once('T')?;
+    let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.trim_end_matches('Z').split(':');
+    let (h, mi) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?);
+    let s = t.next()?.split('.').next()?.parse::<i64>().ok()?;
+    let (y2, m2) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(((days * 24 + h) * 60 + mi) * 60 + s)
+}
+
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn pass_rate(runs: &[Value], kind: &str, now: i64) -> Value {
+    let recent: Vec<&Value> = runs
+        .iter()
+        .filter(|r| r["kind"] == kind && r["at"].as_str().and_then(parse_time).is_some_and(|t| now - t < 7 * 86_400))
+        .collect();
+    let passed = recent.iter().filter(|r| r["ok"] == true).count();
+    let rate = if recent.is_empty() { Value::Null } else { json!(passed as f64 / recent.len() as f64) };
+    json!({ "runs": recent.len(), "passed": passed, "rate": rate })
+}
+
+pub fn revert_rate(subjects: &[&str]) -> Value {
+    let reverts = subjects.iter().filter(|s| s.starts_with("Revert \"")).count();
+    let rate = if subjects.is_empty() { 0.0 } else { reverts as f64 / subjects.len() as f64 };
+    json!({ "commits": subjects.len(), "reverts": reverts, "rate": rate })
+}
+
+pub fn baseline_counts(root: &Path) -> Option<(BTreeMap<String, u64>, u64, String)> {
+    let b = read_json(&root.join(".forge/baseline.json")).ok()?;
+    let counts: BTreeMap<String, u64> = serde_json::from_value(b["counts"].clone()).ok()?;
+    Some((counts, b["initialTotal"].as_u64().unwrap_or(0), b["createdAt"].as_str().unwrap_or("").to_string()))
+}
+
+pub fn stats(root: &Path) -> Value {
+    let runs = read_runs(root);
+    let log = git(root, &["log", "--no-merges", "--since=30.days", "--format=%s"]).unwrap_or_default();
+    let subjects: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
+    let debt = baseline_counts(root).map(|(counts, initial, since)| json!({ "now": counts.values().sum::<u64>(), "initial": initial, "since": since }));
+    json!({
+        "check": pass_rate(&runs, "check", now_secs()),
+        "verify": pass_rate(&runs, "verify", now_secs()),
+        "reverts30d": revert_rate(&subjects),
+        "debt": debt,
+        "lastRun": runs.last().map(summarize_run),
+        "branch": git(root, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "dirty": git(root, &["status", "--porcelain"]).map(|s| s.lines().count()).unwrap_or(0),
+        "initialized": root.join("forge.json").exists(),
+    })
+}
+
+pub fn summarize_run(run: &Value) -> Value {
+    let mut r = run.clone();
+    if let Some(obj) = r.as_object_mut() {
+        if let Some(results) = obj.remove("results").and_then(|v| v.as_array().cloned()) {
+            let failed: Vec<Value> = results.iter().filter(|x| x["ok"] != true).map(|x| json!(format!("{} ({})", x["id"].as_str().unwrap_or("?"), x["viewport"].as_str().unwrap_or("")))).collect();
+            obj.insert("failedFeatures".into(), json!(failed));
+        }
+        obj.remove("newViolations");
+        if let Some(tc) = obj.get_mut("typecheck").and_then(|v| v.as_object_mut()) {
+            tc.remove("output");
+        }
+    }
+    r
+}
+
+pub fn debt(root: &Path) -> Value {
+    let Some((counts, initial, since)) = baseline_counts(root) else { return json!(null) };
+    let mut by_rule: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_file: BTreeMap<String, u64> = BTreeMap::new();
+    for (key, n) in &counts {
+        let (file, rule) = key.rsplit_once("::").unwrap_or((key, "unknown"));
+        *by_rule.entry(rule.to_string()).or_default() += n;
+        *by_file.entry(file.to_string()).or_default() += n;
+    }
+    let mut files: Vec<(String, u64)> = by_file.into_iter().collect();
+    files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut rules: Vec<(String, u64)> = by_rule.into_iter().collect();
+    rules.sort_by(|a, b| b.1.cmp(&a.1));
+    let trend: Vec<Value> = read_runs(root)
+        .iter()
+        .filter(|r| r["kind"] == "check" && r["lint"]["debt"].is_number())
+        .map(|r| json!({ "at": r["at"], "debt": r["lint"]["debt"] }))
+        .collect();
+    json!({
+        "now": counts.values().sum::<u64>(),
+        "initial": initial,
+        "since": since,
+        "byRule": rules.iter().map(|(r, n)| json!({ "rule": r, "count": n })).collect::<Vec<_>>(),
+        "topFiles": files.iter().take(25).map(|(f, n)| json!({ "file": f, "count": n })).collect::<Vec<_>>(),
+        "trend": trend,
+    })
+}
+
+pub fn validate_features(value: &Value) -> Result<()> {
+    let features = value.get("features").and_then(|f| f.as_array()).ok_or_else(|| anyhow!("features.json needs a \"features\" array"))?;
+    let mut ids = std::collections::HashSet::new();
+    for f in features {
+        let id = f["id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("every feature needs a non-empty id"))?;
+        if !ids.insert(id) {
+            bail!("duplicate feature id {id}");
+        }
+        if !(f["path"].is_null() || f["path"].as_str().is_some_and(|p| p.starts_with('/'))) {
+            bail!("feature {id}: path must start with / or be null");
+        }
+        if let Some(steps) = f.get("steps") {
+            let steps = steps.as_array().ok_or_else(|| anyhow!("feature {id}: steps must be a list"))?;
+            for step in steps {
+                let kind = step.as_object().and_then(|o| (o.len() == 1).then(|| o.keys().next().cloned()).flatten());
+                let known = ["goto", "click", "fill", "press", "expectUrl", "expectText", "expectVisible", "wait"];
+                if !kind.as_deref().is_some_and(|k| known.contains(&k)) {
+                    bail!("feature {id}: each step is one of {}", known.join(", "));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_config(value: &Value) -> Result<()> {
+    if !value["dev"]["command"].is_string() || !value["dev"]["url"].as_str().is_some_and(|u| u.starts_with("http")) {
+        bail!("dev.command and dev.url (http…) are required");
+    }
+    if !value["lint"]["paths"].as_array().is_some_and(|p| !p.is_empty() && p.iter().all(|x| x.is_string())) {
+        bail!("lint.paths must be a non-empty list of paths");
+    }
+    if let Some(v) = value.get("viewports") {
+        let ok = v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|x| x == "desktop" || x == "phone"));
+        if !ok {
+            bail!("viewports must list desktop and/or phone");
+        }
+    }
+    for key in ["serverOnly", "effectsAllowed", "timersAllowed", "commentsAllowed"] {
+        if let Some(v) = value["rules"].get(key) {
+            if !v.as_array().is_some_and(|a| a.iter().all(|x| x.is_string())) {
+                bail!("rules.{key} must be a list of strings");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn rules(root: &Path) -> Result<Value> {
+    let cfg = read_json(&root.join(".oxlintrc.json"))?;
+    let rules = cfg["rules"].as_object().cloned().unwrap_or_default();
+    let list: Vec<Value> = rules
+        .iter()
+        .map(|(name, level)| {
+            let level = level.as_str().or_else(|| level.get(0).and_then(|l| l.as_str())).unwrap_or("error");
+            json!({ "name": name, "on": level != "off", "level": level })
+        })
+        .collect();
+    Ok(json!({ "rules": list, "gate": gate_enabled(root) }))
+}
+
+pub fn set_rule(root: &Path, name: &str, on: bool) -> Result<()> {
+    let path = root.join(".oxlintrc.json");
+    let mut cfg = read_json(&path)?;
+    let rules = cfg["rules"].as_object_mut().ok_or_else(|| anyhow!(".oxlintrc.json has no rules"))?;
+    if !rules.contains_key(name) {
+        bail!("unknown rule {name}");
+    }
+    rules.insert(name.to_string(), json!(if on { "error" } else { "off" }));
+    write_json(&path, &cfg)
+}
+
+fn gate_enabled(root: &Path) -> bool {
+    read_json(&root.join(".claude/settings.json")).map(|s| s["hooks"]["Stop"].to_string().contains("forge gate")).unwrap_or(false)
+}
+
+pub fn set_gate(root: &Path, on: bool) -> Result<()> {
+    let path = root.join(".claude/settings.json");
+    let mut settings = read_json(&path).unwrap_or_else(|_| json!({}));
+    let obj = settings.as_object_mut().ok_or_else(|| anyhow!("settings.json is not an object"))?;
+    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
+    let stop = hooks.as_object_mut().ok_or_else(|| anyhow!("hooks is not an object"))?.entry("Stop").or_insert_with(|| json!([]));
+    let list = stop.as_array_mut().ok_or_else(|| anyhow!("hooks.Stop is not a list"))?;
+    list.retain(|h| !h.to_string().contains("forge gate"));
+    if on {
+        list.push(json!({ "hooks": [{ "type": "command", "command": "forge gate", "timeout": 300 }] }));
+    }
+    write_json(&path, &settings)
+}
+
+pub fn safe_evidence_path(root: &Path, run: &str, feature: &str, file: &str) -> Option<PathBuf> {
+    if !["screenshot.png", "video.webm"].contains(&file) {
+        return None;
+    }
+    let ok = |s: &str| !s.is_empty() && !s.contains('/') && !s.contains('\\') && s != "." && s != "..";
+    if !ok(run) || !ok(feature) {
+        return None;
+    }
+    let path = root.join(".forge/evidence").join(run).join(feature).join(file);
+    path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_iso_times() {
+        assert_eq!(parse_time("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(parse_time("2026-11-26T01:20:21.378Z"), Some(1_795_656_021));
+    }
+
+    #[test]
+    fn pass_rate_counts_last_week_only() {
+        let now = parse_time("2026-11-26T00:00:00Z").unwrap();
+        let runs = vec![
+            json!({ "kind": "check", "ok": true, "at": "2026-11-25T00:00:00Z" }),
+            json!({ "kind": "check", "ok": false, "at": "2026-11-24T00:00:00Z" }),
+            json!({ "kind": "check", "ok": true, "at": "2026-10-01T00:00:00Z" }),
+            json!({ "kind": "verify", "ok": true, "at": "2026-11-25T00:00:00Z" }),
+        ];
+        assert_eq!(pass_rate(&runs, "check", now), json!({ "runs": 2, "passed": 1, "rate": 0.5 }));
+    }
+
+    #[test]
+    fn revert_rate_counts_revert_commits() {
+        assert_eq!(revert_rate(&["Revert \"x\"", "add y", "fix z", "add w"])["reverts"], 1);
+    }
+
+    #[test]
+    fn feature_validation_rejects_bad_input() {
+        assert!(validate_features(&json!({ "features": [{ "id": "a", "path": "/a", "steps": [{ "click": "x" }] }] })).is_ok());
+        assert!(validate_features(&json!({ "features": [{ "id": "a", "path": "/a" }, { "id": "a", "path": "/b" }] })).is_err());
+        assert!(validate_features(&json!({ "features": [{ "id": "a", "path": "a" }] })).is_err());
+        assert!(validate_features(&json!({ "features": [{ "id": "a", "path": null, "steps": [{ "dance": 1 }] }] })).is_err());
+    }
+
+    #[test]
+    fn evidence_paths_cannot_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join(".forge/evidence/r1/f--desktop");
+        fs::create_dir_all(&shot).unwrap();
+        fs::write(shot.join("screenshot.png"), b"x").unwrap();
+        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "screenshot.png").is_some());
+        assert!(safe_evidence_path(dir.path(), "..", "f--desktop", "screenshot.png").is_none());
+        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "../../x").is_none());
+        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "secret.txt").is_none());
+    }
+
+    #[test]
+    fn gate_toggle_round_trips_and_keeps_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(&dir.path().join(".claude/settings.json"), &json!({ "enabledPlugins": { "x": true } })).unwrap();
+        set_gate(dir.path(), true).unwrap();
+        assert!(gate_enabled(dir.path()));
+        set_gate(dir.path(), true).unwrap();
+        let s = read_json(&dir.path().join(".claude/settings.json")).unwrap();
+        assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        set_gate(dir.path(), false).unwrap();
+        assert!(!gate_enabled(dir.path()));
+        assert_eq!(read_json(&dir.path().join(".claude/settings.json")).unwrap()["enabledPlugins"]["x"], true);
+    }
+}

@@ -40,7 +40,9 @@ export function init(root: string, opts: { pack: string; installDeps: boolean })
   log.push(discoverFeatures(root));
 
   mkdirSync(join(root, ".forge", "rules"), { recursive: true });
-  for (const file of readdirSync(pack.rulesDir)) copyFileSync(join(pack.rulesDir, file), join(root, ".forge", "rules", file));
+  for (const file of readdirSync(pack.rulesDir)) {
+    if (file !== "local.mjs") copyFileSync(join(pack.rulesDir, file), join(root, ".forge", "rules", file));
+  }
   log.push(".forge/rules: updated from the pack");
   write(".oxlintrc.json", JSON.stringify(pack.oxlintConfig(), null, 2) + "\n");
   write(".claude/skills/forge/SKILL.md", readFileSync(pack.skillFile, "utf8"));

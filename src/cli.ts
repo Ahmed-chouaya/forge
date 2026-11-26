@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 import { repoRoot, loadConfig } from "./config.ts";
-import { check, writeBaseline } from "./check.ts";
+import { check, writeBaseline, addRuleToBaseline } from "./check.ts";
 import { init, discoverFeatures } from "./init.ts";
 import { verify } from "./verify.ts";
 import { stats } from "./stats.ts";
@@ -15,7 +15,7 @@ const HELP = `forge: a quality environment for AI coding agents
   forge verify [ids...] [--changed [--base ref]] [--json]
                                              open features in a real browser: screenshots, video, errors
   forge discover [--force]                   add new pages to features.json
-  forge baseline                             re-record current lint violations as debt (owner only)
+  forge baseline [--add-rule forge/x]        re-record all lint debt (owner only), or record one new rule's existing violations
   forge stats [--json]                       pass rates, revert rate, lint debt
   forge gate [--base ref]                     Claude Code Stop hook: blocks the agent until check passes and changed features are verified
   forge ui [--port 4545]                     read-only dashboard for every registered repo
@@ -42,6 +42,7 @@ async function main() {
       "no-typecheck": { type: "boolean", default: false },
       changed: { type: "boolean", default: false },
       base: { type: "string" },
+      "add-rule": { type: "string" },
       json: { type: "boolean", default: false },
       force: { type: "boolean", default: false },
       port: { type: "string", default: "4545" },
@@ -94,6 +95,11 @@ async function main() {
       return;
     }
     case "baseline": {
+      if (values["add-rule"]) {
+        const added = addRuleToBaseline(repoRoot(), values["add-rule"]);
+        console.log(`${added} existing ${values["add-rule"]} violation(s) recorded as debt`);
+        return;
+      }
       const b = writeBaseline(repoRoot());
       console.log(`baseline re-recorded: ${b.initialTotal} violations`);
       return;

@@ -1,0 +1,54 @@
+/* Pyre design tokens. Import after `@import "tailwindcss";`.
+   Every token is also a plain CSS variable on :root, so non-Tailwind code can use var(--color-ink) etc. */
+
+@theme {
+  /* surfaces: near-black with a warm cast */
+  --color-bg: #050404;
+  --color-surface: #0e0b09;
+  --color-surface-2: #17120e;
+  --color-line: #2e241b;
+  --color-line-strong: #4a3a2b;
+
+  /* text */
+  --color-ink: #f6e9d6;
+  --color-muted: #9a8c7a;
+
+  /* fire */
+  --color-ember: #da3a00; /* molten body of lit buttons and bars */
+  --color-flame: #ff8a3d; /* focus rings, links, active borders */
+  --color-spark: #ffb02e; /* small highlights: eyebrows, counters */
+
+  /* status */
+  --color-success: #8fd16a;
+  --color-danger: #ff5a45;
+
+  /* type */
+  --font-display: "Silkscreen", ui-monospace, monospace;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: var(--font-mono); /* the body face is mono */
+
+  /* pixel grid: fire is drawn in 3px cells; layout spacing stays on 4px */
+  --spacing: 4px;
+
+  /* zero radius everywhere: the system is square on purpose */
+  --radius-*: initial;
+  --radius-none: 0;
+
+  --ease-out-pixel: cubic-bezier(0.65, 0, 0.2, 1);
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  body {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-mono);
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: var(--color-ember);
+    color: #fff;
+  }
+}

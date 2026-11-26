@@ -67,6 +67,19 @@ function changedLines(root: string): ChangedLines | null {
   }
 }
 
+export function addRuleToBaseline(root: string, rule: string): number {
+  const file = baselineFile(root);
+  if (!existsSync(file)) return writeBaseline(root).initialTotal;
+  const baseline = readJson<Baseline>(file);
+  const code = rule.includes("(") ? rule : rule.replace(/^([^/]+)\/(.+)$/, "$1($2)");
+  const found = countByKey(lint(root).filter((d) => d.rule === code));
+  for (const [k, n] of Object.entries(found)) baseline.counts[k] = n;
+  const added = total(found);
+  baseline.initialTotal += added;
+  writeJson(file, baseline);
+  return added;
+}
+
 function typecheck(root: string, command: string | undefined) {
   if (!command) return { ok: true, errors: 0, output: "" };
   const res = spawnSync("sh", ["-c", command], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });

@@ -1,5 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join, relative, dirname, normalize, matchesGlob } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const root = process.cwd();
 const config = existsSync(join(root, "forge.json")) ? JSON.parse(readFileSync(join(root, "forge.json"), "utf8")).rules ?? {} : {};
@@ -131,9 +132,13 @@ const clientServerBoundary = {
   },
 };
 
+const localFile = new URL("./local.mjs", import.meta.url);
+const local = existsSync(localFile) ? (await import(pathToFileURL(localFile.pathname).href)).default : {};
+
 export default {
   meta: { name: "forge" },
   rules: {
+    ...local,
     "no-comments": noComments,
     "no-use-effect": noUseEffect,
     "no-raw-timers": noRawTimers,
