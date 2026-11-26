@@ -11,7 +11,8 @@ export type Stats = {
   outdated: boolean
 }
 export type Spend = { today: number; week: number; dailyLimit: number; taskLimit: number }
-export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null; spend: Spend }
+export type TeamBrief = { running: boolean; done: boolean; decisions: number; blocked: number; review: number; pausedReason: string | null }
+export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null; spend: Spend; team: TeamBrief | null }
 export type Violation = { file: string; line: number; rule: string; message: string }
 export type FeatureResult = {
   id: string
@@ -70,6 +71,10 @@ export type Job = {
   base: string | null
   baseBranch: string | null
   port: number | null
+  model?: string | null
+  runtime?: string
+  tokens?: number
+  team?: boolean
 }
 export type JobDiff = {
   isolated: boolean
@@ -112,7 +117,7 @@ export type Debt = {
   topFiles: { file: string; count: number }[]
   trend: { at: string; debt: number }[]
 } | null
-export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean; isolation: "worktree" | "inplace"; maxTaskUsd: number; dailyRepoUsd: number }
+export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean; isolation: "worktree" | "inplace"; maxTaskUsd: number; dailyRepoUsd: number; maxTaskMinutes: number }
 export type Health = { forgeCli: string; claude: boolean; node: boolean; git: boolean }
 export type GitInfo = { uncommitted: string; commits: { sha: string; subject: string; when: string; author: string }[] }
 
@@ -129,3 +134,50 @@ export const del = <T>(path: string) => api<T>(path, { method: "DELETE" })
 
 export const evidenceUrl = (repo: number, run: string, feature: string, file: string) =>
   `/api/repos/${repo}/evidence/${encodeURIComponent(run)}/${encodeURIComponent(feature)}/${file}`
+
+export type ModelOption = { ref: string; runtime: "claude" | "opencode"; label: string; free?: boolean }
+export type Models = { lead: string; worker: string; verifier: string }
+export type TaskStatus = "todo" | "working" | "verifying" | "merging" | "review" | "done" | "blocked" | "cancelled"
+export type Verdict = { at: number; by: string; pass: boolean; notes: string; job: string | null }
+export type TeamTask = {
+  id: string
+  title: string
+  description: string
+  acceptance: string[]
+  deps: string[]
+  kind: "agent" | "setup"
+  status: TaskStatus
+  attempts: number
+  workerJob: string | null
+  verifyJob: string | null
+  jobs: string[]
+  verdicts: Verdict[]
+  feedback: string | null
+  created: number
+  finished: number | null
+}
+export type Decision = { id: string; question: string; why: string; options: string[]; answer: string | null; asked: number; answered: number | null }
+export type Note = { at: number; text: string; job: string | null }
+export type LiveJob = { status: Job["status"]; model: string | null; title: string; kind: string; last: string | null; started: number; ended: number | null }
+export type Team = {
+  repo: string
+  brief: string
+  running: boolean
+  models: Models
+  maxAgents: number
+  autoMerge: boolean
+  maxAttempts: number
+  tasks: TeamTask[]
+  reports: Note[]
+  decisions: Decision[]
+  events: Note[]
+  leadJob: string | null
+  leadRuns: number
+  done: boolean
+  created: number
+  jobs: Record<string, LiveJob>
+  costUsd: number
+  tokens: number
+  runningAgents: number
+  pausedReason: string | null
+}

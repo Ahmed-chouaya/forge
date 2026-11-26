@@ -1,0 +1,283 @@
+import { useState } from "react"
+import { Badge, Button, Card, Input, Switch, Textarea, cn } from "../pyre"
+import { api, post, put, type Decision, type Models, type Team as TeamT, type TeamTask } from "../api"
+import { usePoll } from "../hooks/usePoll"
+import { href } from "../hooks/useRoute"
+import { Empty, ErrorNote, JobLog, ago } from "../ui/bits"
+import { Markdown } from "../ui/Markdown"
+import { ModelPicker } from "../ui/ModelPicker"
+import type { RepoProps } from "./RepoView"
+
+const columns: { title: string; statuses: TeamTask["status"][] }[] = [
+  { title: "To do", statuses: ["todo"] },
+  { title: "Building", statuses: ["working"] },
+  { title: "Checking", statuses: ["verifying", "merging", "review"] },
+  { title: "Done", statuses: ["done"] },
+  { title: "Stuck", statuses: ["blocked", "cancelled"] },
+]
+
+const statusTone = (s: TeamTask["status"]) => (s === "done" ? "success" : s === "blocked" ? "danger" : s === "working" || s === "verifying" || s === "merging" ? "fire" : "neutral")
+const shortModel = (m: string | null | undefined) => (m ? m.replace(/^opencode:/, "").replace(/^claude:$/, "Claude default").replace(/^claude:/, "") : "")
+
+function useAct(reload: () => void) {
+  const [error, setError] = useState<string | null>(null)
+  const act = async (fn: () => Promise<unknown>) => {
+    setError(null)
+    try {
+      await fn()
+      reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  return { error, act }
+}
+
+function ModelFields({ models, onChange, stacked = false }: { models: Models; onChange: (m: Models) => void; stacked?: boolean }) {
+  return (
+    <div className={cn("grid gap-4", !stacked && "sm:grid-cols-3")}>
+      <ModelPicker label="Lead" value={models.lead} onChange={(lead) => onChange({ ...models, lead })} hint="Plans, reports to you, asks only real decisions." />
+      <ModelPicker label="Workers" value={models.worker} onChange={(worker) => onChange({ ...models, worker })} hint="Build one task each, in their own worktree." />
+      <ModelPicker label="Verifier" value={models.verifier} onChange={(verifier) => onChange({ ...models, verifier })} hint="Checks each task independently. Read-only." />
+    </div>
+  )
+}
+
+export function TeamSetup({ repoId, reload }: { repoId: number; reload: () => void }) {
+  const [brief, setBrief] = useState("")
+  const [models, setModels] = useState<Models>({ lead: "", worker: "", verifier: "" })
+  const { error, act } = useAct(reload)
+  return (
+    <Card title="Start a team on this repository">
+      <p className="max-w-[70ch] text-sm text-muted">A lead plans from your brief and keeps planning. Workers build each task in their own worktree, an independent verifier checks it, and forge merges it only when the repository's checks pass and the touched features are verified. You read the lead's reports and answer only the decisions it cannot make.</p>
+      <Textarea label="Brief" rows={8} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="What to build, for whom, what matters most, what is out of scope." />
+      <ModelFields models={models} onChange={setModels} />
+      <ErrorNote error={error} />
+      <Button lit={brief.trim().length >= 20} disabled={brief.trim().length < 20} onClick={() => void act(() => post(`/api/repos/${repoId}/team`, { brief, models, start: true }))}>Start the team</Button>
+    </Card>
+  )
+}
+
+function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; reload: () => void }) {
+  const [answer, setAnswer] = useState("")
+  const { error, act } = useAct(reload)
+  const send = (text: string) => act(() => post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer: text }))
+  return (
+    <div className="grid gap-3 border border-ember/60 bg-ember/5 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-sm text-ink">{d.question}</p>
+        <span className="shrink-0 text-xs text-muted">{d.id} · {ago(d.asked)}</span>
+      </div>
+      {d.why && <p className="text-xs text-muted">{d.why}</p>}
+      {d.options.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {d.options.map((o) => <Button key={o} size="sm" variant="secondary" onClick={() => void send(o)}>{o}</Button>)}
+        </div>
+      )}
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (answer.trim()) void send(answer) }}>
+        <Input className="flex-1" aria-label={`Answer ${d.id}`} placeholder="Or write your answer" value={answer} onChange={(e) => setAnswer(e.target.value)} />
+        <Button type="submit" size="sm" variant="secondary" disabled={!answer.trim()}>Answer</Button>
+      </form>
+      <ErrorNote error={error} />
+    </div>
+  )
+}
+
+function TaskCard({ repoId, task, team, selected }: { repoId: number; task: TeamTask; team: TeamT; selected: boolean }) {
+  const live = task.status === "verifying" && task.verifyJob ? team.jobs[task.verifyJob] : task.workerJob ? team.jobs[task.workerJob] : undefined
+  const waiting = task.status === "todo" && task.deps.some((d) => team.tasks.find((t) => t.id === d)?.status !== "done")
+  return (
+    <a href={href.repo(repoId, "team", task.id)} aria-current={selected ? "true" : undefined} className={cn("grid gap-1.5 border p-3 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame", selected ? "border-flame bg-surface-2" : "border-line bg-surface hover:bg-surface-2", task.status === "cancelled" && "opacity-50")}>
+      <span className="flex items-center justify-between gap-2 text-[11px] text-muted">
+        <span>{task.id}</span>
+        <span className="flex gap-1">
+          {task.kind === "setup" && <Badge>setup</Badge>}
+          {task.attempts > 0 && <Badge tone={task.attempts >= team.maxAttempts ? "danger" : "neutral"}>try {Math.min(task.attempts + 1, team.maxAttempts)}/{team.maxAttempts}</Badge>}
+        </span>
+      </span>
+      <span className="text-sm leading-snug [overflow-wrap:anywhere]">{task.title}</span>
+      {(task.status === "working" || task.status === "verifying") && live?.status === "running" && live.last && <span className="truncate text-xs text-muted">{live.last}</span>}
+      {task.status === "verifying" && !task.verifyJob && <span className="text-xs text-muted">waiting for a verifier</span>}
+      {task.status === "merging" && <span className="text-xs text-flame">forge is checking and merging</span>}
+      {task.status === "review" && <span className="text-xs text-flame">passed: waits for your review</span>}
+      {waiting && <span className="text-xs text-muted">after {task.deps.join(", ")}</span>}
+    </a>
+  )
+}
+
+function TaskDetail({ repoId, task, team, reload }: { repoId: number; task: TeamTask; team: TeamT; reload: () => void }) {
+  const [note, setNote] = useState("")
+  const { error, act } = useAct(reload)
+  const action = (a: string) => act(() => post(`/api/repos/${repoId}/team/tasks/${encodeURIComponent(task.id)}`, { action: a, note }))
+  return (
+    <Card title={`${task.id} · ${task.title}`} action={<Badge tone={statusTone(task.status)}>{task.status}</Badge>}>
+      {task.description && <Markdown text={task.description} />}
+      {task.acceptance.length > 0 && (
+        <div className="grid gap-1">
+          <span className="text-[11px] text-muted uppercase">Acceptance criteria</span>
+          <ul className="grid list-[square] gap-1 pl-5 text-sm marker:text-line-strong">{task.acceptance.map((a) => <li key={a}>{a}</li>)}</ul>
+        </div>
+      )}
+      {task.deps.length > 0 && <p className="text-xs text-muted">Depends on {task.deps.join(", ")}</p>}
+      {task.verdicts.length > 0 && (
+        <div className="grid gap-2">
+          <span className="text-[11px] text-muted uppercase">Verdicts</span>
+          {[...task.verdicts].reverse().map((v, i) => (
+            <details key={i} className="border border-line" open={i === 0 && !v.pass}>
+              <summary className="flex min-h-9 cursor-pointer items-center gap-2 px-3 py-1 text-xs select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">
+                <Badge tone={v.pass ? "success" : "danger"}>{v.pass ? "pass" : "fail"}</Badge>
+                <span>{v.by}</span>
+                <span className="text-muted">{ago(v.at)}</span>
+              </summary>
+              <div className="max-h-80 overflow-auto border-t border-line p-3"><Markdown text={v.notes || "(no notes)"} /></div>
+            </details>
+          ))}
+        </div>
+      )}
+      {task.jobs.length > 0 && (
+        <div className="grid gap-2">
+          <span className="text-[11px] text-muted uppercase">Agents on this task</span>
+          {[...task.jobs].reverse().map((id, i) => {
+            const j = team.jobs[id]
+            return (
+              <details key={id} className="border border-line" open={i === 0 && j?.status === "running"}>
+                <summary className="flex min-h-9 cursor-pointer items-center gap-2 px-3 py-1 text-xs select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">
+                  <Badge tone={j?.status === "running" ? "fire" : j?.status === "ok" ? "success" : "danger"}>{j?.status ?? "?"}</Badge>
+                  <span className="min-w-0 truncate">{j?.kind === "verify-agent" ? "verifier" : "worker"} · {shortModel(j?.model)}</span>
+                  <span className="text-muted">{j ? ago(j.started) : ""}</span>
+                </summary>
+                <div className="border-t border-line p-3"><JobLog id={id} height="h-[360px]" onDone={reload} /></div>
+              </details>
+            )
+          })}
+        </div>
+      )}
+      {(task.status === "blocked" || task.status === "cancelled" || task.status === "todo") && (
+        <div className="grid gap-2 border-t border-line pt-4">
+          {task.status === "blocked" && task.feedback && <pre className="max-h-48 overflow-auto border border-danger/50 bg-danger/10 p-3 text-xs whitespace-pre-wrap text-danger">{task.feedback}</pre>}
+          {task.status !== "todo" && <Textarea label="Note for the next attempt (optional)" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />}
+          <div className="flex flex-wrap gap-2">
+            {task.status !== "todo" && <Button size="sm" variant="secondary" onClick={() => void action("retry")}>Try again</Button>}
+            {task.status !== "cancelled" && <Button size="sm" variant="ghost" onClick={() => void action("cancel")}>Cancel task</Button>}
+          </div>
+        </div>
+      )}
+      {task.status === "review" && task.workerJob && <p className="text-sm text-muted">Auto-merge is off: review it in <a className="text-flame underline" href={href.repo(repoId, "agents", task.workerJob)}>Agents</a>.</p>}
+      <ErrorNote error={error} />
+    </Card>
+  )
+}
+
+function TeamSettings({ repoId, team, reload }: { repoId: number; team: TeamT; reload: () => void }) {
+  const [models, setModels] = useState<Models | null>(null)
+  const [brief, setBrief] = useState<string | null>(null)
+  const { error, act } = useAct(reload)
+  const changed = models !== null || (brief !== null && brief !== team.brief)
+  return (
+    <Card title="Team settings">
+      <ModelFields stacked models={models ?? team.models} onChange={setModels} />
+      <Textarea label="Brief" rows={6} value={brief ?? team.brief} onChange={(e) => setBrief(e.target.value)} hint="Changing it makes the lead re-plan." />
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Input label="Agents at once" type="number" min={1} max={8} value={String(team.maxAgents)} onChange={(e) => void act(() => put(`/api/repos/${repoId}/team`, { maxAgents: Number(e.target.value) }))} />
+        <div className="grid content-end pb-2">
+          <Switch checked={team.autoMerge} onCheckedChange={(autoMerge) => void act(() => put(`/api/repos/${repoId}/team`, { autoMerge }))} label="Merge when the verifier and forge's gate pass" />
+        </div>
+      </div>
+      <ErrorNote error={error} />
+      <Button variant="secondary" size="sm" className="justify-self-start" disabled={!changed} onClick={() => void act(async () => { await put(`/api/repos/${repoId}/team`, { ...(models ? { models } : {}), ...(brief !== null ? { brief } : {}) }); setModels(null); setBrief(null) })}>Save</Button>
+    </Card>
+  )
+}
+
+export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
+  const data = usePoll(() => api<{ team: TeamT | null }>(`/api/repos/${repo.id}/team`), 3000, `team-${repo.id}`)
+  const reload = () => { void data.reload(); reloadRepo() }
+  const { error, act } = useAct(reload)
+  const team = data.data?.team
+  if (data.data && !team) return <TeamSetup repoId={repo.id} reload={reload} />
+  if (!team) return <ErrorNote error={data.error} />
+  const open = team.decisions.filter((d) => !d.answer)
+  const selected = team.tasks.find((t) => t.id === item)
+  const lead = team.leadJob ? team.jobs[team.leadJob] : undefined
+  const [latest, ...older] = [...team.reports].reverse()
+  const done = team.tasks.filter((t) => t.status === "done").length
+  const state = team.running ? "working" : team.done ? "done" : "paused"
+
+  return (
+    <div className="grid gap-6">
+      <Card title="Team" action={<Badge tone={team.running ? "fire" : team.done ? "success" : "neutral"}>{state}</Badge>}>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <p className="text-sm text-muted">
+            <span className="text-ink tabular-nums">{team.runningAgents}</span>/{team.maxAgents} agents working · <span className="text-ink tabular-nums">{done}</span> of {team.tasks.filter((t) => t.status !== "cancelled").length} tasks done · ${team.costUsd.toFixed(2)} · {(team.tokens / 1000).toFixed(0)}k tokens
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {team.running ? (
+              <Button variant="secondary" size="sm" onClick={() => void act(() => put(`/api/repos/${repo.id}/team`, { running: false }))}>Pause team</Button>
+            ) : (
+              <Button lit size="sm" onClick={() => void act(() => put(`/api/repos/${repo.id}/team`, { running: true }))}>{team.done ? "Keep improving" : "Start team"}</Button>
+            )}
+            <Button variant="ghost" size="sm" disabled={Boolean(team.leadJob)} onClick={() => void act(() => post(`/api/repos/${repo.id}/team/meeting`, {}))}>Ask the lead for a report</Button>
+          </div>
+        </div>
+        {!team.running && team.pausedReason && <p role="status" className="border border-danger/50 bg-danger/10 px-3 py-2 text-sm text-danger">Forge paused the team: {team.pausedReason}</p>}
+        {lead?.status === "running" && <p className="truncate text-xs text-flame">Lead ({shortModel(lead.model)}) is planning{lead.last ? `: ${lead.last}` : "…"}</p>}
+        <ErrorNote error={error} />
+      </Card>
+
+      {open.length > 0 && (
+        <section className="grid gap-3">
+          <h2 className="text-xs font-bold uppercase">Decisions for you <span className="font-normal text-flame">{open.length}</span></h2>
+          {open.map((d) => <DecisionCard key={d.id} repoId={repo.id} d={d} reload={reload} />)}
+        </section>
+      )}
+
+      <div className="grid gap-6 2xl:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="grid min-w-0 content-start gap-6">
+          <section className="grid gap-2" aria-label="Board">
+            {team.tasks.length === 0 ? (
+              <Empty>{lead?.status === "running" ? "The lead is reading the brief and planning the first tasks." : "No tasks yet. Start the team."}</Empty>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+                {columns.map((c) => {
+                  const list = team.tasks.filter((t) => c.statuses.includes(t.status))
+                  return (
+                    <div key={c.title} className="grid min-w-0 content-start gap-2">
+                      <h3 className="flex h-8 items-center justify-between border-b border-line text-[11px] text-muted uppercase">{c.title}<span className="tabular-nums">{list.length}</span></h3>
+                      {list.map((t) => <TaskCard key={t.id} repoId={repo.id} task={t} team={team} selected={t.id === item} />)}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+          {selected && <TaskDetail repoId={repo.id} task={selected} team={team} reload={reload} />}
+        </div>
+
+        <div className="grid min-w-0 content-start gap-6">
+          <Card title="Lead's report" action={latest ? <span className="text-xs text-muted">{ago(latest.at)}</span> : undefined}>
+            {latest ? <Markdown text={latest.text} /> : <p className="text-sm text-muted">The lead writes a report each time it plans.</p>}
+            {older.length > 0 && (
+              <details className="border border-line">
+                <summary className="flex h-9 cursor-pointer items-center px-3 text-[11px] text-muted uppercase select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">Earlier reports ({older.length})</summary>
+                <div className="grid gap-4 border-t border-line p-3">
+                  {older.map((r) => <div key={r.at} className="grid gap-1 border-b border-line pb-3 last:border-0"><span className="text-xs text-muted">{ago(r.at)}</span><Markdown text={r.text} /></div>)}
+                </div>
+              </details>
+            )}
+          </Card>
+          <Card title="Activity">
+            <ul className="grid max-h-96 gap-1.5 overflow-auto">
+              {[...team.events].reverse().slice(0, 60).map((e, i) => (
+                <li key={i} className="grid grid-cols-[64px_1fr] gap-2 text-xs">
+                  <span className="text-muted">{ago(e.at)}</span>
+                  <span className="[overflow-wrap:anywhere]">{e.text}</span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+          <TeamSettings repoId={repo.id} team={team} reload={reload} />
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -3,6 +3,7 @@ import { Badge, Button, Card, Input, Select, Switch } from "../pyre"
 import { api, put, type AppSettings as Settings, type Health } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ErrorNote, PageTitle } from "../ui/bits"
+import { ModelPicker } from "../ui/ModelPicker"
 
 function RemoteAccess() {
   const remote = usePoll(() => api<{ enabled: boolean; local: boolean }>("/api/remote"), 0, "remote")
@@ -91,10 +92,11 @@ export function AppSettings() {
               hint="With worktrees, each task gets a branch, a copy of the env files, linked node_modules and its own dev server port. Approve merges the branch; Discard deletes it."
             />
             <div className="grid gap-4 sm:grid-cols-2">
-              <Input label="Budget per task (USD)" type="number" min={0.5} step={0.5} value={String(s.maxTaskUsd)} onChange={(e) => { setDraft({ ...s, maxTaskUsd: Number(e.target.value) }); setSaved(false) }} hint="Claude Code stops the agent when it reaches this." />
+              <Input label="Budget per task (USD)" type="number" min={0.5} step={0.5} value={String(s.maxTaskUsd)} onChange={(e) => { setDraft({ ...s, maxTaskUsd: Number(e.target.value) }); setSaved(false) }} hint="Claude Code stops the agent when it reaches this. OpenCode reports cost but cannot be capped." />
               <Input label="Daily budget per repository (USD)" type="number" min={1} step={1} value={String(s.dailyRepoUsd)} onChange={(e) => { setDraft({ ...s, dailyRepoUsd: Number(e.target.value) }); setSaved(false) }} hint="No new agents start once a repository has spent this today (UTC)." />
             </div>
-            <Input label="Model" placeholder="Claude Code default" value={s.model} onChange={(e) => { setDraft({ ...s, model: e.target.value }); setSaved(false) }} hint="Optional, e.g. claude-opus-5-5. Empty uses your Claude Code default." />
+            <ModelPicker label="Default model" allowDefault={false} value={s.model.includes(":") ? s.model : `claude:${s.model}`} onChange={(model) => { setDraft({ ...s, model }); setSaved(false) }} hint="Used when a task or team role does not pick one. Claude Code or OpenCode, any model this machine offers." />
+            <Input label="Time limit per task (minutes)" type="number" min={5} max={1440} step={5} value={String(s.maxTaskMinutes)} onChange={(e) => { setDraft({ ...s, maxTaskMinutes: Number(e.target.value) }); setSaved(false) }} hint="Forge stops an agent that runs longer. OpenCode has no spending cap, so this is its limit." />
             <Switch checked={s.commit} onCheckedChange={(commit) => { setDraft({ ...s, commit }); setSaved(false) }} label="In-place agents commit verified work on the current branch (never push)" />
             <Switch checked={s.notify} onCheckedChange={(notify) => { setDraft({ ...s, notify }); setSaved(false) }} label="Desktop notification when an agent finishes" />
           </Card>

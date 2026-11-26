@@ -56,10 +56,14 @@ function addedDiffLines(root: string, base: string): { file: string; text: strin
   return out;
 }
 
-export function protectionProblems(root: string, base: string, changed: string[], config: ForgeConfig, ruleTask: boolean): string[] {
+/** A setup task (the first task of a new project) defines the project's own checks and tools; never the method, never recorded debt. */
+const SETUP_TASK_MAY_EDIT = [...RULE_TASK_MAY_EDIT.filter((g) => g !== ".forge/baseline.json"), ".forge/worktree-*"];
+
+export function protectionProblems(root: string, base: string, changed: string[], config: ForgeConfig, ruleTask: boolean, setupTask = false): string[] {
   const problems: string[] = [];
   const protectedGlobs = [...OWNED_BY_OWNER, ...(config.method.protect ?? [])];
-  const allowed = (f: string) => ruleTask && RULE_TASK_MAY_EDIT.some((g) => matchesGlob(f, g)) && !(config.method.protect ?? []).some((g) => matchesGlob(f, g));
+  const mayEdit = ruleTask ? RULE_TASK_MAY_EDIT : setupTask ? SETUP_TASK_MAY_EDIT : [];
+  const allowed = (f: string) => mayEdit.some((g) => matchesGlob(f, g)) && !(config.method.protect ?? []).some((g) => matchesGlob(f, g));
   const touched = changed.filter((f) => protectedGlobs.some((g) => matchesGlob(f, g)) && !allowed(f) && f !== ".forge/baseline.json");
   if (touched.length) problems.push(`you changed files that constrain you: ${touched.join(", ")}. The rules, checks and method belong to the owner. Restore them (git checkout ${base} -- <file>) and fix the code instead; if a rule is wrong, say so in your summary.`);
 
@@ -92,9 +96,10 @@ export function gate(root: string, base: string, input: HookInput, mode: "hook" 
   const changed = changedFiles(root, base).filter((f) => !f.startsWith(".forge/runs/") && !f.startsWith(".forge/evidence/") && !f.startsWith(".forge/auth/"));
   if (!changed.length) return { block: false, reason: "no changes", problems: [] };
   const ruleTask = process.env.FORGE_TASK_KIND === "rule";
+  const setupTask = process.env.FORGE_TASK_KIND === "setup";
 
   const problems: string[] = [];
-  if (config.method.protectConfig) problems.push(...protectionProblems(root, base, changed, config, ruleTask));
+  if (config.method.protectConfig) problems.push(...protectionProblems(root, base, changed, config, ruleTask, setupTask));
 
   const run = check(root);
   if (!run.ok) {

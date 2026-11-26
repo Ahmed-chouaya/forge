@@ -100,6 +100,13 @@ test("the gate blocks agents from changing what constrains them; rule tasks may 
   writeFileSync(join(root, "forge.json"), JSON.stringify({ version: 2, checks: [], verifiers: [], method: { protect: ["src/billing/**"], gate: false } }));
   assert.match(problems(["forge.json"]).join(), /changed files that constrain you: forge\.json/);
   assert.match(problems(["forge.json"], true).join(), /changed the method/, "nobody but the owner loosens the method");
+  assert.match(protectionProblems(root, base, ["forge.json"], config(), false, true).join(), /changed the method/, "a setup task cannot loosen it either");
+
+  writeFileSync(join(root, "forge.json"), JSON.stringify({ version: 2, checks: [{ name: "types", command: "tsc", format: "exit" }], verifiers: [], method: { protect: ["src/billing/**"] } }));
+  writeFileSync(join(root, ".forge/baseline.json"), JSON.stringify({ createdAt: "", initialTotal: 1, counts: { "a.ts::x(r)": 1 } }));
+  assert.deepEqual(protectionProblems(root, base, ["forge.json"], config(), false, true), [], "a setup task defines the project's checks");
+  writeFileSync(join(root, ".forge/baseline.json"), JSON.stringify({ createdAt: "", initialTotal: 1, counts: { "a.ts::x(r)": 1, "b.ts::y(r)": 4 } }));
+  assert.match(protectionProblems(root, base, [".forge/baseline.json"], config(), false, true).join(), /debt went up/, "but cannot record debt");
 });
 
 test("command verifiers: the team's own script verifies, and must leave evidence", async () => {

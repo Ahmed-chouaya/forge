@@ -8,13 +8,16 @@ import { Features } from "./Features"
 import { RulesDebt } from "./RulesDebt"
 import { RepoSettings } from "./RepoSettings"
 import { Automations } from "./Automations"
+import { Team } from "./Team"
 
 export type RepoProps = { repo: Repo; jobs: Job[]; reload: () => void; item?: string }
 
 export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Extract<Route, { page: "repo" }>; jobs: Job[]; reload: () => void }) {
-  const awaiting = jobs.filter((j) => (j.kind === "agent" || j.kind === "rule") && j.status !== "running" && !j.review).length
+  const awaiting = jobs.filter((j) => (j.kind === "agent" || j.kind === "rule") && !j.team && j.status !== "running" && !j.review).length
+  const t = repo.team
   const tabs = [
     { id: "overview", label: "Overview" },
+    { id: "team", label: "Team", count: t ? t.decisions + t.blocked + t.review : 0 },
     { id: "agents", label: "Agents", count: awaiting },
     { id: "features", label: "Features" },
     { id: "rules", label: "Rules & debt" },
@@ -34,6 +37,8 @@ export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Ext
         <Empty>This folder no longer exists. Remove it in Settings.</Empty>
       ) : !s?.initialized && route.tab !== "settings" ? (
         <Overview {...props} />
+      ) : route.tab === "team" ? (
+        <Team {...props} />
       ) : route.tab === "agents" ? (
         <Agents {...props} />
       ) : route.tab === "features" ? (

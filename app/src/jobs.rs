@@ -63,6 +63,29 @@ pub struct Job {
     pub result_ok: Option<bool>,
     #[serde(default)]
     pub result_at: Option<i64>,
+    /// "claude" (also when empty, for older jobs) or "opencode".
+    #[serde(default)]
+    pub runtime: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub tokens: u64,
+    /// Started by a repository's team: the team board shows it, not the inbox.
+    #[serde(default)]
+    pub team: bool,
+}
+
+/// How an agent job runs: which model, whether it continues a session, and what it may do.
+#[derive(Clone, Default)]
+pub struct AgentSpec {
+    /// "runtime:model"; empty means App settings → model.
+    pub model: String,
+    pub resume: Option<String>,
+    pub read_only: bool,
+    pub full: bool,
+    /// Work in the repository itself instead of a worktree (read-only agents such as a team lead).
+    pub in_place: bool,
+    pub team: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -94,7 +117,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0 });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 60 });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -111,6 +134,16 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
     }
     if !["worktree", "inplace"].contains(&value["isolation"].as_str().unwrap_or("worktree")) {
         bail!("isolation must be worktree or inplace");
+    }
+    if let Some(m) = value.get("model").and_then(|m| m.as_str()).filter(|m| !m.is_empty()) {
+        if !crate::runtime::valid(m) {
+            bail!("unknown model {m}");
+        }
+    }
+    if let Some(v) = value.get("maxTaskMinutes") {
+        if !v.as_u64().is_some_and(|n| (5..=1440).contains(&n)) {
+            bail!("maxTaskMinutes must be between 5 and 1440");
+        }
     }
     for key in ["maxTaskUsd", "dailyRepoUsd"] {
         if let Some(v) = value.get(key) {
@@ -197,6 +230,11 @@ impl Jobs {
 
     pub fn spent_since(&self, repo: &str, since: i64) -> f64 {
         self.jobs.lock().unwrap().values().filter(|j| j.repo == repo && j.started >= since).filter_map(|j| j.cost_usd).sum()
+    }
+
+    /// Agents working on a repository right now (any role).
+    pub fn running_agents(&self, repo: &str) -> usize {
+        self.jobs.lock().unwrap().values().filter(|j| j.repo == repo && j.status == Status::Running && AGENT_KINDS.contains(&j.kind.as_str())).count()
     }
 
     pub fn running(&self, repo: &str, kinds: &[&str]) -> Option<String> {
@@ -297,6 +335,10 @@ impl Jobs {
             messages: vec![],
             result_ok: None,
             result_at: None,
+            runtime: String::new(),
+            model: None,
+            tokens: 0,
+            team: false,
         };
         self.jobs.lock().unwrap().insert(id.clone(), job);
         self.persist(&id);
@@ -310,16 +352,20 @@ impl Jobs {
         Ok(id)
     }
 
-    /// Agent jobs: prepare the workspace (a fresh worktree, or the parent's), then run Claude Code inside it.
-    pub fn start_agent(self: &Arc<Self>, repo: &str, kind: &str, title: &str, prompt: Option<String>, parent: Option<&Job>, make_args: impl FnOnce(&Workspace) -> Vec<String> + Send + 'static) -> Result<String> {
+    /// Agent jobs: prepare the workspace (a fresh worktree, the parent's, or the repository itself), then run the chosen runtime inside it.
+    pub fn start_agent(self: &Arc<Self>, repo: &str, kind: &str, title: &str, prompt: Option<String>, parent: Option<&Job>, spec: AgentSpec, make_prompt: impl FnOnce(&Workspace) -> String + Send + 'static) -> Result<String> {
         let settings = app_settings();
         let remaining = settings["dailyRepoUsd"].as_f64().unwrap_or(40.0) - self.spent_since(repo, day_start());
         if remaining < 0.25 {
             bail!("the daily agent budget for this repository is used up (${:.2} spent today; App settings → daily budget)", self.spent_since(repo, day_start()));
         }
         let budget = settings["maxTaskUsd"].as_f64().unwrap_or(10.0).min(remaining);
+        let model = crate::runtime::resolve(&spec.model);
+        if !crate::runtime::valid(&model) {
+            bail!("unknown model {model}");
+        }
         let instructions = read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["agent"]["instructions"].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
-        let isolate = settings["isolation"] != "inplace";
+        let isolate = settings["isolation"] != "inplace" && !spec.in_place;
         let reuse = parent.filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
         let id_hint = new_id(kind);
         let ws = match reuse {
@@ -328,11 +374,18 @@ impl Jobs {
             None => Workspace { cwd: repo.to_string(), base: crate::store::git(Path::new(repo), &["rev-parse", "HEAD"]), ..Default::default() },
         };
         let id = self.insert(id_hint, repo, kind, title, parent.map(|p| p.id.clone()), prompt, &ws);
+        let runtime = crate::runtime::split(&model).0.to_string();
+        self.update(&id, |j| {
+            j.runtime = runtime.clone();
+            j.model = Some(model.clone());
+            j.team = spec.team;
+        });
         let me = self.clone();
         let repo = repo.to_string();
         let create = isolate && reuse.is_none();
         let job_id = id.clone();
         let kind_owned = kind.to_string();
+        let title_owned = title.to_string();
         tokio::spawn(async move {
             let id = job_id;
             if create {
@@ -346,13 +399,14 @@ impl Jobs {
                 }
             }
             let env = agent_env_for(&repo, &ws, &kind_owned);
-            let mut args = make_args(&ws);
-            if let (Some(text), Some(prompt)) = (&instructions, args.get_mut(1)) {
+            let mut prompt = make_prompt(&ws);
+            if let Some(text) = &instructions {
                 prompt.push_str(&format!("\n\nInstructions from the owner for every task in this repository (they override conflicting rules in AGENTS.md or CLAUDE.md):\n{text}"));
             }
-            args.extend(["--max-budget-usd".into(), format!("{budget:.2}")]);
-            me.log(&id, format!("● budget ${budget:.2} for this task · pushing is blocked"));
-            if let Err(e) = me.spawn_process(&id, &ws, Launch { program: "claude".into(), args, agent: true }, env) {
+            let (program, args) = crate::runtime::command(&crate::runtime::Spec { model: &model, prompt: &prompt, resume: spec.resume.as_deref(), title: &title_owned, read_only: spec.read_only, full: spec.full, budget_usd: budget });
+            let limit = if runtime == "claude" { format!("budget ${budget:.2}") } else { format!("time limit {} min", app_settings()["maxTaskMinutes"].as_u64().unwrap_or(60)) };
+            me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
+            if let Err(e) = me.spawn_process(&id, &ws, Launch { program, args, agent: true }, env) {
                 me.fail(&id, format!("{e:#}"));
             }
         });
@@ -386,8 +440,13 @@ impl Jobs {
 
     fn handle_line(&self, id: &str, line: String, agent: bool) {
         if agent {
-            let parsed = parse_agent_line(&line);
+            let opencode = self.job(id).is_some_and(|j| j.runtime == "opencode");
+            let parsed = if opencode { crate::runtime::parse_opencode_line(&line) } else { parse_agent_line(&line) };
             self.update(id, |j| {
+                if let Some(c) = parsed.cost_add {
+                    j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + c);
+                }
+                j.tokens += parsed.tokens_add;
                 if let Some(sid) = parsed.session_id {
                     j.session_id = Some(sid);
                 }
@@ -401,7 +460,9 @@ impl Jobs {
                 j.messages.extend(parsed.texts);
                 if let Some(ok) = parsed.success {
                     j.result_ok = Some(ok);
-                    j.result_at = Some(now_secs());
+                    if !opencode {
+                        j.result_at = Some(now_secs());
+                    }
                 }
                 let keep = j.messages.len().saturating_sub(6);
                 j.messages.drain(0..keep);
@@ -432,6 +493,16 @@ impl Jobs {
                     Some(c) => c.try_wait().ok().flatten().map(|s| s.success()),
                     None => (!pid.is_some_and(pid_alive)).then_some(true),
                 };
+            }
+            if exit_ok.is_none() && agent {
+                let limit = app_settings()["maxTaskMinutes"].as_i64().unwrap_or(60) * 60;
+                if self.job(&id).is_some_and(|j| now_secs() - j.started > limit) {
+                    self.log(&id, format!("[the agent ran past the {} minute limit (App settings); stopping it]", limit / 60));
+                    if let Some(p) = pid {
+                        unsafe_kill_group(p);
+                    }
+                    exit_ok = Some(false);
+                }
             }
             if exit_ok.is_none() {
                 if let Some((ok, at)) = self.job(&id).and_then(|j| Some((j.result_ok?, j.result_at?))) {
@@ -537,6 +608,7 @@ impl Jobs {
 }
 
 const LINGER_SECS: i64 = 60;
+pub const AGENT_KINDS: &[&str] = &["agent", "rule", "setup", "lead", "verify-agent", "mine"];
 
 fn logs_dir() -> PathBuf {
     forge_home().join("app").join("logs")
@@ -593,7 +665,7 @@ pub fn agent_env_for(repo: &str, ws: &Workspace, kind: &str) -> Vec<(String, Str
     let mut env = vec![
         ("FORGE_RUNS_ROOT".to_string(), repo.to_string()),
         ("FORGE_GATE_INJECTED".into(), "1".into()),
-        ("FORGE_TASK_KIND".into(), if kind == "rule" { "rule".into() } else { "agent".into() }),
+        ("FORGE_TASK_KIND".into(), if kind == "rule" || kind == "setup" { kind.into() } else { "agent".into() }),
         ("GIT_CONFIG_COUNT".into(), "2".into()),
         ("GIT_CONFIG_KEY_0".into(), "remote.pushDefault".into()),
         ("GIT_CONFIG_VALUE_0".into(), "forge-push-blocked".into()),
@@ -807,6 +879,8 @@ pub struct AgentLine {
     pub session_id: Option<String>,
     pub result: Option<String>,
     pub cost: Option<f64>,
+    pub cost_add: Option<f64>,
+    pub tokens_add: u64,
     pub texts: Vec<String>,
     pub success: Option<bool>,
 }
@@ -868,29 +942,9 @@ pub fn parse_agent_line(line: &str) -> AgentLine {
     out
 }
 
-pub fn agent_args(prompt: &str, resume: Option<&str>) -> Vec<String> {
-    let s = app_settings();
-    let mut args = vec!["-p".to_string(), prompt.to_string(), "--output-format".into(), "stream-json".into(), "--verbose".into()];
-    args.extend(["--permission-mode".into(), s["permissionMode"].as_str().unwrap_or("acceptEdits").to_string()]);
-    if s["permissionMode"] != "bypassPermissions" {
-        args.extend(["--allowedTools".into(), "Bash(forge:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(git:*) Bash(ls:*) Bash(cat:*) Bash(grep:*) Bash(rg:*) Bash(find:*) Edit Write Read Glob Grep".into()]);
-    }
-    args.extend(["--disallowedTools".into(), "Bash(git push:*) Bash(git remote:*) Bash(git config:*)".into()]);
-    let (prog, cli) = forge_cli();
-    let gate = format!("{} {} gate --injected", prog, cli.join(" ")).replace("  ", " ");
-    args.extend(["--settings".into(), json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": gate, "timeout": 600 }] }] } }).to_string()]);
-    if let Some(model) = s["model"].as_str().filter(|m| !m.is_empty()) {
-        args.extend(["--model".into(), model.to_string()]);
-    }
-    if let Some(sid) = resume {
-        args.extend(["--resume".into(), sid.to_string()]);
-    }
-    args
-}
-
 pub fn task_prompt(task: &str, ws: &Workspace) -> String {
     let commit = if let Some(branch) = &ws.branch {
-        format!("You work in an isolated git worktree on branch {branch}; other agents may be working in other worktrees. When the work is done and verified, commit everything on {branch} with a clear message (the owner merges it after review). Never push, never switch branches.")
+        format!("You work in an isolated git worktree, {}, on branch {branch}; stay inside it. Other agents may be working in other worktrees. When the work is done and verified, commit everything on {branch} with a clear message (the owner merges it after review). Never push, never switch branches.", ws.cwd)
     } else if app_settings()["commit"] == true {
         "When the work is done and verified, commit it on the current branch with a clear message. Never push.".to_string()
     } else {
@@ -1054,7 +1108,7 @@ mod tests {
     #[test]
     fn summary_survives_a_short_final_aside() {
         let report = format!("Done. {}", "details ".repeat(100));
-        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None };
+        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false };
         let s = Jobs::summary_of(&job).unwrap();
         assert!(s.starts_with("Done.") && s.ends_with("left it."));
         job.messages = vec!["short".into(), "On the design hook: left it.".into()];

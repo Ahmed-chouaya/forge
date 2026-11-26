@@ -6,6 +6,7 @@ import { href } from "../hooks/useRoute"
 import { ErrorNote, Empty, JobBadge, JobLog, ago } from "../ui/bits"
 import { Markdown } from "../ui/Markdown"
 import type { RepoProps } from "./RepoView"
+import { ModelPicker } from "../ui/ModelPicker"
 
 const modeText: Record<string, string> = {
   default: "Agents ask before every tool use, so headless runs stop at the first edit.",
@@ -84,15 +85,16 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
 
 export function Agents({ repo, jobs, reload, item }: RepoProps) {
   const [prompt, setPrompt] = useState("")
+  const [model, setModel] = useState("")
   const [error, setError] = useState<string | null>(null)
   const settings = usePoll(() => api<AppSettings>("/api/settings"), 0, "settings")
   const git = usePoll(() => api<GitInfo>(`/api/repos/${repo.id}/git`), 5000, `git-${repo.id}`)
-  const tasks = jobs.filter((j) => j.kind === "agent" || j.kind === "rule")
+  const tasks = jobs.filter((j) => (j.kind === "agent" || j.kind === "rule") && !j.team)
   const selected = tasks.find((j) => j.id === item) ?? null
   const start = async () => {
     setError(null)
     try {
-      const res = await post<{ job: string }>(`/api/repos/${repo.id}/jobs`, { kind: "agent", prompt })
+      const res = await post<{ job: string }>(`/api/repos/${repo.id}/jobs`, { kind: "agent", prompt, model })
       setPrompt("")
       reload()
       location.hash = href.repo(repo.id, "agents", res.job)
@@ -108,7 +110,8 @@ export function Agents({ repo, jobs, reload, item }: RepoProps) {
         <Card title="New task">
           <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void start() }}>
             <Textarea label="What should the agent do?" rows={6} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Fix the empty state on /lists when the user has no lists, with a phone layout too." />
-            <p className="text-xs text-muted">{settings.data?.isolation === "inplace" ? `Runs Claude Code in ${repo.root}.` : "Runs Claude Code in its own worktree and branch, so several tasks can run at once; you merge what you like."} {modeText[settings.data?.permissionMode ?? "acceptEdits"]} The forge stop hook keeps it working until checks pass and the pages it touched are verified.</p>
+            <ModelPicker label="Model" value={model} onChange={setModel} />
+            <p className="text-xs text-muted">{settings.data?.isolation === "inplace" ? `Runs in ${repo.root}.` : "Runs in its own worktree and branch, so several tasks can run at once; you merge what you like."} {modeText[settings.data?.permissionMode ?? "acceptEdits"]} With Claude Code, the forge stop hook keeps it working until checks pass and the pages it touched are verified; with any runtime, forge checks again before it merges.</p>
             <p className="text-xs text-muted">Budget: up to <span className="text-ink">${Math.min(repo.spend.taskLimit, Math.max(0, repo.spend.dailyLimit - repo.spend.today)).toFixed(2)}</span> for this task · <span className="text-ink">${Math.max(0, repo.spend.dailyLimit - repo.spend.today).toFixed(2)}</span> of ${repo.spend.dailyLimit} left today. Agents cannot push.</p>
             <Button type="submit" lit={Boolean(prompt.trim())} disabled={!prompt.trim() || repo.spend.today >= repo.spend.dailyLimit}>Start agent</Button>
             <ErrorNote error={error} />
@@ -127,7 +130,7 @@ export function Agents({ repo, jobs, reload, item }: RepoProps) {
                       <span className="truncate text-sm">{t.title}</span>
                       <JobBadge job={t} />
                     </span>
-                    <span className="truncate text-xs text-muted">{t.kind === "rule" ? "rule forge · " : ""}{ago(t.started)}{t.costUsd ? ` · $${t.costUsd.toFixed(2)}` : ""}{t.parent ? " · follow-up" : ""}{t.branch ? ` · ${t.branch}` : ""}</span>
+                    <span className="truncate text-xs text-muted">{t.kind === "rule" ? "rule forge · " : ""}{t.model ? `${t.model.replace(/^(opencode|claude):/, "") || "default"} · ` : ""}{ago(t.started)}{t.costUsd ? ` · $${t.costUsd.toFixed(2)}` : ""}{t.parent ? " · follow-up" : ""}{t.branch ? ` · ${t.branch}` : ""}</span>
                   </a>
                 </li>
               ))}

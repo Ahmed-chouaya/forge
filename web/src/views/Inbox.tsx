@@ -4,7 +4,7 @@ import { href } from "../hooks/useRoute"
 import { useState } from "react"
 import { Empty, ErrorNote, PageTitle, ago } from "../ui/bits"
 
-export type InboxItem = { key: string; repo: Repo; kind: "review" | "failed" | "verify" | "automation"; title: string; detail: string; link: string; job?: Job; at: number }
+export type InboxItem = { key: string; repo: Repo; kind: "review" | "failed" | "verify" | "automation" | "team"; title: string; detail: string; link: string; job?: Job; at: number }
 type ScheduleLite = { id: string; repo: string; name: string; lastNote: string | null; lastRun: number | null; enabled: boolean }
 
 export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[] = []): InboxItem[] {
@@ -12,7 +12,7 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
   const items: InboxItem[] = []
   for (const j of jobs) {
     const repo = byRoot.get(j.repo)
-    if (!repo || j.status === "running" || j.review) continue
+    if (!repo || j.status === "running" || j.review || j.team) continue
     if (j.kind === "agent" || j.kind === "rule") {
       items.push({ key: j.id, repo, kind: j.status === "ok" ? "review" : "failed", title: j.title, detail: j.status === "ok" ? "Finished. Review the work." : `The agent ${j.status === "cancelled" ? "was stopped" : "failed"}. Look at the log.`, link: href.repo(repo.id, "agents", j.id), job: j, at: j.ended ?? j.started })
     }
@@ -23,6 +23,12 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
       items.push({ key: `verify-${r.root}-${last.id}`, repo: r, kind: "verify", title: `Verification failing in ${r.name}`, detail: (last.failedFeatures ?? []).slice(0, 4).join(", ") || "Open the run for details.", link: href.repo(r.id, "overview"), at: Date.parse(last.at) / 1000 })
     }
   }
+  for (const r of repos) {
+    const t = r.team
+    if (!t) continue
+    const parts = [t.decisions && `${t.decisions} decision${t.decisions > 1 ? "s" : ""} to make`, t.blocked && `${t.blocked} task${t.blocked > 1 ? "s" : ""} stuck`, t.review && `${t.review} to review`, !t.running && t.pausedReason && `paused: ${t.pausedReason}`].filter(Boolean)
+    if (parts.length) items.push({ key: `team-${r.root}`, repo: r, kind: "team", title: `${r.name} team needs you`, detail: parts.join(", "), link: href.repo(r.id, "team"), at: Date.now() / 1000 })
+  }
   for (const sch of schedules) {
     const repo = byRoot.get(sch.repo)
     if (repo && sch.enabled && sch.lastNote?.startsWith("failed:")) {
@@ -32,8 +38,8 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
   return items.sort((a, b) => b.at - a.at)
 }
 
-const tone = { review: "fire", failed: "danger", verify: "danger", automation: "danger" } as const
-const label = { review: "review", failed: "failed", verify: "failing", automation: "automation" } as const
+const tone = { review: "fire", failed: "danger", verify: "danger", automation: "danger", team: "fire" } as const
+const label = { review: "review", failed: "failed", verify: "failing", automation: "automation", team: "team" } as const
 
 export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs: Job[]; schedules: ScheduleLite[]; reload: () => void }) {
   const items = inboxItems(repos, jobs, schedules)

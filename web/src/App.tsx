@@ -1,6 +1,7 @@
 import { useState } from "react"
-import { Button, Dialog, FireMark, Input, cn } from "./pyre"
-import { api, post, type Job, type Repo } from "./api"
+import { Button, Dialog, FireMark, Input, Switch, Textarea, cn } from "./pyre"
+import { api, post, type Job, type Models, type Repo } from "./api"
+import { ModelPicker } from "./ui/ModelPicker"
 import { usePoll } from "./hooks/usePoll"
 import { href, useRoute } from "./hooks/useRoute"
 import { ErrorNote, Empty, PageTitle } from "./ui/bits"
@@ -37,7 +38,51 @@ function AddRepo({ open, onClose, onAdded }: { open: boolean; onClose: () => voi
   )
 }
 
-function Home({ repos, onAdd }: { repos: Repo[] | null; onAdd: () => void }) {
+function NewProject({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: number) => void }) {
+  const [name, setName] = useState("")
+  const [brief, setBrief] = useState("")
+  const [parent, setParent] = useState("~/Projects")
+  const [models, setModels] = useState<Models>({ lead: "", worker: "", verifier: "" })
+  const [start, setStart] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const ready = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(name) && brief.trim().length >= 20
+  const submit = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await post<{ id: number }>("/api/projects", { name, brief, parent, models, start })
+      setName("")
+      setBrief("")
+      onCreated(res.id)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog open={open} onClose={onClose} title="New project">
+      <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void submit() }}>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Input label="Name" placeholder="habit-tracker" value={name} onChange={(e) => setName(e.target.value)} hint="Letters, digits, - and _." autoFocus />
+          <Input label="In folder" value={parent} onChange={(e) => setParent(e.target.value)} />
+        </div>
+        <Textarea label="Brief" rows={7} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="What to build, for whom, what matters most, what is out of scope. The lead plans from this and picks the stack unless you name one." />
+        <ModelPicker label="Lead" value={models.lead} onChange={(lead) => setModels({ ...models, lead })} hint="Plans, reports to you, asks only real decisions." />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <ModelPicker label="Workers" value={models.worker} onChange={(worker) => setModels({ ...models, worker })} />
+          <ModelPicker label="Verifier" value={models.verifier} onChange={(verifier) => setModels({ ...models, verifier })} />
+        </div>
+        <Switch checked={start} onCheckedChange={setStart} label="Start the team right away (3 agents at once, full permissions, merges what passes)" />
+        <ErrorNote error={error} />
+        <Button type="submit" lit={ready && !busy} disabled={!ready || busy}>{busy ? "Creating…" : "Create project"}</Button>
+      </form>
+    </Dialog>
+  )
+}
+
+function Home({ repos, onAdd, onNew }: { repos: Repo[] | null; onAdd: () => void; onNew: () => void }) {
   return (
     <div className="grid max-w-3xl gap-8">
       <PageTitle eyebrow="Quality environment for AI coding agents" title="Forge" />
@@ -47,10 +92,16 @@ function Home({ repos, onAdd }: { repos: Repo[] | null; onAdd: () => void }) {
       {repos && repos.length === 0 ? (
         <div className="grid gap-4">
           <Empty>No repositories yet.</Empty>
-          <Button onClick={onAdd}>Add your first repository</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={onNew}>Start a new project</Button>
+            <Button variant="secondary" onClick={onAdd}>Add an existing repository</Button>
+          </div>
         </div>
       ) : (
-        <p className="text-sm text-muted">Pick a repository on the left.</p>
+        <div className="grid gap-4">
+          <p className="text-sm text-muted">Pick a repository on the left, or start a new project from a brief: a team of agents plans it, builds it, verifies it and reports to you.</p>
+          <Button variant="secondary" className="justify-self-start" onClick={onNew}>New project</Button>
+        </div>
       )}
     </div>
   )
@@ -59,6 +110,7 @@ function Home({ repos, onAdd }: { repos: Repo[] | null; onAdd: () => void }) {
 export function App() {
   const route = useRoute()
   const [adding, setAdding] = useState(false)
+  const [creating, setCreating] = useState(false)
   const repos = usePoll(() => api<Repo[]>("/api/repos"), 5000, "repos")
   const jobs = usePoll(() => api<Job[]>("/api/jobs"), 3000, "jobs")
   const schedules = usePoll(() => api<Parameters<typeof inboxItems>[2]>("/api/schedules"), 15000, "schedules")
@@ -91,11 +143,14 @@ export function App() {
             {(repos.data ?? []).map((r) => (
               <a key={r.root} href={href.repo(r.id)} className={navLink(route.page === "repo" && route.repo === r.id)} title={r.root}>
                 <span className="truncate">{r.name}</span>
-                {!r.exists ? <span className="text-[11px] text-danger">missing</span> : running(r.root) ? <FireMark size={10} /> : r.stats?.lastRun ? <span className={cn("size-2 shrink-0", r.stats.lastRun.ok ? "bg-success" : "bg-danger")} aria-label={r.stats.lastRun.ok ? "last run passed" : "last run failed"} /> : null}
+                {!r.exists ? <span className="text-[11px] text-danger">missing</span> : running(r.root) || r.team?.running ? <FireMark size={10} /> : r.stats?.lastRun ? <span className={cn("size-2 shrink-0", r.stats.lastRun.ok ? "bg-success" : "bg-danger")} aria-label={r.stats.lastRun.ok ? "last run passed" : "last run failed"} /> : null}
               </a>
             ))}
           </nav>
-          <Button variant="ghost" size="sm" className="mx-3" onClick={() => setAdding(true)}>Add repository</Button>
+          <div className="mx-3 grid gap-1">
+            <Button variant="ghost" size="sm" onClick={() => setCreating(true)}>New project</Button>
+            <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>Add repository</Button>
+          </div>
         </div>
         <ErrorNote error={repos.error && "The forge app is not reachable. Is forge-app running?"} />
       </aside>
@@ -109,9 +164,10 @@ export function App() {
         ) : route.page === "settings" ? (
           <AppSettings />
         ) : (
-          <Home repos={repos.data} onAdd={() => setAdding(true)} />
+          <Home repos={repos.data} onAdd={() => setAdding(true)} onNew={() => setCreating(true)} />
         )}
       </main>
+      <NewProject open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); void repos.reload(); location.hash = href.repo(id, "team") }} />
       <AddRepo open={adding} onClose={() => setAdding(false)} onAdded={(id) => { setAdding(false); void repos.reload(); location.hash = href.repo(id) }} />
     </div>
   )

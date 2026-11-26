@@ -1,8 +1,10 @@
 mod auth;
 mod jobs;
 mod mine;
+mod runtime;
 mod sched;
 mod store;
+mod team;
 
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -10,7 +12,7 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use jobs::{Jobs, SharedJobs, agent_args, forge_cli, rule_prompt, task_prompt};
+use jobs::{AgentSpec, Jobs, SharedJobs, forge_cli, rule_prompt, task_prompt};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,7 +61,8 @@ async fn list_repos_api(State(jobs): State<SharedJobs>) -> ApiResult {
             let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let today = jobs.spent_since(r, jobs::day_start());
             let spend = json!({ "today": today, "week": jobs.spent_since(r, jobs::day_start() - 6 * 86_400), "dailyLimit": settings["dailyRepoUsd"], "taskLimit": settings["maxTaskUsd"] });
-            json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)), "spend": spend })
+            let team = team::load(r).map(|t| json!({ "running": t.running, "done": t.done, "decisions": t.decisions.iter().filter(|d| d.answer.is_none()).count(), "blocked": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Blocked).count(), "review": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Review).count(), "pausedReason": t.paused_reason }));
+            json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)), "spend": spend, "team": team })
         })
         .collect();
     Ok(Json(json!(repos)))
@@ -97,8 +100,9 @@ async fn remove_repo(UrlPath(id): UrlPath<usize>) -> ApiResult {
     if id >= repos.len() {
         return Err(ApiError(StatusCode::NOT_FOUND, "unknown repo".into()));
     }
-    repos.remove(id);
+    let gone = repos.remove(id);
     set_repos(&repos)?;
+    team::remove(&gone);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -224,6 +228,9 @@ pub struct StartJob {
     pub prompt: String,
     #[serde(default)]
     pub title: Option<String>,
+    /// "runtime:model"; empty means App settings → model.
+    #[serde(default)]
+    pub model: String,
 }
 
 async fn start_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, Json(body): Json<StartJob>) -> ApiResult {
@@ -277,7 +284,8 @@ pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob) -> Result<String, Api
             let is_rule = body.kind == "rule";
             let t = text.clone();
             let repo_root = r.clone();
-            return Ok(jobs.start_agent(&r, &body.kind, &title, Some(text), None, move |ws| agent_args(&if is_rule { rule_prompt(&t, &repo_root) } else { task_prompt(&t, ws) }, None))?);
+            let spec = AgentSpec { model: body.model.clone(), ..Default::default() };
+            return Ok(jobs.start_agent(&r, &body.kind, &title, Some(text), None, spec, move |ws| if is_rule { rule_prompt(&t, &repo_root) } else { task_prompt(&t, ws) })?);
         }
         other => return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown job kind {other}"))),
     };
@@ -367,7 +375,8 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
             jobs.set_review(&id, "sent back")?;
             let prompt = format!("The owner reviewed your work and sent it back:\n\n\"{note}\"\n\nFix it, then run forge check and forge verify --changed again{}. End with a short summary.", if parent.branch.is_some() { ", and commit on your branch" } else { "" });
             let title = format!("Send back: {}", note.chars().take(80).collect::<String>());
-            let new = jobs.start_agent(&parent.repo.clone(), "agent", &title, Some(note), Some(&parent), move |_| agent_args(&prompt, Some(&session)))?;
+            let spec = AgentSpec { model: parent.model.clone().unwrap_or_default(), resume: Some(session), ..Default::default() };
+            let new = jobs.start_agent(&parent.repo.clone(), "agent", &title, Some(note), Some(&parent), spec, move |_| prompt)?;
             Ok(Json(json!({ "job": new })))
         }
         "rule" => {
@@ -380,7 +389,7 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
             let title = format!("Rule: {}", note.chars().take(80).collect::<String>());
             let n = note.clone();
             let rr = repo_root.clone();
-            let new = jobs.start_agent(&repo_root, "rule", &title, Some(note), None, move |_| agent_args(&rule_prompt(&n, &rr), None))?;
+            let new = jobs.start_agent(&repo_root, "rule", &title, Some(note), None, AgentSpec::default(), move |_| rule_prompt(&n, &rr))?;
             Ok(Json(json!({ "job": new })))
         }
         other => Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown review action {other}"))),
@@ -523,6 +532,248 @@ async fn ignore_idea(UrlPath(id): UrlPath<usize>, Json(body): Json<IgnoreIdea>) 
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn models_api() -> ApiResult {
+    Ok(Json(tokio::task::spawn_blocking(runtime::models).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?))
+}
+
+#[derive(Deserialize)]
+struct NewProject {
+    name: String,
+    brief: String,
+    #[serde(default)]
+    models: team::Models,
+    #[serde(default)]
+    parent: Option<String>,
+    #[serde(default = "yes")]
+    start: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A new project from a brief: an empty git repository with forge set up, registered, and a team that starts planning.
+async fn create_project(Json(body): Json<NewProject>) -> ApiResult {
+    let name = body.name.trim().to_string();
+    if name.is_empty() || name.len() > 60 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) || name.starts_with('-') {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "name the project with letters, digits, - or _".into()));
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let parent = PathBuf::from(body.parent.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| format!("{home}/Projects")).replace('~', &home));
+    if !parent.is_dir() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} is not a folder", parent.display())));
+    }
+    let root = parent.join(&name);
+    if root.exists() {
+        return Err(ApiError(StatusCode::CONFLICT, format!("{} already exists", root.display())));
+    }
+    if body.brief.trim().len() < 20 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "write a brief of at least a sentence or two: what to build, for whom, and what matters".into()));
+    }
+    let r = root.clone();
+    let brief = body.brief.trim().to_string();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        std::fs::create_dir_all(&r)?;
+        let run = |prog: &str, args: &[&str]| -> anyhow::Result<()> {
+            let out = std::process::Command::new(prog).args(args).current_dir(&r).env("FORGE_RUNS_ROOT", &r).output()?;
+            if !out.status.success() {
+                anyhow::bail!("{prog} {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+            }
+            Ok(())
+        };
+        run("git", &["init", "-q", "-b", "main"])?;
+        std::fs::write(r.join("README.md"), format!("# {}
+
+{brief}
+", r.file_name().unwrap().to_string_lossy()))?;
+        let (prog, mut args) = forge_cli();
+        args.push("init".into());
+        run(&prog, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        run("git", &["add", "-A"])?;
+        let identity = git(&r, &["config", "user.email"]).is_some_and(|e| !e.is_empty());
+        if identity {
+            run("git", &["commit", "-qm", "Start the project with forge"])?;
+        } else {
+            run("git", &["-c", "user.name=forge", "-c", "user.email=forge@localhost", "commit", "-qm", "Start the project with forge"])?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| {
+        let _ = std::fs::remove_dir_all(&root);
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("could not create the project: {e:#}"))
+    })?;
+    let top = root.to_string_lossy().into_owned();
+    let mut repos = list_repos();
+    repos.push(top.clone());
+    set_repos(&repos)?;
+    team::create(&top, &body.brief, body.models, body.start)?;
+    Ok(Json(json!({ "id": repos.len() - 1, "root": top })))
+}
+
+async fn get_team(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>) -> ApiResult {
+    let root = root_str(&repo(id)?);
+    Ok(Json(match team::load(&root) {
+        Some(t) => json!({ "team": team::view(&jobs, &t) }),
+        None => json!({ "team": null }),
+    }))
+}
+
+#[derive(Deserialize)]
+struct NewTeam {
+    brief: String,
+    #[serde(default)]
+    models: team::Models,
+    #[serde(default)]
+    start: bool,
+}
+
+async fn create_team(UrlPath(id): UrlPath<usize>, Json(body): Json<NewTeam>) -> ApiResult {
+    let root = root_str(&repo(id)?);
+    team::create(&root, &body.brief, body.models, body.start)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TeamPatch {
+    running: Option<bool>,
+    brief: Option<String>,
+    models: Option<team::Models>,
+    auto_merge: Option<bool>,
+    max_agents: Option<usize>,
+}
+
+async fn update_team(UrlPath(id): UrlPath<usize>, Json(p): Json<TeamPatch>) -> ApiResult {
+    let root = root_str(&repo(id)?);
+    team::with_team(&root, |t| {
+        if let Some(m) = &p.models {
+            for r in [&m.lead, &m.worker, &m.verifier] {
+                if !r.is_empty() && !runtime::valid(r) {
+                    anyhow::bail!("unknown model {r}");
+                }
+            }
+            t.models = m.clone();
+        }
+        if let Some(b) = &p.brief {
+            if b.trim().len() < 20 {
+                anyhow::bail!("the brief is too short");
+            }
+            if b.trim() != t.brief {
+                t.brief = b.trim().into();
+                t.done = false;
+                t.replan = true;
+                t.events.push(team::Note { at: store::now_secs(), text: "the owner changed the brief; the lead will re-plan".into(), job: None });
+            }
+        }
+        if let Some(a) = p.auto_merge {
+            t.auto_merge = a;
+        }
+        if let Some(n) = p.max_agents {
+            if !(1..=8).contains(&n) {
+                anyhow::bail!("agents at once must be between 1 and 8");
+            }
+            t.max_agents = n;
+        }
+        if let Some(r) = p.running {
+            if r && !t.running {
+                t.idle_plans = 0;
+                if t.done {
+                    t.done = false;
+                    t.replan = true;
+                }
+            }
+            t.running = r;
+            if r {
+                t.paused_reason = None;
+            }
+            t.events.push(team::Note { at: store::now_secs(), text: if r { "the owner started the team".into() } else { "the owner paused the team (running agents finish their current step)".into() }, job: None });
+        }
+        Ok(())
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn team_meeting(UrlPath(id): UrlPath<usize>) -> ApiResult {
+    let root = root_str(&repo(id)?);
+    team::with_team(&root, |t| {
+        if t.lead_job.is_some() {
+            anyhow::bail!("the lead is already writing a report");
+        }
+        t.replan = true;
+        t.events.push(team::Note { at: store::now_secs(), text: "the owner asked the lead for a report".into(), job: None });
+        Ok(())
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    answer: String,
+}
+
+async fn answer_decision(UrlPath((id, did)): UrlPath<(usize, String)>, Json(body): Json<Answer>) -> ApiResult {
+    let root = root_str(&repo(id)?);
+    let answer = body.answer.trim().to_string();
+    if answer.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "write an answer".into()));
+    }
+    team::with_team(&root, |t| {
+        let d = t.decisions.iter_mut().find(|d| d.id == did).ok_or_else(|| anyhow::anyhow!("unknown decision {did}"))?;
+        d.answer = Some(answer.clone());
+        d.answered = Some(store::now_secs());
+        t.replan = true;
+        t.events.push(team::Note { at: store::now_secs(), text: format!("the owner answered {did}; the lead will plan around it"), job: None });
+        Ok(())
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct TaskAction {
+    action: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn task_action(State(jobs): State<SharedJobs>, UrlPath((id, tid)): UrlPath<(usize, String)>, Json(body): Json<TaskAction>) -> ApiResult {
+    let root = root_str(&repo(id)?);
+    let discard = team::with_team(&root, |t| {
+        let task = t.tasks.iter_mut().find(|x| x.id == tid).ok_or_else(|| anyhow::anyhow!("unknown task {tid}"))?;
+        let mut discard = None;
+        match body.action.as_str() {
+            "retry" => {
+                if !matches!(task.status, team::TaskStatus::Blocked | team::TaskStatus::Cancelled) {
+                    anyhow::bail!("only blocked or cancelled tasks can be retried");
+                }
+                task.status = team::TaskStatus::Todo;
+                task.attempts = 0;
+                task.verify_tries = 0;
+                if !body.note.trim().is_empty() {
+                    task.feedback = Some(format!("The owner says: {}
+
+{}", body.note.trim(), task.feedback.clone().unwrap_or_default()));
+                }
+            }
+            "cancel" => {
+                if matches!(task.status, team::TaskStatus::Working | team::TaskStatus::Verifying | team::TaskStatus::Merging) {
+                    anyhow::bail!("wait for the current step to finish, or stop its agent first");
+                }
+                task.status = team::TaskStatus::Cancelled;
+                discard = task.worker_job.clone();
+            }
+            other => anyhow::bail!("unknown action {other}"),
+        }
+        t.events.push(team::Note { at: store::now_secs(), text: format!("the owner {} {tid}", if body.action == "retry" { "retried" } else { "cancelled" }), job: None });
+        Ok(discard)
+    })?;
+    if let Some(j) = discard {
+        let _ = jobs.discard(&j);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn health() -> ApiResult {
     let (prog, args) = forge_cli();
     let has = |p: &str| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
@@ -629,6 +880,12 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/mine", post(start_mining))
         .route("/api/repos/{id}/rule-ideas", get(rule_ideas))
         .route("/api/repos/{id}/rule-ideas/ignore", post(ignore_idea))
+        .route("/api/models", get(models_api))
+        .route("/api/projects", post(create_project))
+        .route("/api/repos/{id}/team", get(get_team).post(create_team).put(update_team))
+        .route("/api/repos/{id}/team/meeting", post(team_meeting))
+        .route("/api/repos/{id}/team/decisions/{did}", post(answer_decision))
+        .route("/api/repos/{id}/team/tasks/{tid}", post(task_action))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
@@ -656,6 +913,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let jobs = Jobs::load();
     sched::spawn_loop(jobs.clone());
+    team::spawn_loop(jobs.clone());
     axum::serve(listener, router(jobs).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

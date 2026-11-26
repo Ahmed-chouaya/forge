@@ -1,0 +1,778 @@
+//! An autonomous team per repository: a lead plans from the owner's brief, workers build one task each in their own
+//! worktree, an independent verifier judges each result, and forge's own gate decides the merge. The owner reads the
+//! lead's reports and answers only the questions the lead could not decide.
+use crate::jobs::{AgentSpec, Job, Jobs, SharedJobs, Status, task_prompt};
+use crate::store::{forge_home, now_secs, read_json, write_json};
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Models {
+    pub lead: String,
+    pub worker: String,
+    pub verifier: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStatus {
+    Todo,
+    Working,
+    Verifying,
+    Merging,
+    Review,
+    Done,
+    Blocked,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Verdict {
+    pub at: i64,
+    pub by: String,
+    pub pass: bool,
+    pub notes: String,
+    #[serde(default)]
+    pub job: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub acceptance: Vec<String>,
+    #[serde(default)]
+    pub deps: Vec<String>,
+    /// "agent", or "setup" for the task that defines a new project's own checks and tools.
+    #[serde(default = "agent_kind")]
+    pub kind: String,
+    pub status: TaskStatus,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub worker_job: Option<String>,
+    #[serde(default)]
+    pub verify_job: Option<String>,
+    #[serde(default)]
+    pub verify_tries: u32,
+    #[serde(default)]
+    pub jobs: Vec<String>,
+    #[serde(default)]
+    pub verdicts: Vec<Verdict>,
+    /// Problems to hand to the worker on its next attempt.
+    #[serde(default)]
+    pub feedback: Option<String>,
+    pub created: i64,
+    #[serde(default)]
+    pub finished: Option<i64>,
+}
+
+fn agent_kind() -> String {
+    "agent".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decision {
+    pub id: String,
+    pub question: String,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub answer: Option<String>,
+    pub asked: i64,
+    #[serde(default)]
+    pub answered: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Note {
+    pub at: i64,
+    pub text: String,
+    #[serde(default)]
+    pub job: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Team {
+    pub repo: String,
+    pub brief: String,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub models: Models,
+    #[serde(default = "three")]
+    pub max_agents: usize,
+    #[serde(default = "yes")]
+    pub auto_merge: bool,
+    #[serde(default = "three_u32")]
+    pub max_attempts: u32,
+    #[serde(default)]
+    pub tasks: Vec<Task>,
+    #[serde(default)]
+    pub reports: Vec<Note>,
+    #[serde(default)]
+    pub decisions: Vec<Decision>,
+    #[serde(default)]
+    pub events: Vec<Note>,
+    #[serde(default)]
+    pub lead_job: Option<String>,
+    #[serde(default)]
+    pub lead_runs: u32,
+    #[serde(default)]
+    pub idle_plans: u32,
+    #[serde(default)]
+    pub merged_since_lead: u32,
+    /// The lead said the brief is complete.
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub replan: bool,
+    #[serde(default)]
+    pub next_task: u32,
+    pub created: i64,
+    /// Why forge paused the team on its own (a model stopped working, nothing left to plan); cleared when it starts again.
+    #[serde(default)]
+    pub paused_reason: Option<String>,
+}
+
+fn three() -> usize {
+    3
+}
+fn three_u32() -> u32 {
+    3
+}
+fn yes() -> bool {
+    true
+}
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn dir() -> PathBuf {
+    forge_home().join("app").join("teams")
+}
+
+fn file_for(repo: &str) -> PathBuf {
+    let name: String = repo.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    dir().join(format!("{}.json", name.trim_matches('_')))
+}
+
+pub fn load(repo: &str) -> Option<Team> {
+    read_json(&file_for(repo)).ok().and_then(|v| serde_json::from_value(v).ok())
+}
+
+fn save(team: &Team) -> Result<()> {
+    write_json(&file_for(&team.repo), &serde_json::to_value(team)?)
+}
+
+/// Load, change and save a team under one lock.
+pub fn with_team<T>(repo: &str, f: impl FnOnce(&mut Team) -> Result<T>) -> Result<T> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut team) = load(repo) else { bail!("this repository has no team yet") };
+    let out = f(&mut team)?;
+    save(&team)?;
+    Ok(out)
+}
+
+pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<Team> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if load(repo).is_some() {
+        bail!("this repository already has a team");
+    }
+    if brief.trim().len() < 20 {
+        bail!("write a brief of at least a sentence or two: what to build, for whom, and what matters");
+    }
+    for m in [&models.lead, &models.worker, &models.verifier] {
+        if !m.is_empty() && !crate::runtime::valid(m) {
+            bail!("unknown model {m}");
+        }
+    }
+    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None };
+    std::fs::create_dir_all(dir())?;
+    save(&team)?;
+    Ok(team)
+}
+
+pub fn remove(repo: &str) {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_file(file_for(repo));
+}
+
+fn all_running() -> Vec<String> {
+    std::fs::read_dir(dir()).into_iter().flatten().flatten().filter_map(|e| read_json(&e.path()).ok()).filter(|v| v["running"] == true).filter_map(|v| v["repo"].as_str().map(String::from)).collect()
+}
+
+impl Team {
+    fn event(&mut self, text: impl Into<String>, job: Option<&str>) {
+        self.events.push(Note { at: now_secs(), text: text.into(), job: job.map(String::from) });
+        let cut = self.events.len().saturating_sub(400);
+        self.events.drain(0..cut);
+    }
+
+    /// Forge stops the team itself and says why; the owner sees it on the board and in the inbox.
+    fn pause(&mut self, why: String, job: Option<&str>) {
+        self.running = false;
+        self.event(format!("paused: {why}"), job);
+        self.paused_reason = Some(why);
+    }
+
+    fn task_mut(&mut self, id: &str) -> Option<&mut Task> {
+        self.tasks.iter_mut().find(|t| t.id == id)
+    }
+
+    fn active(&self) -> bool {
+        self.tasks.iter().any(|t| matches!(t.status, TaskStatus::Working | TaskStatus::Verifying | TaskStatus::Merging))
+    }
+
+    fn ready(&self) -> Vec<String> {
+        let done = |id: &str| self.tasks.iter().any(|t| t.id == id && t.status == TaskStatus::Done);
+        self.tasks.iter().filter(|t| t.status == TaskStatus::Todo && t.deps.iter().all(|d| done(d))).map(|t| t.id.clone()).collect()
+    }
+
+    fn model(&self, role: &str) -> String {
+        match role {
+            "lead" => &self.models.lead,
+            "verifier" => &self.models.verifier,
+            _ => &self.models.worker,
+        }
+        .clone()
+    }
+}
+
+fn job_text(job: &Job) -> String {
+    let mut parts: Vec<String> = job.messages.clone();
+    if let Some(r) = &job.result {
+        if parts.last() != Some(r) {
+            parts.push(r.clone());
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// The last ```forge-plan block in the lead's messages (or the last JSON object after the words forge-plan).
+pub fn parse_plan(text: &str) -> Option<Value> {
+    let start = text.rfind("```forge-plan").map(|i| i + "```forge-plan".len()).or_else(|| text.rfind("forge-plan").map(|i| i + "forge-plan".len()))?;
+    let rest = &text[start..];
+    let body = match rest.find("```") {
+        Some(end) => &rest[..end],
+        None => rest,
+    };
+    let (a, b) = (body.find('{')?, body.rfind('}')?);
+    serde_json::from_str::<Value>(&body[a..=b]).ok().filter(|v| v.is_object())
+}
+
+/// `VERDICT: PASS` or `VERDICT: FAIL`, the last one in the verifier's messages.
+pub fn parse_verdict(text: &str) -> Option<bool> {
+    let upper = text.to_uppercase();
+    let i = upper.rfind("VERDICT:")?;
+    let after = upper[i + 8..].trim_start().trim_start_matches(['*', '`', ' ']);
+    if after.starts_with("PASS") {
+        Some(true)
+    } else if after.starts_with("FAIL") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn status_table(team: &Team) -> String {
+    if team.tasks.is_empty() {
+        return "No tasks yet.".into();
+    }
+    team.tasks
+        .iter()
+        .map(|t| {
+            let last = t.verdicts.last().map(|v| format!(" · last verdict ({}): {}", v.by, v.notes.lines().next().unwrap_or("").chars().take(160).collect::<String>())).unwrap_or_default();
+            format!("- {} [{}] {}{}{}", t.id, format!("{:?}", t.status).to_lowercase(), t.title, if t.attempts > 0 { format!(" · attempts {}", t.attempts) } else { String::new() }, last)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn lead_prompt(team: &Team) -> String {
+    let answered: Vec<String> = team.decisions.iter().filter_map(|d| d.answer.as_ref().map(|a| format!("- {}: {} → owner: {a}", d.id, d.question))).collect();
+    let open: Vec<String> = team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| format!("- {}: {}", d.id, d.question)).collect();
+    let last_report = team.reports.last().map(|r| r.text.chars().take(3000).collect::<String>()).unwrap_or_else(|| "none yet".into());
+    format!(
+        r#"You are the engineering lead of an autonomous software team. The owner (the CEO) wrote the brief below. They do not manage details: they read your reports and answer only real decisions. Decide everything else yourself.
+
+# Brief
+{brief}
+
+# Where things stand
+Tasks so far:
+{tasks}
+
+Your last report:
+{last_report}
+
+Decisions the owner answered:
+{answered}
+
+Questions still waiting for the owner (keep the team busy with work that does not depend on them):
+{open}
+
+# How this team works
+- You are in the repository's main checkout ({repo}). Inspect it (files, git log, forge.json, features.json) but do NOT edit anything: you plan, others build.
+- Each task goes to one worker agent in its own git worktree; up to {max} run at once, so make tasks independent where you can. An independent verifier then checks each task against its acceptance criteria, and forge merges it only if the repository's checks pass and every touched feature is verified with evidence.
+- Keep tasks small (one focused change, roughly under 300 changed lines) with concrete acceptance criteria a verifier can check by running the app or tests.
+- If the repository has no code or no checks yet, the first task must have "kind": "setup": choose the stack, scaffold the project, and configure forge.json "checks" (typecheck, lint, tests, whatever fits the stack) and "verifiers" (for a web app: {{"name":"browser","kind":"browser"}} plus "dev": {{"command": ..., "url": ...}} and features.json entries for each screen), so every later task is checked. Every other task depends on it.
+- Ask the owner only about decisions that are expensive to reverse (architecture, data model, paid services, product direction the brief leaves open). Never ask about things you can decide.
+- Re-plan freely: cancel tasks that no longer make sense; split tasks that failed repeatedly.
+
+# Your answer
+Write a short report for the owner first (progress, what the team does next, risks), then end with exactly one fenced block:
+
+```forge-plan
+{{"report": "the report for the owner, in markdown",
+ "tasks": [{{"key": "short-key", "title": "...", "description": "what and why, enough context for a fresh agent", "acceptance": ["checkable criterion", "..."], "deps": ["T3 or another key from this list"], "kind": "agent"}}],
+ "cancel": ["T5"],
+ "questions": [{{"question": "...", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
+ "done": false}}
+```
+Set "done": true only when the brief is fully built and verified and there is nothing worth adding."#,
+        brief = team.brief,
+        tasks = status_table(team),
+        answered = if answered.is_empty() { "none".into() } else { answered.join("\n") },
+        open = if open.is_empty() { "none".into() } else { open.join("\n") },
+        max = team.max_agents,
+        repo = team.repo,
+    )
+}
+
+fn task_text(team: &Team, t: &Task) -> String {
+    let criteria = if t.acceptance.is_empty() { "- (none given: use judgment)".into() } else { t.acceptance.iter().map(|a| format!("- {a}")).collect::<Vec<_>>().join("\n") };
+    let setup = if t.kind == "setup" {
+        "\n\nThis is the setup task: you may edit forge.json (checks, verifiers, dev, features), features.json and linter configuration to define this project's own checks. Never change forge.json \"method\". Make sure `forge check` runs real checks and `forge verify` exercises the app."
+    } else {
+        ""
+    };
+    format!(
+        "Task {}: {}\n\n{}\n\nAcceptance criteria (an independent verifier will check each one):\n{criteria}{setup}\n\nContext: you are one engineer on an autonomous team building this product:\n{}\n\nIf you add a screen or an endpoint, add it to features.json so it gets verified.",
+        t.id,
+        t.title,
+        t.description,
+        team.brief.chars().take(1500).collect::<String>()
+    )
+}
+
+fn verifier_prompt(team: &Team, t: &Task, worker: &Job) -> String {
+    let base = worker.base_branch.clone().unwrap_or_else(|| "main".into());
+    format!(
+        "You are the independent verifier on an autonomous team. A worker says it finished the task below on branch {branch}, in the git worktree {dir} (your working directory; stay in it). Do not trust its summary: check the work yourself.\n\n{task}\n\nThe worker's summary:\n{summary}\n\nWhat to do (read-only: do not edit, commit or fix anything):\n1. Read the change: `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`.\n2. Run `forge check` and `forge verify --changed`, and the project's tests if it has them. Open the evidence (screenshots, logs) forge saves.\n3. Check every acceptance criterion against the running app or tests, not against the code alone.\n4. Look for what a reviewer would reject: broken existing behaviour, hard-coded or faked results, skipped or deleted tests, disabled checks, missing error handling, work left uncommitted, unrelated changes.\n\nEnd with the problems as a bullet list (what is wrong and how to fix it; empty if none), then a final line that is exactly `VERDICT: PASS` or `VERDICT: FAIL`. Fail only for real problems against the task or the codebase, not for taste.",
+        branch = worker.branch.clone().unwrap_or_default(),
+        dir = worker.worktree.clone().unwrap_or_default(),
+        task = task_text(team, t),
+        summary = Jobs::summary_of(worker).unwrap_or_default().chars().take(4000).collect::<String>(),
+    )
+}
+
+/// What a tick decided to do outside the lock (merges run the gate and can take minutes).
+struct Merge {
+    task: String,
+    job: String,
+}
+
+fn start_lead(jobs: &SharedJobs, team: &mut Team) {
+    let prompt = lead_prompt(team);
+    let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, ..Default::default() };
+    let title = if team.lead_runs == 0 { "Lead: plan from the brief".to_string() } else { format!("Lead: report and plan #{}", team.lead_runs + 1) };
+    match jobs.start_agent(&team.repo.clone(), "lead", &title, Some(team.brief.clone()), None, spec, move |_| prompt) {
+        Ok(id) => {
+            team.lead_job = Some(id.clone());
+            team.lead_runs += 1;
+            team.replan = false;
+            team.event("the lead is planning", Some(&id));
+        }
+        Err(e) => team.pause(format!("could not start the lead: {e:#}"), None),
+    }
+}
+
+fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
+    let Some(t) = team.tasks.iter().find(|t| t.id == tid).cloned() else { return };
+    let previous = t.worker_job.as_deref().and_then(|j| jobs.job(j));
+    let resume = previous.as_ref().filter(|p| p.session_id.is_some() && p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
+    let text = task_text(team, &t);
+    let (prompt_fn, title): (Box<dyn FnOnce(&crate::jobs::Workspace) -> String + Send>, String) = match (resume, &t.feedback) {
+        (Some(p), Some(fb)) => {
+            let base = p.base_branch.clone().unwrap_or_else(|| "main".into());
+            let msg = format!("Your work on {} was not accepted:\n\n{fb}\n\nFix it in this worktree. If {base} moved on or the merge conflicted, run `git merge {base}` and resolve the conflicts. Then run forge check and forge verify --changed again, commit on your branch, and end with a short summary.", t.id);
+            (Box::new(move |_| msg), format!("{} attempt {}: {}", t.id, t.attempts + 1, t.title))
+        }
+        _ => {
+            let extra = t.feedback.clone().map(|f| format!("\n\nA previous attempt at this task failed:\n{f}")).unwrap_or_default();
+            (Box::new(move |ws| task_prompt(&format!("{text}{extra}"), ws)), format!("{}: {}", t.id, t.title))
+        }
+    };
+    let spec = AgentSpec { model: team.model("worker"), resume: resume.and_then(|p| p.session_id.clone()), full: true, team: true, ..Default::default() };
+    match jobs.start_agent(&team.repo.clone(), &t.kind, &title, Some(t.title.clone()), resume, spec, prompt_fn) {
+        Ok(id) => {
+            let task = team.task_mut(tid).unwrap();
+            task.status = TaskStatus::Working;
+            task.worker_job = Some(id.clone());
+            task.jobs.push(id.clone());
+            task.feedback = None;
+            team.event(format!("{tid} {}: {}", if resume.is_some() { "back to its worker" } else { "started" }, t.title), Some(&id));
+        }
+        Err(e) => team.pause(format!("could not start a worker for {tid}: {e:#}"), None),
+    }
+}
+
+fn start_verifier(jobs: &SharedJobs, team: &mut Team, tid: &str) {
+    let Some(t) = team.tasks.iter().find(|t| t.id == tid).cloned() else { return };
+    let Some(worker) = t.worker_job.as_deref().and_then(|j| jobs.job(j)) else { return };
+    let prompt = verifier_prompt(team, &t, &worker);
+    let spec = AgentSpec { model: team.model("verifier"), read_only: true, full: true, team: true, ..Default::default() };
+    match jobs.start_agent(&team.repo.clone(), "verify-agent", &format!("Verify {}: {}", t.id, t.title), Some(t.title.clone()), Some(&worker), spec, move |_| prompt) {
+        Ok(id) => {
+            let task = team.task_mut(tid).unwrap();
+            task.verify_job = Some(id.clone());
+            task.jobs.push(id.clone());
+            team.event(format!("{tid} is with the verifier"), Some(&id));
+        }
+        Err(e) => team.pause(format!("could not start the verifier for {tid}: {e:#}"), None),
+    }
+}
+
+fn reject(team: &mut Team, tid: &str, by: &str, notes: String, job: Option<String>) {
+    let max = team.max_attempts;
+    let Some(t) = team.task_mut(tid) else { return };
+    t.verdicts.push(Verdict { at: now_secs(), by: by.into(), pass: false, notes: notes.clone(), job });
+    t.attempts += 1;
+    t.verify_job = None;
+    t.verify_tries = 0;
+    if t.attempts >= max {
+        t.status = TaskStatus::Blocked;
+        t.feedback = Some(notes);
+        let title = t.title.clone();
+        team.event(format!("{tid} is blocked after {max} attempts: {title}. It needs the owner, or the lead re-plans it."), None);
+    } else {
+        t.status = TaskStatus::Todo;
+        t.feedback = Some(notes);
+        team.event(format!("{tid} rejected by the {by}; it goes back to its worker"), None);
+    }
+}
+
+fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
+    if let Some(r) = plan["report"].as_str().filter(|r| !r.trim().is_empty()) {
+        team.reports.push(Note { at: now_secs(), text: r.to_string(), job: Some(job.into()) });
+    }
+    for c in plan["cancel"].as_array().into_iter().flatten().filter_map(|c| c.as_str()) {
+        if let Some(t) = team.task_mut(c).filter(|t| matches!(t.status, TaskStatus::Todo | TaskStatus::Blocked)) {
+            t.status = TaskStatus::Cancelled;
+        }
+    }
+    let mut keys: Vec<(String, String)> = vec![];
+    let new: Vec<&Value> = plan["tasks"].as_array().map(|a| a.iter().filter(|t| t["title"].as_str().is_some_and(|s| !s.trim().is_empty())).take(20).collect()).unwrap_or_default();
+    for t in &new {
+        let id = format!("T{}", team.next_task);
+        team.next_task += 1;
+        if let Some(k) = t["key"].as_str() {
+            keys.push((k.to_string(), id.clone()));
+        }
+        keys.push((t["title"].as_str().unwrap().to_string(), id.clone()));
+    }
+    let known: Vec<String> = team.tasks.iter().map(|t| t.id.clone()).collect();
+    let mut added = 0;
+    for (i, t) in new.iter().enumerate() {
+        let id = format!("T{}", team.next_task as usize - new.len() + i);
+        let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
+        let deps: Vec<String> = strs(&t["deps"]).into_iter().filter_map(|d| keys.iter().find(|(k, _)| *k == d).map(|(_, id)| id.clone()).or_else(|| known.contains(&d).then_some(d))).filter(|d| *d != id).collect();
+        let kind = if t["kind"] == "setup" { "setup" } else { "agent" };
+        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, created: now_secs(), finished: None });
+        added += 1;
+    }
+    for q in plan["questions"].as_array().into_iter().flatten() {
+        if let Some(question) = q["question"].as_str().filter(|s| !s.trim().is_empty()) {
+            if team.decisions.iter().any(|d| d.question == question) {
+                continue;
+            }
+            let id = format!("D{}", team.decisions.len() + 1);
+            team.decisions.push(Decision { id, question: question.into(), why: q["why"].as_str().unwrap_or("").into(), options: q["options"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), answer: None, asked: now_secs(), answered: None });
+        }
+    }
+    team.done = plan["done"] == true;
+    added
+}
+
+/// The model or its provider failed (quota, sign-in, budget, a crash), not the agent's work: retrying the same model will not help, so the team pauses instead of spending the task's tries.
+fn runtime_error(job: &Job) -> Option<String> {
+    (job.status == Status::Failed && job.result_ok == Some(false)).then(|| job.result.clone().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| "the run ended with an error".into()))
+}
+
+fn model_failed(team: &mut Team, job: &Job, why: &str) {
+    let model = job.model.clone().unwrap_or_default();
+    team.pause(format!("{} stopped working: {}. Pick another model in Team settings (or fix the provider), then start the team again.", model.trim_start_matches("opencode:"), why.chars().take(300).collect::<String>()), Some(&job.id));
+}
+
+fn finished(job: &Option<Job>) -> bool {
+    job.as_ref().is_some_and(|j| j.status != Status::Running)
+}
+
+/// One step of the loop for one team: read finished jobs, decide, start what fits in the free slots.
+fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
+    let mut merges = vec![];
+    // The lead's plan.
+    let lead = team.lead_job.as_deref().and_then(|j| jobs.job(j));
+    if finished(&lead) {
+        let lead = lead.unwrap();
+        team.lead_job = None;
+        if let Some(why) = runtime_error(&lead) {
+            team.replan = true;
+            model_failed(team, &lead, &why);
+        } else {
+        team.merged_since_lead = 0;
+        match parse_plan(&job_text(&lead)) {
+            Some(plan) => {
+                let added = apply_plan(team, &plan, &lead.id);
+                let open = team.decisions.iter().filter(|d| d.answer.is_none()).count();
+                team.event(format!("the lead planned {added} new task(s){}{}", if open > 0 { format!(", {open} question(s) for the owner") } else { String::new() }, if team.done { "; it considers the brief done" } else { "" }), Some(&lead.id));
+                team.idle_plans = if added == 0 { team.idle_plans + 1 } else { 0 };
+            }
+            None => {
+                team.idle_plans += 1;
+                team.event(format!("the lead's answer had no readable plan ({})", if lead.status == Status::Ok { "no forge-plan block" } else { "the run failed" }), Some(&lead.id));
+            }
+        }
+        }
+    }
+    // Workers and verifiers that finished.
+    for tid in team.tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>() {
+        let t = team.tasks.iter().find(|t| t.id == tid).unwrap().clone();
+        match t.status {
+            TaskStatus::Working => {
+                let w = t.worker_job.as_deref().and_then(|j| jobs.job(j));
+                if finished(&w) {
+                    let w = w.unwrap();
+                    if let Some(why) = runtime_error(&w) {
+                        team.task_mut(&tid).unwrap().status = TaskStatus::Todo;
+                        model_failed(team, &w, &why);
+                    } else if w.status == Status::Ok {
+                        team.task_mut(&tid).unwrap().status = TaskStatus::Verifying;
+                    } else {
+                        let tail = w.lines.iter().rev().take(15).rev().cloned().collect::<Vec<_>>().join("\n");
+                        reject(team, &tid, "runtime", format!("your run ended without finishing ({}). Last output:\n{tail}", format!("{:?}", w.status).to_lowercase()), Some(w.id.clone()));
+                    }
+                }
+            }
+            TaskStatus::Verifying | TaskStatus::Merging => {
+                let v = t.verify_job.as_deref().and_then(|j| jobs.job(j));
+                if finished(&v) {
+                    let v = v.unwrap();
+                    if let Some(why) = runtime_error(&v) {
+                        team.task_mut(&tid).unwrap().verify_job = None;
+                        model_failed(team, &v, &why);
+                        continue;
+                    }
+                    let text = job_text(&v);
+                    match parse_verdict(&text) {
+                        Some(true) => {
+                            let notes = Jobs::summary_of(&v).unwrap_or_default();
+                            let task = team.task_mut(&tid).unwrap();
+                            if task.status != TaskStatus::Merging {
+                                task.verdicts.push(Verdict { at: now_secs(), by: "verifier".into(), pass: true, notes, job: Some(v.id.clone()) });
+                            }
+                            if team.auto_merge {
+                                team.task_mut(&tid).unwrap().status = TaskStatus::Merging;
+                                merges.push(Merge { task: tid.clone(), job: t.worker_job.clone().unwrap_or_default() });
+                            } else {
+                                team.task_mut(&tid).unwrap().status = TaskStatus::Review;
+                                team.event(format!("{tid} passed the verifier and waits for the owner's review"), None);
+                            }
+                        }
+                        Some(false) => reject(team, &tid, "verifier", Jobs::summary_of(&v).unwrap_or_default(), Some(v.id.clone())),
+                        None => {
+                            let task = team.task_mut(&tid).unwrap();
+                            task.verify_job = None;
+                            task.verify_tries += 1;
+                            if task.verify_tries >= 2 {
+                                task.status = TaskStatus::Blocked;
+                                team.event(format!("{tid} is blocked: the verifier gave no verdict twice"), Some(&v.id));
+                            } else {
+                                team.event(format!("{tid}: the verifier gave no verdict; asking again"), Some(&v.id));
+                            }
+                        }
+                    }
+                }
+            }
+            TaskStatus::Review => {
+                let review = t.worker_job.as_deref().and_then(|j| jobs.job(j)).and_then(|j| j.review);
+                match review.as_deref() {
+                    Some(r) if r.starts_with("merged") => {
+                        let task = team.task_mut(&tid).unwrap();
+                        task.status = TaskStatus::Done;
+                        task.finished = Some(now_secs());
+                        team.event(format!("{tid} merged by the owner"), None);
+                    }
+                    Some("discarded") => team.task_mut(&tid).unwrap().status = TaskStatus::Cancelled,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    if !team.running {
+        return merges;
+    }
+    if team.idle_plans >= 2 {
+        team.idle_plans = 0;
+        team.pause("the lead had nothing new to plan twice in a row. Add to the brief or answer its questions, then start again.".into(), None);
+        return merges;
+    }
+    // Free slots: verifiers first (finished work waits on them), then the lead when the queue runs dry, then workers.
+    let mut slots = team.max_agents.saturating_sub(jobs.running_agents(&team.repo));
+    for tid in team.tasks.iter().filter(|t| t.status == TaskStatus::Verifying && t.verify_job.is_none()).map(|t| t.id.clone()).collect::<Vec<_>>() {
+        if slots == 0 {
+            break;
+        }
+        start_verifier(jobs, team, &tid);
+        slots -= 1;
+    }
+    let idle = !team.active() && team.ready().is_empty();
+    let wants_lead = team.lead_job.is_none() && (team.replan || (idle && !team.done) || team.merged_since_lead >= 5);
+    if wants_lead && slots > 0 && team.running {
+        start_lead(jobs, team);
+        slots -= 1;
+    }
+    if team.lead_runs == 0 {
+        return merges;
+    }
+    for tid in team.ready() {
+        if slots == 0 || !team.running {
+            break;
+        }
+        start_worker(jobs, team, &tid);
+        slots -= 1;
+    }
+    if idle && team.done && team.lead_job.is_none() && team.ready().is_empty() && !team.active() {
+        team.running = false;
+        team.event("the lead reports the brief is done; the team stopped. Read the last report.", None);
+    }
+    merges
+}
+
+fn merge(jobs: &SharedJobs, repo: &str, m: Merge) {
+    let result = jobs.merge(&m.job, false);
+    let _ = with_team(repo, |team| {
+        match result {
+            Ok(msg) => {
+                let task = team.task_mut(&m.task).unwrap();
+                task.status = TaskStatus::Done;
+                task.finished = Some(now_secs());
+                task.verdicts.push(Verdict { at: now_secs(), by: "gate".into(), pass: true, notes: msg.clone(), job: Some(m.job.clone()) });
+                team.merged_since_lead += 1;
+                team.event(format!("{} merged: {msg}", m.task), Some(&m.job));
+            }
+            Err(e) => reject(team, &m.task, "gate", format!("{e:#}"), Some(m.job.clone())),
+        }
+        Ok(())
+    });
+}
+
+/// After a restart, a merge that was in flight is decided again from the verifier's verdict.
+fn recover() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
+        if let Ok(mut team) = read_json(&e.path()).and_then(|v| serde_json::from_value::<Team>(v).map_err(Into::into)) {
+            for t in team.tasks.iter_mut().filter(|t| t.status == TaskStatus::Merging) {
+                t.status = TaskStatus::Verifying;
+            }
+            let _ = save(&team);
+        }
+    }
+}
+
+pub fn spawn_loop(jobs: SharedJobs) {
+    recover();
+    tokio::spawn(async move {
+        loop {
+            for repo in all_running() {
+                let j = jobs.clone();
+                let merges = with_team(&repo, |team| Ok(step(&j, team))).unwrap_or_default();
+                for m in merges {
+                    let (j, r) = (jobs.clone(), repo.clone());
+                    let _ = tokio::task::spawn_blocking(move || merge(&j, &r, m)).await;
+                }
+            }
+            // Teams that were paused still need their finished jobs read, so the board stays true.
+            for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
+                if let Some(repo) = read_json(&e.path()).ok().filter(|v| v["running"] != true).and_then(|v| v["repo"].as_str().map(String::from)) {
+                    let j = jobs.clone();
+                    let merges = with_team(&repo, |team| Ok(step(&j, team))).unwrap_or_default();
+                    for m in merges {
+                        let (j, r) = (jobs.clone(), repo.clone());
+                        let _ = tokio::task::spawn_blocking(move || merge(&j, &r, m)).await;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        }
+    });
+}
+
+/// The board as the app shows it: the team plus live facts about its jobs.
+pub fn view(jobs: &SharedJobs, team: &Team) -> Value {
+    let mut v = serde_json::to_value(team).unwrap();
+    let ids: Vec<String> = team.tasks.iter().flat_map(|t| t.jobs.clone()).chain(team.lead_job.clone()).chain(team.reports.iter().filter_map(|r| r.job.clone())).collect();
+    let (mut cost, mut tokens) = (0.0, 0u64);
+    let mut live = serde_json::Map::new();
+    for id in ids {
+        if let Some(j) = jobs.job(&id) {
+            cost += j.cost_usd.unwrap_or(0.0);
+            tokens += j.tokens;
+            live.insert(id.clone(), json!({ "status": j.status, "model": j.model, "title": j.title, "kind": j.kind, "last": j.lines.last(), "started": j.started, "ended": j.ended }));
+        }
+    }
+    v["jobs"] = Value::Object(live);
+    v["costUsd"] = json!(cost);
+    v["tokens"] = json!(tokens);
+    v["runningAgents"] = json!(jobs.running_agents(&team.repo));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_plans_and_verdicts_from_weak_models() {
+        let text = "Report...\n```forge-plan\n{\"report\":\"r\",\"tasks\":[{\"key\":\"setup\",\"title\":\"Scaffold\",\"kind\":\"setup\"},{\"key\":\"b\",\"title\":\"Board\",\"deps\":[\"setup\",\"T99\"]}],\"done\":false}\n```\nThanks";
+        let plan = parse_plan(text).unwrap();
+        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None };
+        assert_eq!(apply_plan(&mut team, &plan, "j"), 2);
+        assert_eq!(team.tasks[0].kind, "setup");
+        assert_eq!(team.tasks[1].deps, vec!["T1"], "keys become task ids; unknown ids are dropped");
+        assert_eq!(team.ready(), vec!["T1"]);
+        assert!(parse_plan("no plan here").is_none());
+        assert!(parse_plan("forge-plan: {\"tasks\": []}").is_some(), "a missing fence is forgiven");
+
+        assert_eq!(parse_verdict("- fine\nVERDICT: PASS"), Some(true));
+        assert_eq!(parse_verdict("VERDICT: PASS earlier\n**VERDICT: FAIL**"), Some(false));
+        assert_eq!(parse_verdict("looks good"), None);
+
+        let mut job: Job = serde_json::from_value(json!({ "id": "j1", "repo": "/r", "kind": "agent", "title": "t", "status": "failed", "started": 0, "ended": null, "resultOk": false, "result": "Free usage limit reached.", "model": "opencode:opencode/x-free" })).unwrap();
+        assert!(runtime_error(&job).is_some());
+        model_failed(&mut team, &job, "Free usage limit reached.");
+        assert!(!team.running && team.paused_reason.as_deref().unwrap().contains("opencode/x-free stopped working: Free usage limit reached"));
+        job.result_ok = None;
+        assert!(runtime_error(&job).is_none(), "an agent that simply failed is the task's problem, not the model's");
+
+        reject(&mut team, "T1", "verifier", "broken".into(), None);
+        assert_eq!(team.tasks[0].status, TaskStatus::Todo);
+        reject(&mut team, "T1", "gate", "still broken".into(), None);
+        reject(&mut team, "T1", "gate", "still broken".into(), None);
+        assert_eq!(team.tasks[0].status, TaskStatus::Blocked);
+    }
+}
