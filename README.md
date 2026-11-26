@@ -1,14 +1,24 @@
 # forge
 
-A quality environment for AI coding agents. Agents ship fast; forge makes the codebase itself keep them honest:
+The environment for building software at scale and speed without losing quality. Agents ship fast; forge makes sure the codebase, which is the input for every future agent, only gets cleaner.
 
-- **`forge check`**: typecheck plus lint with a **ratchet**. Existing violations are recorded as debt; any new one fails. Fixing old ones lowers the debt, and it can never grow back.
-- **`forge verify`**: opens the app's features in a real browser (Playwright), signed in when needed, and records screenshots, video, console errors, uncaught errors and 5xx responses as evidence.
-- **`forge ui`**: a read-only local dashboard of every registered repo: pass rates, revert rate, lint debt, and each run's evidence.
-- **`forge gate`**: a Claude Code Stop hook (added by `forge init`). When an agent tries to finish, it runs `forge check` and checks that every feature the change touches has a passing `forge verify` since the last edit; if not, the agent is sent back with the reason (at most 3 times per session, then the owner decides). Needs `forge` on the PATH.
-- A **Claude Code skill** (`.claude/skills/forge`) that makes agents run the loop and look at the screenshots before saying "done".
+Forge enforces a **method**, strictly, for agents. Each repository brings its own **content**: its tools, its rules, its way of verifying. Two teams on the same stack can have completely different rules; the method is the same for both.
 
-Stack-specific parts live in **packs**. The first pack is `ts-web` (TypeScript, React, Next.js app router).
+**The method** (agents can never change it; the owner can loosen it per repository):
+- Every correction becomes a deterministic check, not prose.
+- Ratchet: existing problems are recorded debt; nothing new gets in; debt only goes down.
+- Agents prove their work: the repository's checks pass, every touched feature passes its verifier, and there is evidence a human can review (video whenever there is a screen) before they may finish.
+- Agents may not change what constrains them: rules, checks, linter configuration, the method, recorded debt, owner-protected paths, or inline disables.
+- Small, isolated, budgeted work; agents never push; only real decisions reach a human.
+
+**The content** (yours): which tools check code (ESLint, oxlint, Biome, ruff, mypy, clippy, go vet, Semgrep, any script), which rules, how the app is verified (the built-in browser verifier, or your own command for APIs, CLIs, jobs, simulators), what a feature is, and how a task gets its own database or services.
+
+The pieces:
+- **`forge check`** runs the repository's checks, whatever the tools, and applies the ratchet across all of them.
+- **`forge verify`** runs the repository's verifiers on its features and saves evidence.
+- **`forge gate`**, the stop hook: agents cannot finish until the method is satisfied. The forge app injects it into every agent it starts, and checks again independently before it merges anything.
+- **The forge app** to set up, run and watch all of it (below).
+- **Presets**: optional starting points a team copies and then owns (`ts-web-poteto`: poteto's React rules; `python-ruff`).
 
 ## Try it in 10 minutes
 
@@ -36,7 +46,7 @@ From it you control every registered repository:
 - **Agents**: start a Claude Code task (headless, with the forge stop hook), watch it live, read its summary, then **Merge**, **Send back** (continues the same session, in the same worktree, with your note), **Make a rule** from your note, or **Discard**. By default every task gets its own git worktree under `~/.forge/worktrees/<repo>/<task>` on a `forge/<id>-<slug>` branch from the checked-out branch, with the repo's ignored `.env*` files and the saved test login copied, `node_modules` copied copy-on-write (instant and independent on btrfs/XFS; hard links on other disks), any extra folders listed in `forge.json` `worktree.copy`, the repo's `worktree.setup` command (run in the new worktree with `FORGE_TASK`, `FORGE_WORKTREE`, `FORGE_DEV_PORT`; e.g. create a database copy for the task and point `.env` at it; `worktree.teardown` runs on merge or discard), `worktree.env` (extra variables for the agent, with `{port}` and `{task}` filled in, e.g. `{"E2E_PORT": "{port}"}` so each agent's e2e suite gets its own port; it cannot override forge or git settings), and its own dev server port (`FORGE_DEV_PORT`; `forge verify` never reuses a stranger's server on that port and moves to a free one, retrying if the port is taken), so several agents work on one repo at once. Build caches such as `.next` are not copied: they are tied to the original folder and made the first verify slower in measurements. Their runs land in the repo's history (`FORGE_RUNS_ROOT`), `--changed` and the stop hook compare against the task's starting commit (`FORGE_BASE`), and the stop hook only accepts verify runs from the task's own branch. Merge refuses uncommitted work and aborts cleanly on conflicts; after a merge or discard the worktree and branch are removed. Agent output is written to log files the app tails, so restarting the app (or the service) never loses a running agent.
 - **Features**: the app's map. Edit paths, sign-in, steps (one JSON step per line) and skip reasons; verify one or a selection.
 - **Rules & debt**: switch rules and the stop hook on or off, see debt by rule and by file with its trend, and turn a correction into a lint rule (the rule forge: an agent writes it to `.forge/rules/local.mjs`, records existing cases as debt, proves it fires and commits).
-- **Settings**: everything in `forge.json` (dev server, typecheck, lint paths, desktop/phone, sign-in, rule globs, ignored console noise); update the setup or unregister the repo.
+- **Settings**: the method (owner switches and protected paths), the repository's checks and verifiers, dev server and feature options, the browser verifier, agent instructions and worktree hooks, presets to copy; update the setup or unregister the repo.
 - **Automations**: things that run on their own, from templates or blank: verify every page each morning, garden lint debt nightly (an agent fixes a batch with proof), pick up GitHub issues with a label every few hours (one agent triages them together; issue text is treated as data; forge never writes to GitHub), a weekly review of repeated mistakes that proposes rules, find new pages. Daily at a time (this machine's clock, chosen weekdays) or every N hours; Run now, pause, edit.
 - **Rule ideas**: reads the messages you wrote to Claude Code in this repository's checkouts, finds corrections a lint rule could enforce, and lists them with your own words as evidence; Make rule hands one to the rule forge.
 - **Inbox**: only what needs you: finished agent work to review, failed agents, failing verification.
@@ -64,48 +74,43 @@ cd ~/Projects/forge && npm install && npm link   # puts `forge` on your PATH
 
 ```sh
 cd your-repo
-forge init            # forge.json, features.json, .oxlintrc.json, .forge/rules, lint baseline, skill, AGENTS.md section
+forge init                       # forge.json from the tools this repo already uses; no opinions
+forge preset list                # optional starting points
+forge preset apply ts-web-poteto # copy one; you own the copy
 forge check
-forge verify          # all features; or: forge verify pricing dashboard; or: forge verify --changed
-forge ui              # http://127.0.0.1:4545
+forge verify                     # all features; or: forge verify pricing dashboard; or: forge verify --changed
 ```
 
-Commit `forge.json`, `features.json`, `.oxlintrc.json`, `.forge/rules/`, `.forge/baseline.json` and `.claude/skills/forge/`. Runs, evidence and the saved login stay local (`.gitignore`d).
+Commit `forge.json`, `features.json`, `.forge/` (rules, baseline, scripts) and `.claude/skills/forge/`. Runs, evidence and the saved login stay local (`.gitignore`d).
 
-### forge.json
+### forge.json (version 2)
 
 | Key | What |
 |---|---|
-| `dev.command`, `dev.url` | How to start the app and where it listens. `forge verify` reuses a running server at that URL, so give each checkout its own port. |
-| `typecheck` | Command for the typecheck step. |
-| `lint.paths` | What oxlint checks. |
-| `rules.serverOnly` | Globs client components may not import (`client-server-boundary`). |
-| `rules.effectsAllowed`, `rules.timersAllowed` | Globs where `useEffect` / raw timers are allowed (shared, tested hooks). |
-| `rules.commentsAllowed` | Regexes for comments that are allowed. |
-| `rules.aliases` | Import aliases, e.g. `{"@/": "src/"}`. |
-| `auth` | Login page and the env var names holding the test user's email and password (read from the environment, `.env`, `.env.local`). |
-| `viewports` | `["desktop"]`, `["desktop", "phone"]`. |
-| `ignoreConsole` | Regexes for console errors that are noise (third-party). |
+| `checks` | The repository's checks: `{ name, command, format, pattern?, ratchet? }`. `format` is `eslint`, `oxlint`, `ruff` or `sarif` (JSON findings), `lines` (one finding per line, read with a regular expression with named groups `file`, `line`, `message`, optionally `rule`), or `exit` (pass/fail). Findings are ratcheted unless `ratchet: false` (then every finding fails). A tool that prints something it should not counts as a broken check, never as a pass. |
+| `verifiers` | `{ name, kind: "browser" }` opens each feature's page on the dev server, follows its steps, records video and screenshots, flags console errors, 5xx responses and phone overflow. `{ name, kind: "command", command, server? }` runs your command per feature with `FORGE_FEATURE_ID`, `FORGE_FEATURE`, `FORGE_EVIDENCE_DIR`, `FORGE_DEV_URL`; exit 0 passes; it must save evidence (video, screenshots, terminal recordings, request/response logs). |
+| `method` | `gate`, `ratchet`, `requireVerification`, `requireEvidence`, `protectConfig` (all on by default) and `protect` (paths agents may not touch at all). Only the owner changes it, in the app. |
+| `dev` | `command` and `url` of the dev server, if the app has one. |
+| `features` | `discover: "next-app-router"` to find pages automatically, `trace: "ts-imports"` to follow imports from changed files, `aliases`. |
+| `browser` | `auth` (login path and the env var names of the test user), `viewports` (`desktop`, `phone`), `ignoreConsole`. |
+| `rules` | Options read by the repository's own rule files (for example the `ts-web-poteto` rules' allowed folders). |
+| `agent.instructions` | Added to every agent task in this repository. |
+| `worktree` | `setup`, `teardown`, `env`, `copy` for each agent task's worktree. |
+
+Version 1 files are upgraded automatically (`forge init` writes the upgrade); checks, rules and recorded debt are kept.
 
 ### features.json
 
-The app's map from the user's point of view; `forge init` and `forge discover` fill it from the Next.js app router. Dynamic routes are skipped until you set a real example `path`. Steps: `goto`, `click`, `fill {selector, value}`, `press {selector, key}`, `expectUrl` (regex), `expectText`, `expectVisible`, `wait`. `forge verify --changed` follows the import graph from changed files to the pages that use them. Phone runs also fail on sideways overflow. Third-party resource failures are warnings.
+The product from the user's side. Each feature has an `id` and either a `path` (a screen) or `paths` (globs of the files it owns), an optional `verifier`, and optional `steps` for screens: `goto`, `click`, `fill {selector, value}`, `press {selector, key}`, `expectUrl` (regex), `expectText`, `expectVisible`, `wait`. `forge verify --changed` runs the features a change touches.
 
-## ts-web rules
+### Making rules
 
-| Rule | Why |
-|---|---|
-| `forge/no-comments` | Comments go stale and become justifications for workarounds; make the code, a type or a lint rule say it. |
-| `forge/no-use-effect` | The most misused React API; allowed only in `rules.effectsAllowed`. |
-| `forge/no-raw-timers` | `setTimeout` & co. in client components usually patch an ordering bug and cause jank. |
-| `forge/client-server-boundary` | Client components must not import server-only modules. |
-
-oxlint's default correctness rules run too. Rules are plain ESLint-style JS plugins (`packs/ts-web/rules/index.mjs`), copied into each repo's `.forge/rules/` so the repo owns them.
+Corrections become rules in the repository's own tools: a rule for its linter (for oxlint or ESLint, a JavaScript plugin in `.forge/rules/local.mjs`), a Semgrep rule, or a small script check under `.forge/checks/` registered as a `lines` check. The app's rule forge and rule ideas do this for you; `forge baseline --add-rule <rule>` records a new rule's existing cases as debt.
 
 ## Develop
 
 ```sh
-npm test         # node:test (ratchet, discovery, import graph, rules through oxlint) + cargo test (app)
+npm test         # node:test (checks and formats, ratchet, gate protections, verifiers, presets, detection) + cargo test (app)
 npm run app:build
 npm run typecheck
 ```
