@@ -45,6 +45,15 @@ export function init(root: string, opts: { pack: string; installDeps: boolean })
   write(".oxlintrc.json", JSON.stringify(pack.oxlintConfig(), null, 2) + "\n");
   write(".claude/skills/forge/SKILL.md", readFileSync(pack.skillFile, "utf8"));
 
+  const settingsFile = join(root, ".claude", "settings.json");
+  const settings = existsSync(settingsFile) ? readJson<Record<string, any>>(settingsFile) : {};
+  const stop: any[] = (settings.hooks ??= {}).Stop ??= [];
+  if (!JSON.stringify(stop).includes("forge gate")) {
+    stop.push({ hooks: [{ type: "command", command: "forge gate", timeout: 300 }] });
+    writeJson(settingsFile, settings);
+    log.push(".claude/settings.json: Stop hook `forge gate` added (agents cannot finish with failing checks or unverified changes)");
+  }
+
   const agentsFile = ["AGENTS.md", "CLAUDE.md"].map((f) => join(root, f)).find(existsSync) ?? join(root, "AGENTS.md");
   if (!existsSync(agentsFile) || !readFileSync(agentsFile, "utf8").includes(AGENTS_MARKER)) {
     appendFileSync(agentsFile, AGENTS_SNIPPET);

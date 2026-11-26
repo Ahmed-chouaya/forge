@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
 import { loadConfig, readJson, writeJson } from "./config.ts";
-import { compare, countByKey, total, type Baseline, type Diagnostic } from "./ratchet.ts";
+import { compare, countByKey, total, type Baseline, type ChangedLines, type Diagnostic } from "./ratchet.ts";
 import { gitInfo, newRunId, recordRun } from "./runs.ts";
 
 const baselineFile = (root: string) => join(root, ".forge", "baseline.json");
@@ -37,6 +37,36 @@ export function writeBaseline(root: string): Baseline {
   return baseline;
 }
 
+export function addedLines(diff: string): ChangedLines {
+  const lines: ChangedLines = new Map();
+  let file = "";
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "");
+    const hunk = line.match(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/);
+    if (hunk && file) {
+      const existing = lines.get(file);
+      const set = existing instanceof Set ? existing : new Set<number>();
+      const start = Number(hunk[1]);
+      for (let n = start; n < start + Number(hunk[2] ?? 1); n++) set.add(n);
+      lines.set(file, set);
+    }
+  }
+  return lines;
+}
+
+function changedLines(root: string): ChangedLines | null {
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    const lines = addedLines(git("diff", "-U0", "--no-color", "HEAD"));
+    for (const file of git("ls-files", "--others", "--exclude-standard").split("\n").filter(Boolean)) {
+      lines.set(file, "all");
+    }
+    return lines;
+  } catch {
+    return null;
+  }
+}
+
 function typecheck(root: string, command: string | undefined) {
   if (!command) return { ok: true, errors: 0, output: "" };
   const res = spawnSync("sh", ["-c", command], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -49,7 +79,7 @@ export function check(root: string, opts: { skipTypecheck?: boolean } = {}) {
   const config = loadConfig(root);
   if (!existsSync(baselineFile(root))) writeBaseline(root);
   const tc = opts.skipTypecheck ? { ok: true, errors: 0, output: "" } : typecheck(root, config.typecheck);
-  const result = compare(lint(root), readJson<Baseline>(baselineFile(root)));
+  const result = compare(lint(root), readJson<Baseline>(baselineFile(root)), changedLines(root));
   if (result.improved) writeJson(baselineFile(root), result.baseline);
   const ok = tc.ok && result.newViolations.length === 0;
   const run = {

@@ -6,6 +6,7 @@ import { init, discoverFeatures } from "./init.ts";
 import { verify } from "./verify.ts";
 import { stats } from "./stats.ts";
 import { serveUi } from "./ui.ts";
+import { gate, readHookInput } from "./gate.ts";
 
 const HELP = `forge: a quality environment for AI coding agents
 
@@ -16,6 +17,7 @@ const HELP = `forge: a quality environment for AI coding agents
   forge discover [--force]                   add new pages to features.json
   forge baseline                             re-record current lint violations as debt (owner only)
   forge stats [--json]                       pass rates, revert rate, lint debt
+  forge gate [--base ref]                     Claude Code Stop hook: blocks the agent until check passes and changed features are verified
   forge ui [--port 4545]                     read-only dashboard for every registered repo
 `;
 
@@ -105,6 +107,15 @@ async function main() {
           `lint debt: ${s.debt ? `${s.debt.now} (started at ${s.debt.initial})` : "no baseline"}`].join("\n"),
         s,
       );
+      return;
+    }
+    case "gate": {
+      const root = repoRoot();
+      const result = gate(root, values.base ?? defaultBase(root), readHookInput());
+      if (result.block) {
+        console.error(result.reason);
+        process.exitCode = 2;
+      } else if (values.json) console.log(JSON.stringify(result));
       return;
     }
     case "ui":

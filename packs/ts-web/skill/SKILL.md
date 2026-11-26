@@ -15,6 +15,8 @@ This repo uses forge. A change is done only when both commands pass and you have
 4. Open the screenshots it lists (Read the PNG files) and confirm the screen shows what the task asked for. A green run on the wrong screen is not done.
 5. In your final message, give the verify run id and say what you saw.
 
+A Stop hook (`forge gate`) enforces this: you cannot finish while `forge check` fails or a feature you touched has no passing verification since your last edit.
+
 ## When a lint rule blocks you
 
 The rules encode corrections the owner already made. Never add `eslint-disable`, `oxlint-disable`, `@ts-ignore` or an allowlist entry to get past one. Read the message: it says how to fix the cause. If you believe a rule is wrong, finish the task without breaking it and say why in your final message.

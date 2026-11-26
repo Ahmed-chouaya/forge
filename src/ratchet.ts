@@ -11,8 +11,19 @@ export function countByKey(diags: Diagnostic[]): Record<string, number> {
 
 export const total = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
 
+export type ChangedLines = Map<string, Set<number> | "all">;
+
+export function onChangedLines(diags: Diagnostic[], changed: ChangedLines | null): Diagnostic[] {
+  if (!changed) return diags;
+  const narrowed = diags.filter((d) => {
+    const lines = changed.get(d.file);
+    return lines === "all" || Boolean(lines?.has(d.line));
+  });
+  return narrowed.length ? narrowed : diags;
+}
+
 // shortcut: keyed by file+rule, so moving a violation to another file counts as new; upgrade to fingerprints if that bites.
-export function compare(diags: Diagnostic[], baseline: Baseline) {
+export function compare(diags: Diagnostic[], baseline: Baseline, changed: ChangedLines | null = null) {
   const now = countByKey(diags);
   const grown = new Set(Object.keys(now).filter((k) => now[k] > (baseline.counts[k] ?? 0)));
   const lowered: Record<string, number> = {};
@@ -26,7 +37,7 @@ export function compare(diags: Diagnostic[], baseline: Baseline) {
     else next[k] = n;
   }
   return {
-    newViolations: diags.filter((d) => grown.has(keyOf(d))),
+    newViolations: [...grown].flatMap((k) => onChangedLines(diags.filter((d) => keyOf(d) === k), changed)),
     improved: Object.keys(lowered).length > 0,
     baseline: { ...baseline, counts: next },
     debt: total(next),

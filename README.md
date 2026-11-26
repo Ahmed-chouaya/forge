@@ -5,6 +5,7 @@ A quality environment for AI coding agents. Agents ship fast; forge makes the co
 - **`forge check`**: typecheck plus lint with a **ratchet**. Existing violations are recorded as debt; any new one fails. Fixing old ones lowers the debt, and it can never grow back.
 - **`forge verify`**: opens the app's features in a real browser (Playwright), signed in when needed, and records screenshots, video, console errors, uncaught errors and 5xx responses as evidence.
 - **`forge ui`**: a read-only local dashboard of every registered repo: pass rates, revert rate, lint debt, and each run's evidence.
+- **`forge gate`**: a Claude Code Stop hook (added by `forge init`). When an agent tries to finish, it runs `forge check` and checks that every feature the change touches has a passing `forge verify` since the last edit; if not, the agent is sent back with the reason (at most 3 times per session, then the owner decides). Needs `forge` on the PATH.
 - A **Claude Code skill** (`.claude/skills/forge`) that makes agents run the loop and look at the screenshots before saying "done".
 
 Stack-specific parts live in **packs**. The first pack is `ts-web` (TypeScript, React, Next.js app router).

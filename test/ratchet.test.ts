@@ -23,3 +23,12 @@ test("fixing violations lowers the baseline and never raises it", () => {
   assert.equal(res.debt, 1);
   assert.equal(res.baseline.initialTotal, 3);
 });
+
+test("over-count files report only violations on changed lines when it can tell", async () => {
+  const { addedLines } = await import("../src/check.ts");
+  const diff = "+++ b/a.ts\n@@ -3,0 +4,2 @@\n+x\n+y\n@@ -10 +12 @@\n-z\n+z\n";
+  const changed = addedLines(diff);
+  assert.deepEqual([...(changed.get("a.ts") as Set<number>)], [4, 5, 12]);
+  const res = compare([d("a.ts", "r1", 1), d("a.ts", "r1", 5), d("a.ts", "r1", 7)], baseline, changed);
+  assert.deepEqual(res.newViolations.map((v) => v.line), [5]);
+});
