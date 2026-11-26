@@ -11,7 +11,7 @@ export type Stats = {
   outdated: boolean
 }
 export type Spend = { today: number; week: number; dailyLimit: number; taskLimit: number }
-export type TeamBrief = { running: boolean; done: boolean; decisions: number; blocked: number; review: number; pausedReason: string | null }
+export type TeamBrief = { running: boolean; done: boolean; decisions: number; blocked: number; review: number; pausedReason: string | null; keys?: number }
 export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null; spend: Spend; team: TeamBrief | null }
 export type Violation = { file: string; line: number; rule: string; message: string }
 export type FeatureResult = {
@@ -189,7 +189,9 @@ export type Team = {
   chat: Said[]
   leadTyping: boolean
   reportRequested: boolean
+  keys: KeyNeed[]
 }
+export type KeyNeed = { name: string; file: string; why: string; help: string; secret: boolean; asked: number; setAt: number | null; isSet: boolean }
 
 /** Uploads one file as raw bytes; returns the attachment to send with a message. */
 export async function uploadFile(file: File): Promise<Attachment> {

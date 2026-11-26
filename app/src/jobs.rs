@@ -182,9 +182,13 @@ pub fn forge_cli() -> (String, Vec<String>) {
     ("forge".into(), vec![])
 }
 
+/// Unique even for jobs started in the same millisecond (two tasks once shared a job, and one merged the other's branch).
 fn new_id(kind: &str) -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    format!("{}-{kind}", nanos / 1_000_000)
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let id = LAST.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(now.max(last + 1))).map(|last| now.max(last + 1)).unwrap_or(now);
+    format!("{id}-{kind}")
 }
 
 impl Jobs {
@@ -386,6 +390,9 @@ impl Jobs {
         let instructions = read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["agent"]["instructions"].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
         let isolate = settings["isolation"] != "inplace" && !spec.in_place;
         let reuse = parent.filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
+        if kind == "verify-agent" && reuse.is_none() {
+            bail!("the work to verify is gone (its worktree was removed)");
+        }
         let id_hint = new_id(kind);
         let ws = match reuse {
             Some(p) => Workspace { cwd: p.worktree.clone().unwrap(), worktree: p.worktree.clone(), branch: p.branch.clone(), base: p.base.clone(), base_branch: p.base_branch.clone(), port: Some(free_port()?) },
@@ -765,11 +772,10 @@ pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Resu
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
     let ignored = |rel: &str| std::process::Command::new("git").args(["check-ignore", "-q", rel]).current_dir(root).status().is_ok_and(|s| s.success());
-    for entry in std::fs::read_dir(root)?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(".env") && entry.path().is_file() && ignored(&name) {
-            std::fs::copy(entry.path(), wt.join(&name))?;
-            log(format!("  copied {name}"));
+    for rel in env_files(root) {
+        if ignored(&rel) && wt.join(&rel).parent().is_some_and(|p| p.is_dir()) {
+            std::fs::copy(root.join(&rel), wt.join(&rel))?;
+            log(format!("  copied {rel}"));
         }
     }
     let auth = root.join(".forge/auth");
@@ -814,6 +820,27 @@ pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Resu
     }
     log(format!("● dev server port {}", ws.port.unwrap_or(0)));
     Ok(())
+}
+
+/// `.env*` files at the top of the repository and one folder down (e.g. `mobile/.env`), as relative paths.
+pub fn env_files(root: &Path) -> Vec<String> {
+    let mut out = vec![];
+    let mut scan = |dir: &Path, prefix: &str| {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".env") && entry.path().is_file() {
+                out.push(format!("{prefix}{name}"));
+            }
+        }
+    };
+    scan(root, "");
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().is_dir() && !name.starts_with('.') && name != "node_modules" && name != "target" {
+            scan(&entry.path(), &format!("{name}/"));
+        }
+    }
+    out
 }
 
 /// forge.json `worktree.setup` / `worktree.teardown`: shell commands run in the task's worktree, e.g. to give each task its own database.
@@ -1107,6 +1134,12 @@ mod tests {
         assert!(a.try_wait().unwrap().is_some(), "the process in the worktree is stopped");
         assert!(b.try_wait().unwrap().is_none(), "other processes are left alone");
         let _ = b.kill();
+    }
+
+    #[test]
+    fn job_ids_never_collide() {
+        let ids: std::collections::HashSet<String> = (0..1000).map(|_| new_id("agent")).collect();
+        assert_eq!(ids.len(), 1000);
     }
 
     #[test]

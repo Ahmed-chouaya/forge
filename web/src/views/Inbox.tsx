@@ -26,7 +26,7 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
   for (const r of repos) {
     const t = r.team
     if (!t) continue
-    const parts = [t.decisions && `${t.decisions} decision${t.decisions > 1 ? "s" : ""} to make`, t.blocked && `${t.blocked} task${t.blocked > 1 ? "s" : ""} stuck`, t.review && `${t.review} to review`, !t.running && t.pausedReason && `paused: ${t.pausedReason}`].filter(Boolean)
+    const parts = [t.decisions && `${t.decisions} decision${t.decisions > 1 ? "s" : ""} to make`, t.blocked && `${t.blocked} task${t.blocked > 1 ? "s" : ""} stuck`, t.review && `${t.review} to review`, t.keys && `${t.keys} key${t.keys > 1 ? "s" : ""} to enter`, !t.running && t.pausedReason && `paused: ${t.pausedReason}`].filter(Boolean)
     if (parts.length) items.push({ key: `team-${r.root}`, repo: r, kind: "team", title: `${r.name} team needs you`, detail: parts.join(", "), link: href.repo(r.id, "team"), at: Date.now() / 1000 })
   }
   for (const sch of schedules) {

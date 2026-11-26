@@ -235,6 +235,9 @@ pub struct Team {
     pub chat: Vec<Said>,
     #[serde(default)]
     pub chat_job: Option<String>,
+    /// Keys and settings the team asked the owner for (names only; values live in the env files).
+    #[serde(default)]
+    pub keys: Vec<crate::keys::KeyRequest>,
     #[serde(default)]
     pub merged_since_lead: u32,
     /// The lead said the brief is complete.
@@ -349,7 +352,7 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
             bail!("unknown model {m}");
         }
     }
-    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None };
+    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![] };
     std::fs::create_dir_all(dir())?;
     save(&team)?;
     Ok(team)
@@ -510,6 +513,16 @@ pub fn parse_verdict(text: &str) -> Option<bool> {
     }
 }
 
+/// Which keys exist and whether they are set: names only, never values.
+fn keys_status(team: &Team) -> String {
+    if team.keys.is_empty() {
+        return "none requested yet".into();
+    }
+    team.keys.iter().map(|k| format!("{} in {}: {}", k.name, k.file, if crate::keys::is_set(&Path::new(&team.repo).join(&k.file), &k.name) { "set" } else { "waiting for the owner" })).collect::<Vec<_>>().join("; ")
+}
+
+const KEYS_RULE: &str = "- Keys, credentials and settings only the owner has (API keys, OAuth client IDs and secrets, tokens): request each in \"keys\" with its variable name, the git-ignored env file it belongs in (\".env\", \"mobile/.env\"), why, and exact steps where to get it. Forge asks the owner in a secure form and writes the value into that env file in the repository and every worktree. Never ask the owner to paste a key into a message, and never put key values in code, docs, tasks or replies; refer to them by variable name. If the owner already gave a value in a message, request it anyway so it lands in the env file.";
+
 fn status_table(team: &Team) -> String {
     if team.tasks.is_empty() {
         return "No tasks yet.".into();
@@ -563,6 +576,8 @@ Questions still waiting for the owner (keep the team busy with work that does no
 - Never contradict a decision the owner made. If you think it is wrong (a store rule, a legal need), reply in its thread with "reopen": true and ask; until the owner changes it, plan and build exactly what they chose.
 - When you need the owner to act on a decision again (their answer was conditional, like "approve after the mockups", and the condition is now met), reply in its thread with "reopen": true so it is back on their board. Point them at what to look at with repository paths (they open as links), e.g. `docs/design/mockups/index.html`.
 - The owner may attach files (screenshots, sketches, PDFs) in a decision thread; open them before planning. When a worker needs one, put its full path in the task description.
+{keys_rule}
+- Keys so far: {keys}.
 - Only the forge-plan block changes the board. A decision written only in the report (cancelling, replacing, merging duplicates) does not happen. Every stuck task needs a decision: replace it, cancel it with a reason, or leave it for the owner and say why in the report.
 
 {plan_error}# Your answer
@@ -574,6 +589,7 @@ Write a short report for the owner first (progress, what the team does next, ris
  "cancel": [{{"id": "T5", "why": "one line: why it is no longer needed"}}],
  "questions": [{{"question": "a NEW decision only", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
  "replies": [{{"decision": "D4", "text": "your answer to the owner's question in that decision's thread", "options": ["optional new choices"], "reopen": false}}],
+ "keys": [{{"name": "GOOGLE_CLIENT_ID_WEB", "file": ".env", "why": "what needs it", "help": "step-by-step where to find it, with links", "secret": true}}],
  "done": false}}
 ```
 Set "done": true only when the brief is fully built and verified and there is nothing worth adding."#,
@@ -583,6 +599,8 @@ Set "done": true only when the brief is fully built and verified and there is no
         open = if open.is_empty() { "none".into() } else { open.join("\n") },
         max = team.max_agents,
         repo = team.repo,
+        keys_rule = KEYS_RULE,
+        keys = keys_status(team),
         plan_error = team.plan_error.as_ref().map(|e| format!("# Your last plan could not be read\nForge could not read the forge-plan block of your last answer: {e}. Write it again as valid JSON (escape newlines inside strings as \\n, nothing between fields but commas and spaces).\n\n")).unwrap_or_default(),
     )
 }
@@ -595,11 +613,12 @@ fn task_text(team: &Team, t: &Task) -> String {
         ""
     };
     format!(
-        "Task {}: {}\n\n{}\n\nAcceptance criteria (an independent verifier will check each one):\n{criteria}{setup}\n\nContext: you are one engineer on an autonomous team building this product:\n{}\n\nIf you add a screen or an endpoint, add it to features.json so it gets verified.",
+        "Task {}: {}\n\n{}\n\nAcceptance criteria (an independent verifier will check each one):\n{criteria}{setup}\n\nContext: you are one engineer on an autonomous team building this product:\n{}\n\nIf you add a screen or an endpoint, add it to features.json so it gets verified. Keys and settings the owner provided are in the git-ignored env files (status: {}); refer to them by variable name, never hard-code or invent values, and if your work needs one that is missing, say so in your summary.",
         t.id,
         t.title,
         t.description,
-        team.brief.chars().take(1500).collect::<String>()
+        team.brief.chars().take(1500).collect::<String>(),
+        keys_status(team)
     )
 }
 
@@ -677,6 +696,16 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
 fn start_verifier(jobs: &SharedJobs, team: &mut Team, tid: &str) {
     let Some(t) = team.tasks.iter().find(|t| t.id == tid).cloned() else { return };
     let Some(worker) = t.worker_job.as_deref().and_then(|j| jobs.job(j)) else { return };
+    if !worker.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()) {
+        // Never verify something else: the work is gone, so the task is built again on a fresh branch.
+        let task = team.task_mut(tid).unwrap();
+        task.status = TaskStatus::Todo;
+        task.worker_job = None;
+        task.verify_job = None;
+        task.feedback = Some("The previous attempt's worktree was removed before it could be verified. Build the task again on this fresh branch.".into());
+        team.event(format!("{tid}: its worktree was gone before verification; it starts again on a fresh branch"), None);
+        return;
+    }
     let verifier_runtime = crate::runtime::split(&crate::runtime::resolve(&team.model("verifier"))).0.to_string();
     let unfinished = t.verify_resume.as_deref().and_then(|j| jobs.job(j)).filter(|j| j.session_id.is_some() && (if j.runtime.is_empty() { "claude" } else { j.runtime.as_str() }) == verifier_runtime);
     let (prompt, resume) = match &unfinished {
@@ -799,6 +828,14 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
             team.decisions.push(Decision { id, question: question.into(), why: q["why"].as_str().unwrap_or("").into(), options: q["options"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), answer: None, asked: now_secs(), answered: None, thread: vec![], reply_job: None });
         }
     }
+    for k in plan["keys"].as_array().into_iter().flatten() {
+        let (Some(name), file) = (k["name"].as_str().map(str::trim), k["file"].as_str().unwrap_or(".env").trim()) else { continue };
+        if !crate::keys::valid_name(name) || crate::keys::check_file(Path::new(&team.repo), file).is_err() || team.keys.iter().any(|x| x.name == name && x.file == file) {
+            continue;
+        }
+        team.keys.push(crate::keys::KeyRequest { name: name.into(), file: file.into(), why: k["why"].as_str().unwrap_or("").into(), help: k["help"].as_str().unwrap_or("").into(), secret: k["secret"] != false, asked: now_secs(), set_at: None });
+        team.event(format!("the team needs a key from the owner: {name} ({file})"), None);
+    }
     team.done = plan["done"] == true;
     added
 }
@@ -862,7 +899,7 @@ fn nothing_to_merge(w: &Job) -> bool {
 fn reply_prompt(team: &Team, d: &Decision) -> String {
     let thread = d.thread.iter().map(|m| format!("{}: {}", if m.by == "owner" { "Owner" } else { "You" }, said_text(m))).collect::<Vec<_>>().join("\n\n");
     format!(
-        "You are the engineering lead of an autonomous team building this product for the owner (the CEO). You asked the owner a decision, and they asked you something about it. Answer them now.\n\n# The brief\n{}\n\n# Your decision {}\n{}\nWhy it matters: {}\nOptions: {}\n\n# The conversation so far\n{thread}\n\n# How to answer\n- You are in the repository ({}). Read what you need first (docs, plans, code, git log) so the answer is concrete and based on what exists. Do not edit anything.\n- If the owner attached files, open every one with your file-reading tool first (it reads images and PDFs) and refer to what you see in them.\n- Answer the owner's last message directly, in plain words for a busy CEO: short paragraphs or a short list, no jargon. If they ask how something will look or work, describe it concretely (screens, what the user sees and does) from the plan.\n- End with one line: what you recommend for the decision now.\n- Reply with the answer only: no plan block, no preamble.",
+        "You are the engineering lead of an autonomous team building this product for the owner (the CEO). You asked the owner a decision, and they asked you something about it. Answer them now.\n\n# The brief\n{}\n\n# Your decision {}\n{}\nWhy it matters: {}\nOptions: {}\n\n# The conversation so far\n{thread}\n\n# How to answer\n- You are in the repository ({}). Read what you need first (docs, plans, code, git log) so the answer is concrete and based on what exists. Do not edit anything.\n- If the owner attached files, open every one with your file-reading tool first (it reads images and PDFs) and refer to what you see in them.\n- Answer the owner's last message directly, in plain words for a busy CEO: short paragraphs or a short list, no jargon. If they ask how something will look or work, describe it concretely (screens, what the user sees and does) from the plan.\n- Never ask the owner to paste keys, secrets or client IDs into this thread: say the team will request them in the Keys panel, where forge stores them in the env file.\n- End with one line: what you recommend for the decision now.\n- Reply with the answer only: no plan block, no preamble.",
         team.brief.chars().take(4000).collect::<String>(),
         d.id,
         d.question,
@@ -906,6 +943,21 @@ fn collect_replies(jobs: &SharedJobs, team: &mut Team) {
 }
 
 /// The owner writes to the lead; its reply comes from its own quick, read-only run (see `start_chat`).
+/// The owner enters a key: written to the env file (and live worktrees), never stored on the board.
+pub fn owner_key(team: &mut Team, name: &str, value: &str) -> Result<String> {
+    let k = team.keys.iter_mut().find(|k| k.name == name).ok_or_else(|| anyhow::anyhow!("the team did not ask for {name}"))?;
+    if value.trim().is_empty() {
+        bail!("enter the value");
+    }
+    let copies = crate::keys::set(Path::new(&team.repo), &k.file, name, value.trim())?;
+    k.set_at = Some(now_secs());
+    let file = k.file.clone();
+    team.event(format!("the owner set {name} in {file}"), None);
+    team.replan = true;
+    team.replan_after = Some(now_secs() + REPLAN_DELAY);
+    Ok(format!("Saved to {file}{}", if copies > 0 { format!(" and {copies} active worktree(s)") } else { String::new() }))
+}
+
 pub fn owner_chat(team: &mut Team, text: &str, files: Vec<Attachment>) -> Result<()> {
     if text.trim().is_empty() && files.is_empty() {
         bail!("write something to the lead");
@@ -951,8 +1003,11 @@ Made by the owner (never contradict these; if one must change, say so and ask):
 {{"tasks": [{{"key": "short-key", "title": "...", "description": "what and why, with full paths of any attached files a worker needs", "acceptance": ["checkable criterion"], "deps": ["T3"], "kind": "agent", "replaces": []}}],
  "cancel": [{{"id": "T5", "why": "one line"}}],
  "questions": [{{"question": "a real decision only the owner can make", "why": "...", "options": ["..."]}}],
- "brief_append": "a lasting requirement in the owner's words, only if they gave one"}}
+ "brief_append": "a lasting requirement in the owner's words, only if they gave one",
+ "keys": [{{"name": "OPENROUTER_API_KEY", "file": ".env", "why": "...", "help": "where to get it", "secret": true}}]}}
 ```
+{keys_rule}
+- Keys so far: {keys}.
 - Without that block nothing on the board changes, so never claim you added or cancelled something without it. Keep tasks small with checkable acceptance criteria; never create tasks that only run checks.
 - Never put the block in your reply when nothing changes."#,
         brief = team.brief.chars().take(6000).collect::<String>(),
@@ -962,6 +1017,8 @@ Made by the owner (never contradict these; if one must change, say so and ask):
         made = if made.is_empty() { "none".into() } else { made.join("\n") },
         report = team.reports.last().map(|r| r.text.chars().take(2500).collect::<String>()).unwrap_or_else(|| "none yet".into()),
         repo = team.repo,
+        keys_rule = KEYS_RULE,
+        keys = keys_status(team),
     )
 }
 
@@ -1043,6 +1100,19 @@ fn collect_chat(jobs: &SharedJobs, team: &mut Team) {
         text = "(done)".into();
     }
     team.chat.push(Said { by: "lead".into(), text, at: now_secs(), files: vec![] });
+}
+
+/// Removes worktrees and branches that only finished or cancelled tasks used (replaced and cancelled work, leftovers
+/// of merged attempts). Worktrees an open task may still resume in are kept.
+fn clean_worktrees(jobs: &SharedJobs, team: &Team) {
+    let open: std::collections::HashSet<String> = team.tasks.iter().filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)).flat_map(|t| t.jobs.iter().filter_map(|j| jobs.job(j)).filter_map(|j| j.worktree)).collect();
+    for t in team.tasks.iter().filter(|t| matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)) {
+        for j in t.jobs.iter().filter(|j| !j.ends_with("-verify-agent")).filter_map(|j| jobs.job(j)) {
+            if j.status != Status::Running && j.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir() && !open.contains(w)) {
+                let _ = jobs.discard(&j.id);
+            }
+        }
+    }
 }
 
 fn take_switch(team: &mut Team, job: &str) -> bool {
@@ -1247,6 +1317,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
     start_replies(jobs, team);
     collect_chat(jobs, team);
     start_chat(jobs, team);
+    clean_worktrees(jobs, team);
     if !team.running {
         return merges;
     }
@@ -1373,6 +1444,7 @@ pub fn view(jobs: &SharedJobs, team: &Team) -> Value {
     v["tokens"] = json!(tokens);
     v["runningAgents"] = json!(jobs.running_agents(&team.repo));
     v["leadTyping"] = json!(team.chat_job.is_some());
+    v["keys"] = json!(team.keys.iter().map(|k| json!({ "name": k.name, "file": k.file, "why": k.why, "help": k.help, "secret": k.secret, "asked": k.asked, "setAt": k.set_at, "isSet": crate::keys::is_set(&Path::new(&team.repo).join(&k.file), &k.name) })).collect::<Vec<_>>());
     let idle = !team.active() && team.ready().is_empty() && team.lead_job.is_none();
     v["waitingFor"] = json!(if idle { team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| d.id.clone()).collect::<Vec<_>>() } else { vec![] });
     v
@@ -1414,7 +1486,7 @@ mod tests {
     fn reads_plans_and_verdicts_from_weak_models() {
         let text = "Report...\n```forge-plan\n{\"report\":\"r\",\"tasks\":[{\"key\":\"setup\",\"title\":\"Scaffold\",\"kind\":\"setup\"},{\"key\":\"b\",\"title\":\"Board\",\"deps\":[\"setup\",\"T99\"]}],\"done\":false}\n```\nThanks";
         let plan = parse_plan(text).unwrap();
-        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None };
+        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![] };
         assert_eq!(apply_plan(&mut team, &plan, "j"), 2);
         assert_eq!(team.tasks[0].kind, "setup");
         assert_eq!(team.tasks[1].deps, vec!["T1"], "keys become task ids; unknown ids are dropped");
@@ -1485,6 +1557,10 @@ mod tests {
         owner_chat(&mut team, "add a dark mode toggle", vec![]).unwrap();
         assert!(chat_prompt(&team).contains("add a dark mode toggle"));
         assert_eq!(without_plan("Sure.\n\n```forge-plan\n{\"tasks\": []}\n```\nThanks"), "Sure.\n\n\nThanks");
+
+        apply_plan(&mut team, &json!({ "keys": [{ "name": "GOOGLE_CLIENT_ID_WEB", "file": ".env" }, { "name": "bad name" }, { "name": "X", "file": "../.env" }] }), "j");
+        assert!(team.keys.is_empty(), "keys are only requested for git-ignored env files in the repository (here /r is no repo)");
+        assert!(lead_prompt(&team).contains("Never ask the owner to paste a key"));
 
         let blocked = team.tasks[0].id.clone();
         team.tasks[0].status = TaskStatus::Blocked;

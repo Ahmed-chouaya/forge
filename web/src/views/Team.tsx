@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { Badge, Button, Card, Input, Switch, Textarea, cn } from "../pyre"
-import { api, post, put, uploadFile, uploadUrl, type Attachment, type Decision, type Models, type Team as TeamT, type TeamTask } from "../api"
+import { api, post, put, uploadFile, uploadUrl, type Attachment, type Decision, type KeyNeed, type Models, type Team as TeamT, type TeamTask } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
 import { Empty, ErrorNote, JobLog, ago } from "../ui/bits"
@@ -169,6 +169,56 @@ function LeadChat({ repoId, team, reload }: { repoId: number; team: TeamT; reloa
         <ErrorNote error={error ?? att.error} />
       </div>
     </Card>
+  )
+}
+
+function KeyCard({ repoId, k, reload }: { repoId: number; k: KeyNeed; reload: () => void }) {
+  const [value, setValue] = useState("")
+  const [shown, setShown] = useState(false)
+  const [saved, setSaved] = useState<string | null>(null)
+  const { error, act } = useAct(reload)
+  const save = () => act(async () => {
+    const res = await post<{ message: string }>(`/api/repos/${repoId}/team/keys/${encodeURIComponent(k.name)}`, { value })
+    setValue("")
+    setSaved(res.message)
+  })
+  return (
+    <div className={cn("grid gap-2 border p-4", k.isSet ? "border-line" : "border-ember/60 bg-ember/5")}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <code className="text-sm text-ink">{k.name}</code>
+        <span className="text-xs text-muted">{k.isSet ? `set in ${k.file}` : `goes into ${k.file}`}</span>
+      </div>
+      {k.why && <p className="text-xs text-muted">{k.why}</p>}
+      {k.help && !k.isSet && <Markdown text={k.help} />}
+      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (value.trim()) void save() }}>
+        <div className="relative min-w-48 flex-1">
+          <Input aria-label={`Value for ${k.name}`} type={k.secret && !shown ? "password" : "text"} autoComplete="off" spellCheck={false} placeholder={k.isSet ? "Enter a new value to replace it" : k.secret ? "Paste the secret (hidden, never shown again)" : "Paste the value"} value={value} onChange={(e) => setValue(e.target.value)} style={k.secret ? { paddingRight: 64 } : undefined} />
+          {k.secret && <button type="button" onClick={() => setShown((s) => !s)} className="absolute top-1 right-1 h-8 px-2 text-[11px] text-muted uppercase hover:text-flame focus-visible:outline-2 focus-visible:outline-flame">{shown ? "Hide" : "Show"}</button>}
+        </div>
+        <Button type="submit" size="sm" variant="secondary" disabled={!value.trim()}>{k.isSet ? "Replace" : "Save"}</Button>
+      </form>
+      {saved && <p role="status" className="text-xs text-success">{saved}. Forge never shows it again.</p>}
+      <ErrorNote error={error} />
+    </div>
+  )
+}
+
+function KeysPanel({ repoId, keys, reload }: { repoId: number; keys: KeyNeed[]; reload: () => void }) {
+  const needed = keys.filter((k) => !k.isSet)
+  const set = keys.filter((k) => k.isSet)
+  if (!keys.length) return null
+  return (
+    <section className="grid gap-3">
+      {needed.length > 0 && <h2 className="text-xs font-bold uppercase">Keys the team needs <span className="font-normal text-flame">{needed.length}</span></h2>}
+      {needed.length > 0 && <p className="max-w-[80ch] text-xs text-muted">Values go straight into the git-ignored env file in the repository and in every worktree the agents use. They are never shown again, never sent to the agents' instructions, and never committed.</p>}
+      {needed.map((k) => <KeyCard key={k.name + k.file} repoId={repoId} k={k} reload={reload} />)}
+      {set.length > 0 && (
+        <details className="border border-line">
+          <summary className="flex h-9 cursor-pointer items-center px-3 text-[11px] text-muted uppercase select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">Keys you set ({set.length})</summary>
+          <div className="grid gap-2 border-t border-line p-3">{set.map((k) => <KeyCard key={k.name + k.file} repoId={repoId} k={k} reload={reload} />)}</div>
+        </details>
+      )}
+    </section>
   )
 }
 
@@ -418,6 +468,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
           {open.map((d) => <DecisionCard key={d.id} repoId={repo.id} d={d} reload={reload} />)}
         </section>
       )}
+      <KeysPanel repoId={repo.id} keys={team.keys ?? []} reload={reload} />
       <AnsweredDecisions repoId={repo.id} list={team.decisions.filter((d) => d.answer)} reload={reload} />
 
       <div className="grid gap-6 2xl:grid-cols-[minmax(0,1fr)_420px]">

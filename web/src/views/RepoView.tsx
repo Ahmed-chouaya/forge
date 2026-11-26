@@ -17,7 +17,7 @@ export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Ext
   const t = repo.team
   const tabs = [
     { id: "overview", label: "Overview" },
-    { id: "team", label: "Team", count: t ? t.decisions + t.blocked + t.review : 0 },
+    { id: "team", label: "Team", count: t ? t.decisions + t.blocked + t.review + (t.keys ?? 0) : 0 },
     { id: "agents", label: "Agents", count: awaiting },
     { id: "features", label: "Features" },
     { id: "rules", label: "Rules & debt" },

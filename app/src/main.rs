@@ -1,5 +1,6 @@
 mod auth;
 mod jobs;
+mod keys;
 mod mine;
 mod runtime;
 mod sched;
@@ -61,7 +62,7 @@ async fn list_repos_api(State(jobs): State<SharedJobs>) -> ApiResult {
             let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let today = jobs.spent_since(r, jobs::day_start());
             let spend = json!({ "today": today, "week": jobs.spent_since(r, jobs::day_start() - 6 * 86_400), "dailyLimit": settings["dailyRepoUsd"], "taskLimit": settings["maxTaskUsd"] });
-            let team = team::load(r).map(|t| json!({ "running": t.running, "done": t.done, "decisions": t.decisions.iter().filter(|d| d.answer.is_none()).count(), "blocked": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Blocked && !x.awaiting_lead).count(), "review": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Review).count(), "pausedReason": t.paused_reason }));
+            let team = team::load(r).map(|t| json!({ "running": t.running, "done": t.done, "decisions": t.decisions.iter().filter(|d| d.answer.is_none()).count(), "blocked": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Blocked && !x.awaiting_lead).count(), "review": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Review).count(), "pausedReason": t.paused_reason, "keys": t.keys.iter().filter(|k| !keys::is_set(&PathBuf::from(r).join(&k.file), &k.name)).count() }));
             json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)), "spend": spend, "team": team })
         })
         .collect();
@@ -810,6 +811,18 @@ struct Answer {
 }
 
 #[derive(Deserialize)]
+struct KeyValue {
+    value: String,
+}
+
+/// The owner enters a key the team asked for; forge writes it to the env file and never returns it.
+async fn set_key(UrlPath((id, name)): UrlPath<(usize, String)>, Json(body): Json<KeyValue>) -> ApiResult {
+    let root = root_str(&repo(id)?);
+    let msg = team::with_team(&root, |t| team::owner_key(t, &name, &body.value))?;
+    Ok(Json(json!({ "ok": true, "message": msg })))
+}
+
+#[derive(Deserialize)]
 struct ChatMessage {
     #[serde(default)]
     text: String,
@@ -1018,6 +1031,7 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/team", get(get_team).post(create_team).put(update_team))
         .route("/api/repos/{id}/team/meeting", post(team_meeting))
         .route("/api/repos/{id}/team/chat", post(team_chat))
+        .route("/api/repos/{id}/team/keys/{name}", post(set_key))
         .route("/api/repos/{id}/team/decisions/{did}", post(answer_decision))
         .route("/api/repos/{id}/team/tasks/{tid}", post(task_action))
         .route("/api/jobs", get(list_jobs))
