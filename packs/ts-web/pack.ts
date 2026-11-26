@@ -75,3 +75,62 @@ export function oxlintConfig() {
     ignorePatterns: [".next/**", "node_modules/**", ".forge/**"],
   };
 }
+
+const CODE = /\.(tsx?|jsx?|mjs|css)$/;
+const SPECIFIER = /(?:^|[;\s])(?:import|export)\s+(?:type\s+)?(?:[^'"]*?\sfrom\s*)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
+const RESOLVE_SUFFIXES = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js"];
+const ROUTE_WRAPPERS = /^(layout|template|loading|error|not-found)\.(tsx?|jsx?)$/;
+
+function walk(root: string, dir: string, out: string[]) {
+  if (!existsSync(join(root, dir))) return;
+  for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+    const rel = dir === "." ? entry.name : `${dir}/${entry.name}`;
+    if (entry.isDirectory() && entry.name !== "node_modules" && !entry.name.startsWith(".")) walk(root, rel, out);
+    else if (entry.isFile() && CODE.test(entry.name)) out.push(rel);
+  }
+}
+
+export function importGraph(root: string, config: ForgeConfig): Map<string, Set<string>> {
+  const files: string[] = [];
+  for (const p of config.lint.paths) walk(root, p, files);
+  const known = new Set(files);
+  const importers = new Map<string, Set<string>>();
+  for (const file of files) {
+    if (file.endsWith(".css")) continue;
+    for (const m of readFileSync(join(root, file), "utf8").matchAll(SPECIFIER)) {
+      const spec = m[1] ?? m[2];
+      const alias = Object.entries(config.rules.aliases ?? {}).find(([a]) => spec.startsWith(a));
+      const base = alias ? alias[1] + spec.slice(alias[0].length) : spec.startsWith(".") ? join(file, "..", spec) : null;
+      if (!base) continue;
+      const target = RESOLVE_SUFFIXES.map((s) => join(base + s)).find((c) => known.has(c));
+      if (target) importers.set(target, (importers.get(target) ?? new Set()).add(file));
+    }
+  }
+  return importers;
+}
+
+export function affectedFiles(root: string, config: ForgeConfig, changed: string[]): Set<string> {
+  const importers = importGraph(root, config);
+  const seen = new Set(changed);
+  const queue = [...changed];
+  while (queue.length) {
+    for (const importer of importers.get(queue.pop()!) ?? []) {
+      if (!seen.has(importer)) {
+        seen.add(importer);
+        queue.push(importer);
+      }
+    }
+  }
+  return seen;
+}
+
+export function featureAffected(feature: Feature, files: Set<string>): boolean {
+  if (!feature.source) return false;
+  for (const file of files) {
+    const dir = file.slice(0, file.lastIndexOf("/"));
+    const name = file.slice(file.lastIndexOf("/") + 1);
+    if (dir === feature.source) return true;
+    if (ROUTE_WRAPPERS.test(name) && feature.source.startsWith(dir + "/")) return true;
+  }
+  return false;
+}

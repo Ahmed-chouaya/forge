@@ -11,7 +11,7 @@ This repo uses forge. A change is done only when both commands pass and you have
 
 1. Make the change.
 2. `forge check` — typecheck plus lint. Existing lint debt is allowed; anything **new** fails. Fix every new violation at the root cause.
-3. `forge verify --changed` — starts the dev server if needed, opens every feature your change touches in a real browser, records screenshots, video, console errors, uncaught errors and 5xx responses. Use `forge verify <feature-id>` to target one, `forge verify` for all.
+3. `forge verify --changed` — starts the dev server if needed, follows imports from your changed files to the pages that use them, opens those in a real browser, records screenshots, video, console errors, uncaught errors and 5xx responses. Use `forge verify <feature-id>` to target one, `forge verify` for all.
 4. Open the screenshots it lists (Read the PNG files) and confirm the screen shows what the task asked for. A green run on the wrong screen is not done.
 5. In your final message, give the verify run id and say what you saw.
 
@@ -27,7 +27,7 @@ The rules encode corrections the owner already made. Never add `eslint-disable`,
 { "id": "pricing", "path": "/pricing", "auth": false, "steps": [{ "click": "text=Yearly" }, { "expectText": "per year" }] }
 ```
 
-Step kinds: `goto`, `click` (Playwright selector), `fill` (`{ "selector", "value" }`), `expectText`, `expectVisible`, `wait` (ms). When you add a page, add its feature in the same change. When you change a behavior, add steps that exercise it. Dynamic routes are skipped until someone sets a real example `path`.
+Step kinds: `goto`, `click` (Playwright selector), `fill` (`{ "selector", "value" }`), `press` (`{ "selector", "key" }`), `expectUrl` (regex), `expectText`, `expectVisible`, `wait` (ms). With `"phone"` in `forge.json` viewports, every feature is also checked at phone width and fails if the layout overflows sideways. Broken third-party resources (images from other sites) show as warnings, not failures. When you add a page, add its feature in the same change. When you change a behavior, add steps that exercise it. Dynamic routes are skipped until someone sets a real example `path`.
 
 ## Gardening
 

@@ -44,6 +44,7 @@
   .card .body { padding: 10px 12px; }
   .card .title { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
   .card ul { margin: 6px 0 0; padding-left: 16px; color: var(--bad); font-size: 12px; overflow-wrap: anywhere; }
+  .card ul.warn { color: var(--muted); }
   .card a { color: var(--accent); font-size: 12px; }
   pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; max-height: 360px; }
   .empty { color: var(--muted); padding: 40px 0; }
@@ -124,7 +125,8 @@ function detail() {
       <div class="body"><div class="title"><span>${esc(f.id)} <span class="muted">${esc(f.viewport)}</span></span>${badge(f.ok)}</div>
       <div class="muted" style="font-size:12px">${esc(new URL(f.finalUrl || "http://x/").pathname)} · ${(f.ms / 1000).toFixed(1)} s</div>
       ${f.video ? `<a href="#" onclick="view('video','${dir}/video.webm');return false">Watch video</a>` : ""}
-      ${errors.length ? `<ul>${errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}</div></div>`;
+      ${errors.length ? `<ul>${errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
+      ${(f.warnings ?? []).length ? `<ul class="warn">${f.warnings.slice(0, 3).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}</div></div>`;
   }).join("")}</div>`;
 }
 

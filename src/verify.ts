@@ -4,9 +4,33 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import { loadConfig, loadDotenv, loadFeatures, writeJson, type Feature, type ForgeConfig, type Step } from "./config.ts";
 import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
+import { getPack } from "./packs.ts";
 
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
 const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+const OFFSCREEN = () => {
+  const out: string[] = [];
+  const width = document.documentElement.scrollWidth;
+  if (width > window.innerWidth + 1) out.push(`page scrolls sideways (${width}px wide)`);
+  for (const el of document.querySelectorAll("body *")) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0 || r.right <= window.innerWidth + 1) continue;
+    let inScroller = false;
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      const o = getComputedStyle(a).overflowX;
+      if (o === "auto" || o === "scroll" || o === "hidden" || o === "clip") {
+        inScroller = true;
+        break;
+      }
+    }
+    if (inScroller || getComputedStyle(el).position === "fixed") continue;
+    const cls = typeof el.className === "string" && el.className ? `.${el.className.split(" ")[0]}` : "";
+    out.push(`${el.tagName.toLowerCase()}${cls} (right edge ${Math.round(r.right)}px)`);
+    if (out.length >= 5) break;
+  }
+  return out;
+};
 
 async function reachable(url: string): Promise<boolean> {
   try {
@@ -66,6 +90,8 @@ async function runStep(page: Page, step: Step, base: string) {
   else if ("fill" in step) await page.locator(step.fill.selector).first().fill(step.fill.value);
   else if ("expectText" in step) await page.getByText(step.expectText).first().waitFor({ timeout: 10_000 });
   else if ("expectVisible" in step) await page.locator(step.expectVisible).first().waitFor({ state: "visible", timeout: 10_000 });
+  else if ("press" in step) await page.locator(step.press.selector).first().press(step.press.key);
+  else if ("expectUrl" in step) await page.waitForURL(new RegExp(step.expectUrl), { timeout: 30_000 });
   else if ("wait" in step) await page.waitForTimeout(step.wait);
 }
 
@@ -80,6 +106,7 @@ export type FeatureResult = {
   consoleErrors: string[];
   pageErrors: string[];
   failedRequests: string[];
+  warnings: string[];
   screenshot: string;
   video: string | null;
 };
@@ -95,11 +122,16 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   const failedRequests: string[] = [];
+  const warnings: string[] = [];
   const problems: string[] = [];
   page.on("console", (msg) => {
+    if (msg.type() !== "error") return;
     const where = msg.location().url;
-    const text = where && msg.text().startsWith("Failed to load resource") ? `${msg.text()} ${where}` : msg.text();
-    if (msg.type() === "error" && !ignore.some((re) => re.test(text))) consoleErrors.push(text.slice(0, 500));
+    const resource = msg.text().startsWith("Failed to load resource");
+    const text = (resource && where ? `${msg.text()} ${where}` : msg.text()).slice(0, 500);
+    if (ignore.some((re) => re.test(text))) return;
+    if (resource && where && !where.startsWith(origin)) warnings.push(`third-party: ${text}`);
+    else consoleErrors.push(text);
   });
   page.on("pageerror", (err) => pageErrors.push(String(err.stack ?? err).slice(0, 1000)));
   page.on("response", (res) => {
@@ -123,6 +155,10 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   } catch (err) {
     problems.push(`navigation failed: ${String(err).split("\n")[0]}`);
   }
+  if (viewport === "phone") {
+    const offscreen = await page.evaluate(OFFSCREEN).catch(() => [] as string[]);
+    if (offscreen.length) problems.push(`phone layout overflows: ${offscreen.join(", ")}`);
+  }
   const screenshot = join(outDir, "screenshot.png");
   await page.screenshot({ path: screenshot, fullPage: true }).catch(() => problems.push("screenshot failed"));
   const finalUrl = page.url();
@@ -136,7 +172,7 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   if (pageErrors.length) problems.push(`${pageErrors.length} uncaught error(s)`);
   if (consoleErrors.length) problems.push(`${consoleErrors.length} console error(s)`);
   if (failedRequests.length) problems.push(`${failedRequests.length} server error response(s)`);
-  return { id: feature.id, viewport, ok: problems.length === 0, status, finalUrl, ms: Date.now() - started, problems, consoleErrors, pageErrors, failedRequests, screenshot: "screenshot.png", video: video ? "video.webm" : null };
+  return { id: feature.id, viewport, ok: problems.length === 0, status, finalUrl, ms: Date.now() - started, problems, warnings, consoleErrors, pageErrors, failedRequests, screenshot: "screenshot.png", video: video ? "video.webm" : null };
 }
 
 export function changedFiles(root: string, base: string): string[] {
@@ -145,24 +181,28 @@ export function changedFiles(root: string, base: string): string[] {
   return [...new Set([...out.split("\n"), ...dirty].filter(Boolean))];
 }
 
-export function selectFeatures(all: Feature[], ids: string[], changed: string[] | null): Feature[] {
+export function selectFeatures(all: Feature[], ids: string[], affected: ((f: Feature) => boolean) | null): Feature[] {
   const runnable = all.filter((f) => !f.skip && f.path);
   if (ids.length) {
     const unknown = ids.filter((id) => !all.some((f) => f.id === id));
     if (unknown.length) throw new Error(`unknown feature(s): ${unknown.join(", ")}`);
     return runnable.filter((f) => ids.includes(f.id));
   }
-  if (changed) {
-    const hit = runnable.filter((f) => f.source && changed.some((file) => file.startsWith(f.source + "/")));
-    return hit.length ? hit : runnable;
-  }
+  if (affected) return runnable.filter(affected);
   return runnable;
 }
 
 export async function verify(root: string, opts: { ids: string[]; changedBase?: string }) {
   const started = Date.now();
   const config = loadConfig(root);
-  const features = selectFeatures(loadFeatures(root), opts.ids, opts.changedBase ? changedFiles(root, opts.changedBase) : null);
+  const pack = getPack(config.pack);
+  let affected: ((f: Feature) => boolean) | null = null;
+  if (opts.changedBase) {
+    const files = pack.affectedFiles(root, config, changedFiles(root, opts.changedBase));
+    affected = (f) => pack.featureAffected(f, files);
+  }
+  const features = selectFeatures(loadFeatures(root), opts.ids, affected);
+  if (!features.length && affected) return null;
   if (!features.length) throw new Error("no runnable features selected (check features.json)");
   const id = newRunId("verify");
   const dir = join(evidenceDir(root), id);

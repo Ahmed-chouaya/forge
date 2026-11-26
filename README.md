@@ -46,7 +46,7 @@ Commit `forge.json`, `features.json`, `.oxlintrc.json`, `.forge/rules/`, `.forge
 
 ### features.json
 
-The app's map from the user's point of view; `forge init` and `forge discover` fill it from the Next.js app router. Dynamic routes are skipped until you set a real example `path`. Steps: `goto`, `click`, `fill {selector, value}`, `expectText`, `expectVisible`, `wait`.
+The app's map from the user's point of view; `forge init` and `forge discover` fill it from the Next.js app router. Dynamic routes are skipped until you set a real example `path`. Steps: `goto`, `click`, `fill {selector, value}`, `press {selector, key}`, `expectUrl` (regex), `expectText`, `expectVisible`, `wait`. `forge verify --changed` follows the import graph from changed files to the pages that use them. Phone runs also fail on sideways overflow. Third-party resource failures are warnings.
 
 ## ts-web rules
 

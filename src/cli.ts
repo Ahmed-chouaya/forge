@@ -70,6 +70,10 @@ async function main() {
       const root = repoRoot();
       const changedBase = values.changed ? (values.base ?? defaultBase(root)) : undefined;
       const run = await verify(root, { ids: positionals, changedBase });
+      if (!run) {
+        print(`no features are affected by the changes since ${changedBase}: nothing to verify`, { ok: true, affected: 0 });
+        return;
+      }
       const failed = run.results.filter((r) => !r.ok);
       print(
         [`${run.ok ? "PASS" : "FAIL"} forge verify ${run.id}: ${run.passed} passed, ${run.failed} failed (${(run.ms / 1000).toFixed(0)} s)`,

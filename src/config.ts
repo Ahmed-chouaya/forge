@@ -8,6 +8,8 @@ export type Step =
   | { goto: string }
   | { click: string }
   | { fill: { selector: string; value: string } }
+  | { press: { selector: string; key: string } }
+  | { expectUrl: string }
   | { expectText: string }
   | { expectVisible: string }
   | { wait: number };
