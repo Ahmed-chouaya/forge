@@ -221,6 +221,9 @@ pub struct Team {
     pub lead_runs: u32,
     #[serde(default)]
     pub idle_plans: u32,
+    /// Why the lead's last plan could not be read; it is asked once more with this.
+    #[serde(default)]
+    pub plan_error: Option<String>,
     #[serde(default)]
     pub merged_since_lead: u32,
     /// The lead said the brief is complete.
@@ -335,7 +338,7 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
             bail!("unknown model {m}");
         }
     }
-    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false };
+    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None };
     std::fs::create_dir_all(dir())?;
     save(&team)?;
     Ok(team)
@@ -399,14 +402,87 @@ fn job_text(job: &Job) -> String {
 
 /// The last ```forge-plan block in the lead's messages (or the last JSON object after the words forge-plan).
 pub fn parse_plan(text: &str) -> Option<Value> {
-    let start = text.rfind("```forge-plan").map(|i| i + "```forge-plan".len()).or_else(|| text.rfind("forge-plan").map(|i| i + "forge-plan".len()))?;
+    read_plan(text).ok()
+}
+
+/// The plan, or why it could not be read (shown to the lead so it can fix it).
+pub fn read_plan(text: &str) -> std::result::Result<Value, String> {
+    let start = text.rfind("```forge-plan").map(|i| i + "```forge-plan".len()).or_else(|| text.rfind("forge-plan").map(|i| i + "forge-plan".len())).ok_or("no forge-plan block")?;
     let rest = &text[start..];
     let body = match rest.find("```") {
         Some(end) => &rest[..end],
         None => rest,
     };
-    let (a, b) = (body.find('{')?, body.rfind('}')?);
-    serde_json::from_str::<Value>(&body[a..=b]).ok().filter(|v| v.is_object())
+    let (a, b) = (body.find('{').ok_or("no JSON object in the forge-plan block")?, body.rfind('}').ok_or("the JSON object is not closed")?);
+    let raw = &body[a..=b];
+    let parsed = serde_json::from_str::<Value>(raw).or_else(|_| serde_json::from_str::<Value>(&repair_json(raw)));
+    match parsed {
+        Ok(v) if v.is_object() => Ok(v),
+        Ok(_) => Err("the forge-plan block is not a JSON object".into()),
+        Err(e) => Err(format!("invalid JSON in the forge-plan block: {e}")),
+    }
+}
+
+/// Fixes slips small models make in JSON: escape sequences written between fields (`,\n "tasks"`), raw newlines
+/// and tabs inside strings, and trailing commas.
+fn repair_json(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let (mut in_string, mut escaped) = (false, false);
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_string {
+            match c {
+                _ if escaped => {
+                    escaped = false;
+                    out.push(c);
+                }
+                '\\' => {
+                    escaped = true;
+                    out.push(c);
+                }
+                '"' => {
+                    in_string = false;
+                    out.push(c);
+                }
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                '\r' => {}
+                _ => out.push(c),
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            // `\n`, `\t` outside a string are whitespace the model meant to write.
+            '\\' if matches!(chars.peek(), Some('n' | 't' | 'r')) => {
+                chars.next();
+                out.push(' ');
+            }
+            ',' => {
+                let rest: String = chars.clone().collect();
+                let mut ahead = rest.as_str();
+                loop {
+                    let t = ahead.trim_start();
+                    match t.strip_prefix("\\n").or_else(|| t.strip_prefix("\\t")).or_else(|| t.strip_prefix("\\r")) {
+                        Some(r) => ahead = r,
+                        None => {
+                            ahead = t;
+                            break;
+                        }
+                    }
+                }
+                let next = ahead.chars().next();
+                if !matches!(next, Some('}' | ']')) {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// `VERDICT: PASS` or `VERDICT: FAIL`, the last one in the verifier's messages.
@@ -478,7 +554,7 @@ Questions still waiting for the owner (keep the team busy with work that does no
 - The owner may attach files (screenshots, sketches, PDFs) in a decision thread; open them before planning. When a worker needs one, put its full path in the task description.
 - Only the forge-plan block changes the board. A decision written only in the report (cancelling, replacing, merging duplicates) does not happen. Every stuck task needs a decision: replace it, cancel it with a reason, or leave it for the owner and say why in the report.
 
-# Your answer
+{plan_error}# Your answer
 Write a short report for the owner first (progress, what the team does next, risks), then end with exactly one fenced block:
 
 ```forge-plan
@@ -496,6 +572,7 @@ Set "done": true only when the brief is fully built and verified and there is no
         open = if open.is_empty() { "none".into() } else { open.join("\n") },
         max = team.max_agents,
         repo = team.repo,
+        plan_error = team.plan_error.as_ref().map(|e| format!("# Your last plan could not be read\nForge could not read the forge-plan block of your last answer: {e}. Write it again as valid JSON (escape newlines inside strings as \\n, nothing between fields but commas and spaces).\n\n")).unwrap_or_default(),
     )
 }
 
@@ -841,7 +918,22 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
             model_failed(team, &lead, &why);
         } else {
         team.merged_since_lead = 0;
-        match parse_plan(&job_text(&lead)) {
+        let read = read_plan(&job_text(&lead));
+        let retry = match &read {
+            // The lead tried but the block was unreadable: ask it once more with the error, without counting it as idle.
+            Err(e) if lead.status == Status::Ok && team.plan_error.is_none() && job_text(&lead).contains("forge-plan") => {
+                team.plan_error = Some(e.clone());
+                team.replan = true;
+                team.replan_after = None;
+                team.event(format!("the lead's plan block could not be read ({e}); asking it to write it again"), Some(&lead.id));
+                true
+            }
+            _ => {
+                team.plan_error = None;
+                false
+            }
+        };
+        match read.ok().filter(|_| !retry) {
             Some(plan) => {
                 let added = apply_plan(team, &plan, &lead.id);
                 let open = team.decisions.iter().filter(|d| d.answer.is_none()).count();
@@ -849,6 +941,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                 // Only a run started because the team ran out of work can find "nothing to do".
                 team.idle_plans = if added > 0 { 0 } else if team.lead_idle { team.idle_plans + 1 } else { team.idle_plans };
             }
+            None if retry => {}
             None => {
                 if team.lead_idle {
                     team.idle_plans += 1;
@@ -1099,13 +1192,18 @@ mod tests {
     fn reads_plans_and_verdicts_from_weak_models() {
         let text = "Report...\n```forge-plan\n{\"report\":\"r\",\"tasks\":[{\"key\":\"setup\",\"title\":\"Scaffold\",\"kind\":\"setup\"},{\"key\":\"b\",\"title\":\"Board\",\"deps\":[\"setup\",\"T99\"]}],\"done\":false}\n```\nThanks";
         let plan = parse_plan(text).unwrap();
-        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false };
+        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None };
         assert_eq!(apply_plan(&mut team, &plan, "j"), 2);
         assert_eq!(team.tasks[0].kind, "setup");
         assert_eq!(team.tasks[1].deps, vec!["T1"], "keys become task ids; unknown ids are dropped");
         assert_eq!(team.ready(), vec!["T1"]);
         assert!(parse_plan("no plan here").is_none());
         assert!(parse_plan("forge-plan: {\"tasks\": []}").is_some(), "a missing fence is forgiven");
+        let slipped = "```forge-plan\n{\"report\": \"line one\nline two\",\\n \"tasks\": [\\n {\"title\": \"A\", \"deps\": [],},\\n ],\\n \"done\": false}\n```";
+        let plan = read_plan(slipped).expect("small-model JSON slips are repaired");
+        assert_eq!(plan["tasks"][0]["title"], "A");
+        assert_eq!(plan["report"], "line one\nline two");
+        assert!(read_plan("```forge-plan\n{\"tasks\": [}\n```").unwrap_err().contains("invalid JSON"));
 
         assert_eq!(parse_verdict("- fine\nVERDICT: PASS"), Some(true));
         assert_eq!(parse_verdict("VERDICT: PASS earlier\n**VERDICT: FAIL**"), Some(false));
