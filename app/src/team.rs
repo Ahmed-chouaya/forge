@@ -238,6 +238,12 @@ pub struct Team {
     /// Keys and settings the team asked the owner for (names only; values live in the env files).
     #[serde(default)]
     pub keys: Vec<crate::keys::KeyRequest>,
+    /// Problems the health check found that the lead must look at (shown in its next prompt).
+    #[serde(default)]
+    pub health: Vec<String>,
+    /// When each problem was last reported, so the same one is not raised more than once an hour.
+    #[serde(default)]
+    pub health_seen: std::collections::BTreeMap<String, i64>,
     #[serde(default)]
     pub merged_since_lead: u32,
     /// The lead said the brief is complete.
@@ -352,7 +358,7 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
             bail!("unknown model {m}");
         }
     }
-    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![] };
+    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![], health: vec![], health_seen: Default::default() };
     std::fs::create_dir_all(dir())?;
     save(&team)?;
     Ok(team)
@@ -598,13 +604,14 @@ Questions still waiting for the owner (keep the team busy with work that does no
 - Keys so far: {keys}.
 - Only the forge-plan block changes the board. A decision written only in the report (cancelling, replacing, merging duplicates) does not happen. Every stuck task needs a decision: replace it, cancel it with a reason, or leave it for the owner and say why in the report.
 
-{plan_error}# Your answer
+{health}{plan_error}# Your answer
 Write a short report for the owner first (progress, what the team does next, risks), then end with exactly one fenced block:
 
 ```forge-plan
 {{"report": "the report for the owner, in markdown",
  "tasks": [{{"key": "short-key", "title": "...", "description": "what and why, enough context for a fresh agent", "acceptance": ["checkable criterion", "..."], "deps": ["T3 or another key from this list"], "kind": "agent", "replaces": ["T4 when this task takes over a stuck or obsolete task"]}}],
  "cancel": [{{"id": "T5", "why": "one line: why it is no longer needed"}}],
+ "update": [{{"id": "T26", "deps": ["T28"], "title": "optional", "description": "optional", "acceptance": ["optional"]}}],
  "questions": [{{"question": "a NEW decision only", "why": "why it matters and what you would pick", "options": ["...", "..."]}}],
  "replies": [{{"decision": "D4", "text": "your answer to the owner's question in that decision's thread", "options": ["optional new choices"], "reopen": false}}],
  "keys": [{{"name": "GOOGLE_CLIENT_ID_WEB", "file": ".env", "why": "what needs it", "help": "step-by-step where to find it, with links", "secret": true}}],
@@ -619,6 +626,7 @@ Set "done": true only when the brief is fully built and verified and there is no
         repo = team.repo,
         keys_rule = KEYS_RULE,
         keys = keys_status(team),
+        health = if team.health.is_empty() { String::new() } else { format!("# Forge's health check found problems: fix them with this plan\n{}\nUse \"update\" to rewire dependencies, \"replaces\" or \"cancel\" for work that can no longer happen, and new tasks for anything missing.\n\n", team.health.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n")) },
         plan_error = team.plan_error.as_ref().map(|e| format!("# Your last plan could not be read\nForge could not read the forge-plan block of your last answer: {e}. Write it again as valid JSON (escape newlines inside strings as \\n, nothing between fields but commas and spaces).\n\n")).unwrap_or_default(),
     )
 }
@@ -770,6 +778,25 @@ fn reject(team: &mut Team, tid: &str, by: &str, notes: String, job: Option<Strin
 fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
     if let Some(r) = plan["report"].as_str().filter(|r| !r.trim().is_empty()) {
         team.reports.push(Note { at: now_secs(), text: r.to_string(), job: Some(job.into()) });
+    }
+    // The lead fixes the board itself: dependencies, titles, descriptions of work not started yet.
+    for u in plan["update"].as_array().into_iter().flatten() {
+        let Some(id) = u["id"].as_str() else { continue };
+        let known: Vec<String> = team.tasks.iter().map(|t| t.id.clone()).collect();
+        if let Some(t) = team.tasks.iter_mut().find(|t| t.id == id && matches!(t.status, TaskStatus::Todo | TaskStatus::Blocked)) {
+            if let Some(deps) = u["deps"].as_array() {
+                t.deps = deps.iter().filter_map(|d| d.as_str()).filter(|d| known.iter().any(|k| k == d) && *d != id).map(String::from).collect();
+            }
+            if let Some(v) = u["title"].as_str().filter(|v| !v.trim().is_empty()) {
+                t.title = v.trim().into();
+            }
+            if let Some(v) = u["description"].as_str().filter(|v| !v.trim().is_empty()) {
+                t.description = v.into();
+            }
+            if let Some(a) = u["acceptance"].as_array() {
+                t.acceptance = a.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            }
+        }
     }
     for c in plan["cancel"].as_array().into_iter().flatten() {
         // "T5" or {"id": "T5", "why": "duplicate of T10, already merged"}
@@ -1139,6 +1166,72 @@ fn clean_worktrees(jobs: &SharedJobs, team: &Team) {
     }
 }
 
+/// The health check: runs on every pass, repairs what is safe to repair, and sends everything else to the lead with
+/// a precise description, so a stuck board never waits for the owner to notice.
+fn doctor(jobs: &SharedJobs, team: &mut Team) {
+    let now = now_secs();
+    // Safe repairs.
+    let known: Vec<String> = team.tasks.iter().map(|t| t.id.clone()).collect();
+    let mut repaired = vec![];
+    for t in team.tasks.iter_mut() {
+        let before = t.deps.len();
+        t.deps.retain(|d| known.contains(d) && *d != t.id);
+        if t.deps.len() != before {
+            repaired.push(format!("{} depended on a task that does not exist; dropped it", t.id));
+        }
+        if t.status == TaskStatus::Working && t.worker_job.as_deref().is_none_or(|j| jobs.job(j).is_none()) {
+            t.status = TaskStatus::Todo;
+            repaired.push(format!("{} was marked as building but its agent no longer exists; it starts again", t.id));
+        }
+        if t.status == TaskStatus::Verifying && t.verify_job.as_deref().is_some_and(|j| jobs.job(j).is_none()) {
+            t.verify_job = None;
+            repaired.push(format!("{}'s verifier no longer exists; a new one starts", t.id));
+        }
+    }
+    for r in repaired {
+        team.event(format!("Forge noticed: {r}"), None);
+    }
+    if !team.running {
+        return;
+    }
+    // Problems for the lead.
+    let mut found: Vec<(String, String)> = vec![];
+    let todo: Vec<&Task> = team.tasks.iter().filter(|t| t.status == TaskStatus::Todo).collect();
+    let nothing_running = jobs.running_agents(&team.repo) == 0 && team.lead_job.is_none() && !team.active();
+    if nothing_running && team.ready().is_empty() && !todo.is_empty() {
+        let list = todo.iter().map(|t| format!("{} waits for {}", t.id, team.waits_for(t).join(", "))).collect::<Vec<_>>().join("; ");
+        found.push(("deadlock".into(), format!("nothing can start: every open task waits for work that is not moving ({list}). Rewire, replace or cancel so work can continue.")));
+    }
+    for t in &todo {
+        let waits = team.waits_for(t);
+        let stuck_on: Vec<String> = waits.iter().filter(|w| team.tasks.iter().any(|x| &x.id == *w && x.status == TaskStatus::Blocked)).cloned().collect();
+        if !stuck_on.is_empty() {
+            found.push((format!("waits-stuck-{}", t.id), format!("{} waits for {}, which is stuck; replace it or rewire {} so it can start", t.id, stuck_on.join(", "), t.id)));
+        }
+        let progressing = waits.iter().any(|w| team.tasks.iter().any(|x| &x.id == w && matches!(x.status, TaskStatus::Working | TaskStatus::Verifying | TaskStatus::Merging)));
+        if now - t.created > 3 * 3600 && t.jobs.is_empty() && !progressing {
+            found.push((format!("old-{}", t.id), format!("{} was planned {} hours ago and has never started ({}); check its dependencies and priority", t.id, (now - t.created) / 3600, if waits.is_empty() { "it is ready but has had no free slot".to_string() } else { format!("it waits for {}", waits.join(", ")) })));
+        }
+    }
+    let mut raised = false;
+    for (key, text) in found {
+        if team.health_seen.get(&key).is_some_and(|at| now - at < 3600) {
+            continue;
+        }
+        team.health_seen.insert(key, now);
+        team.event(format!("Forge noticed: {text}"), None);
+        if !team.health.contains(&text) {
+            team.health.push(text);
+        }
+        raised = true;
+    }
+    if raised {
+        team.replan = true;
+        team.replan_after = None;
+        team.report_requested = true;
+    }
+}
+
 fn take_switch(team: &mut Team, job: &str) -> bool {
     let before = team.switching.len();
     team.switching.retain(|j| j != job);
@@ -1208,6 +1301,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
         };
         match read.ok().filter(|_| !retry) {
             Some(plan) => {
+                team.health.clear();
                 let added = apply_plan(team, &plan, &lead.id);
                 let open = team.decisions.iter().filter(|d| d.answer.is_none()).count();
                 team.event(format!("the lead planned {added} new task(s){}{}", if open > 0 { format!(", {open} question(s) for the owner") } else { String::new() }, if team.done { "; it considers the brief done" } else { "" }), Some(&lead.id));
@@ -1342,6 +1436,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
     collect_chat(jobs, team);
     start_chat(jobs, team);
     clean_worktrees(jobs, team);
+    doctor(jobs, team);
     if !team.running {
         return merges;
     }
@@ -1510,7 +1605,7 @@ mod tests {
     fn reads_plans_and_verdicts_from_weak_models() {
         let text = "Report...\n```forge-plan\n{\"report\":\"r\",\"tasks\":[{\"key\":\"setup\",\"title\":\"Scaffold\",\"kind\":\"setup\"},{\"key\":\"b\",\"title\":\"Board\",\"deps\":[\"setup\",\"T99\"]}],\"done\":false}\n```\nThanks";
         let plan = parse_plan(text).unwrap();
-        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![] };
+        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![], health: vec![], health_seen: Default::default() };
         assert_eq!(apply_plan(&mut team, &plan, "j"), 2);
         assert_eq!(team.tasks[0].kind, "setup");
         assert_eq!(team.tasks[1].deps, vec!["T1"], "keys become task ids; unknown ids are dropped");
@@ -1598,6 +1693,28 @@ mod tests {
             assert_eq!(t2.waits_for(&t2.tasks[1].clone()), vec!["T3"], "old data resolves through replaced_by too");
             t2.tasks[2].status = TaskStatus::Done;
             assert_eq!(t2.ready(), vec!["T2"]);
+        }
+
+        {
+            let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+            let mut t3 = team.clone();
+            t3.tasks = vec![];
+            t3.next_task = 1;
+            t3.running = true;
+            t3.health.clear();
+            apply_plan(&mut t3, &json!({ "tasks": [{ "key": "a", "title": "Sign-in" }, { "key": "b", "title": "Capture", "deps": ["a", "T99"] }] }), "j");
+            t3.tasks[1].deps.push("T77".into());
+            t3.tasks[0].status = TaskStatus::Blocked;
+            doctor(&jobs, &mut t3);
+            assert_eq!(t3.tasks[1].deps, vec!["T1"], "missing dependencies are dropped by themselves");
+            assert!(t3.health.iter().any(|h| h.contains("nothing can start")), "a stuck board goes to the lead: {:?}", t3.health);
+            assert!(t3.replan && t3.report_requested);
+            assert!(lead_prompt(&t3).contains("health check found problems"));
+            let n = t3.health.len();
+            doctor(&jobs, &mut t3);
+            assert_eq!(t3.health.len(), n, "the same problem is raised once an hour, not every pass");
+            apply_plan(&mut t3, &json!({ "update": [{ "id": "T2", "deps": [] }] }), "j");
+            assert!(t3.tasks[1].deps.is_empty(), "the lead can rewire the board");
         }
 
         let blocked = team.tasks[0].id.clone();
