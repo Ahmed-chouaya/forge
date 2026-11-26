@@ -39,3 +39,17 @@ test("outside a worktree, a running server at the configured URL is reused as be
     running.close();
   }
 });
+
+test("processesIn finds processes running inside a folder and nothing else", async () => {
+  const { processesIn } = await import("../src/verify.ts");
+  const { spawn } = await import("node:child_process");
+  const inside = mkdtempSync(join(tmpdir(), "forge-procs-"));
+  const child = spawn("sleep", ["30"], { cwd: inside });
+  try {
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(processesIn(inside), [child.pid]);
+    assert.deepEqual(processesIn(mkdtempSync(join(tmpdir(), "forge-empty-"))), []);
+  } finally {
+    child.kill();
+  }
+});

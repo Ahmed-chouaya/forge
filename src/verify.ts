@@ -1,5 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import { createServer, type AddressInfo } from "node:net";
@@ -75,6 +75,32 @@ async function startOn(root: string, config: ForgeConfig): Promise<ChildProcess 
   throw new Error(`dev server not reachable at ${config.dev.url} after 180s`);
 }
 
+export function processesIn(root: string): number[] {
+  const pids: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+    try {
+      const cwd = readlinkSync(`/proc/${entry}/cwd`);
+      if (cwd === root || cwd.startsWith(root + "/")) pids.push(Number(entry));
+    } catch {}
+  }
+  return pids;
+}
+
+function stopStaleDevServers(root: string): number {
+  let stopped = 0;
+  for (const pid of processesIn(root)) {
+    try {
+      const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
+      if (/\bnext(-server)?\b.*\bdev\b|next-server|\bvite\b/.test(cmd)) {
+        process.kill(pid, "SIGTERM");
+        stopped++;
+      }
+    } catch {}
+  }
+  return stopped;
+}
+
 export async function ensureServer(root: string, config: ForgeConfig): Promise<{ server: ChildProcess | null; config: ForgeConfig }> {
   const inAgentWorktree = Boolean(process.env.FORGE_DEV_PORT);
   const answering = await reachable(config.dev.url);
@@ -85,6 +111,11 @@ export async function ensureServer(root: string, config: ForgeConfig): Promise<{
     const server = await startOn(root, current);
     if (server) return { server, config: current };
     if (!inAgentWorktree) throw new Error("dev server exited before it answered: run its command by hand to see why");
+    const stale = stopStaleDevServers(root);
+    if (stale) {
+      console.log(`stopped ${stale} leftover dev server process(es) in this worktree (only one may run per folder)`);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
     console.log(`dev server exited early (port ${new URL(current.dev.url).port} taken?), retrying on a new port`);
     current = withPortOverride(config, String(await freePort()));
   }

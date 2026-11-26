@@ -754,8 +754,24 @@ fn build_caches(root: &Path) -> Vec<String> {
     config["worktree"]["copy"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(String::from)).filter(|p| !p.contains("..") && !p.starts_with('/')).collect()).unwrap_or_default()
 }
 
+/// Stops every process whose working directory is inside the worktree (dev servers, test runners an agent left behind).
+fn stop_processes_in(dir: &Path) {
+    let Ok(dir) = dir.canonicalize() else { return };
+    let me = std::process::id().to_string();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.chars().all(|c| c.is_ascii_digit()) || name == me {
+            continue;
+        }
+        if std::fs::read_link(entry.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(&dir)) {
+            let _ = std::process::Command::new("kill").args(["-TERM", &name]).status();
+        }
+    }
+}
+
 pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: bool) {
     let root = Path::new(repo);
+    stop_processes_in(Path::new(worktree));
     if let Some(cmd) = worktree_hook(root, "teardown") {
         if Path::new(worktree).is_dir() {
             let _ = run_hook(&cmd, Path::new(worktree), &Workspace::default());
@@ -933,6 +949,19 @@ mod tests {
         let env = agent_env(work.to_str().unwrap(), &Workspace { port: Some(4321), ..Default::default() });
         assert!(env.contains(&("E2E_PORT".into(), "4321".into())));
         assert_eq!(env.iter().filter(|(k, _)| k == "GIT_CONFIG_COUNT").count(), 1, "repo config cannot override the push block");
+    }
+
+    #[test]
+    fn stops_only_processes_inside_the_worktree() {
+        let inside = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let mut a = std::process::Command::new("sleep").arg("30").current_dir(inside.path()).spawn().unwrap();
+        let mut b = std::process::Command::new("sleep").arg("30").current_dir(outside.path()).spawn().unwrap();
+        stop_processes_in(inside.path());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(a.try_wait().unwrap().is_some(), "the process in the worktree is stopped");
+        assert!(b.try_wait().unwrap().is_none(), "other processes are left alone");
+        let _ = b.kill();
     }
 
     #[test]
