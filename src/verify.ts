@@ -1,0 +1,200 @@
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+import { loadConfig, loadDotenv, loadFeatures, writeJson, type Feature, type ForgeConfig, type Step } from "./config.ts";
+import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
+
+const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
+const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+async function reachable(url: string): Promise<boolean> {
+  try {
+    await fetch(url, { signal: AbortSignal.timeout(3000), redirect: "manual" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureServer(root: string, config: ForgeConfig): Promise<ChildProcess | null> {
+  if (await reachable(config.dev.url)) return null;
+  console.log(`starting dev server: ${config.dev.command}`);
+  const child = spawn("sh", ["-c", config.dev.command], { cwd: root, detached: true, stdio: "ignore" });
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`dev server exited with code ${child.exitCode}`);
+    if (await reachable(config.dev.url)) return child;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  stopServer(child);
+  throw new Error(`dev server not reachable at ${config.dev.url} after 180s`);
+}
+
+function stopServer(child: ChildProcess | null) {
+  if (child?.pid) {
+    try {
+      process.kill(-child.pid, "SIGTERM");
+    } catch {}
+  }
+}
+
+async function authState(root: string, config: ForgeConfig, browser: Browser): Promise<string> {
+  const file = join(root, ".forge", "auth", "state.json");
+  if (existsSync(file) && Date.now() - statSync(file).mtimeMs < AUTH_MAX_AGE_MS) return file;
+  if (!config.auth) throw new Error("a feature needs auth but forge.json has no auth section");
+  const env = { ...loadDotenv(root), ...process.env };
+  const email = env[config.auth.emailEnv];
+  const password = env[config.auth.passwordEnv];
+  if (!email || !password) throw new Error(`set ${config.auth.emailEnv} and ${config.auth.passwordEnv} (env or .env.local) for signed-in features`);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(new URL(config.auth.loginPath, config.dev.url).href, { timeout: 120_000 });
+  await page.locator('input[type="email"], input[name="email"]').first().fill(email);
+  await page.locator('input[type="password"]').first().fill(password);
+  await page.locator('input[type="password"]').first().press("Enter");
+  await page.waitForURL((url) => !url.pathname.startsWith(config.auth!.loginPath), { timeout: 60_000 });
+  mkdirSync(join(root, ".forge", "auth"), { recursive: true });
+  await context.storageState({ path: file });
+  await context.close();
+  return file;
+}
+
+async function runStep(page: Page, step: Step, base: string) {
+  if ("goto" in step) await page.goto(new URL(step.goto, base).href);
+  else if ("click" in step) await page.locator(step.click).first().click();
+  else if ("fill" in step) await page.locator(step.fill.selector).first().fill(step.fill.value);
+  else if ("expectText" in step) await page.getByText(step.expectText).first().waitFor({ timeout: 10_000 });
+  else if ("expectVisible" in step) await page.locator(step.expectVisible).first().waitFor({ state: "visible", timeout: 10_000 });
+  else if ("wait" in step) await page.waitForTimeout(step.wait);
+}
+
+export type FeatureResult = {
+  id: string;
+  viewport: string;
+  ok: boolean;
+  status: number | null;
+  finalUrl: string;
+  ms: number;
+  problems: string[];
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedRequests: string[];
+  screenshot: string;
+  video: string | null;
+};
+
+async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof typeof VIEWPORTS, config: ForgeConfig, dir: string, storageState?: string): Promise<FeatureResult> {
+  const started = Date.now();
+  const outDir = join(dir, `${feature.id}--${viewport}`);
+  mkdirSync(outDir, { recursive: true });
+  const context = await browser.newContext({ viewport: VIEWPORTS[viewport], storageState, recordVideo: { dir: outDir, size: VIEWPORTS[viewport] } });
+  const page = await context.newPage();
+  const ignore = (config.ignoreConsole ?? []).map((p) => new RegExp(p));
+  const origin = new URL(config.dev.url).origin;
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const failedRequests: string[] = [];
+  const problems: string[] = [];
+  page.on("console", (msg) => {
+    const where = msg.location().url;
+    const text = where && msg.text().startsWith("Failed to load resource") ? `${msg.text()} ${where}` : msg.text();
+    if (msg.type() === "error" && !ignore.some((re) => re.test(text))) consoleErrors.push(text.slice(0, 500));
+  });
+  page.on("pageerror", (err) => pageErrors.push(String(err.stack ?? err).slice(0, 1000)));
+  page.on("response", (res) => {
+    if (res.status() >= 500 && res.url().startsWith(origin)) failedRequests.push(`${res.status()} ${res.url()}`);
+  });
+  let status: number | null = null;
+  try {
+    const res = await page.goto(new URL(feature.path!, config.dev.url).href, { timeout: 120_000, waitUntil: "load" });
+    status = res?.status() ?? null;
+    await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+    if (status !== null && status >= 400) problems.push(`HTTP ${status}`);
+    if (feature.auth && config.auth && new URL(page.url()).pathname.startsWith(config.auth.loginPath)) problems.push("redirected to login: the signed-in session did not work");
+    for (const step of feature.steps ?? []) {
+      try {
+        await runStep(page, step, config.dev.url);
+      } catch (err) {
+        problems.push(`step ${JSON.stringify(step)} failed: ${String(err).split("\n")[0]}`);
+        break;
+      }
+    }
+  } catch (err) {
+    problems.push(`navigation failed: ${String(err).split("\n")[0]}`);
+  }
+  const screenshot = join(outDir, "screenshot.png");
+  await page.screenshot({ path: screenshot, fullPage: true }).catch(() => problems.push("screenshot failed"));
+  const finalUrl = page.url();
+  const videoPath = await page.video()?.path();
+  await context.close();
+  let video: string | null = null;
+  if (videoPath && existsSync(videoPath)) {
+    video = join(outDir, "video.webm");
+    renameSync(videoPath, video);
+  }
+  if (pageErrors.length) problems.push(`${pageErrors.length} uncaught error(s)`);
+  if (consoleErrors.length) problems.push(`${consoleErrors.length} console error(s)`);
+  if (failedRequests.length) problems.push(`${failedRequests.length} server error response(s)`);
+  return { id: feature.id, viewport, ok: problems.length === 0, status, finalUrl, ms: Date.now() - started, problems, consoleErrors, pageErrors, failedRequests, screenshot: "screenshot.png", video: video ? "video.webm" : null };
+}
+
+export function changedFiles(root: string, base: string): string[] {
+  const out = execFileSync("git", ["diff", "--name-only", `${base}...HEAD`], { cwd: root, encoding: "utf8" });
+  const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).split("\n").map((l) => l.slice(3).trim());
+  return [...new Set([...out.split("\n"), ...dirty].filter(Boolean))];
+}
+
+export function selectFeatures(all: Feature[], ids: string[], changed: string[] | null): Feature[] {
+  const runnable = all.filter((f) => !f.skip && f.path);
+  if (ids.length) {
+    const unknown = ids.filter((id) => !all.some((f) => f.id === id));
+    if (unknown.length) throw new Error(`unknown feature(s): ${unknown.join(", ")}`);
+    return runnable.filter((f) => ids.includes(f.id));
+  }
+  if (changed) {
+    const hit = runnable.filter((f) => f.source && changed.some((file) => file.startsWith(f.source + "/")));
+    return hit.length ? hit : runnable;
+  }
+  return runnable;
+}
+
+export async function verify(root: string, opts: { ids: string[]; changedBase?: string }) {
+  const started = Date.now();
+  const config = loadConfig(root);
+  const features = selectFeatures(loadFeatures(root), opts.ids, opts.changedBase ? changedFiles(root, opts.changedBase) : null);
+  if (!features.length) throw new Error("no runnable features selected (check features.json)");
+  const id = newRunId("verify");
+  const dir = join(evidenceDir(root), id);
+  const server = await ensureServer(root, config);
+  const browser = await chromium.launch();
+  const results: FeatureResult[] = [];
+  try {
+    const storageState = features.some((f) => f.auth) ? await authState(root, config, browser) : undefined;
+    for (const feature of features) {
+      for (const viewport of config.viewports ?? ["desktop"]) {
+        const result = await verifyFeature(browser, feature, viewport, config, dir, feature.auth ? storageState : undefined);
+        console.log(`${result.ok ? "ok  " : "FAIL"} ${feature.id} (${viewport}) ${result.problems.join("; ")}`);
+        results.push(result);
+      }
+    }
+  } finally {
+    await browser.close();
+    stopServer(server);
+  }
+  const run = {
+    id,
+    kind: "verify" as const,
+    at: new Date().toISOString(),
+    ...gitInfo(root),
+    ok: results.every((r) => r.ok),
+    ms: Date.now() - started,
+    passed: results.filter((r) => r.ok).length,
+    failed: results.filter((r) => !r.ok).length,
+    evidence: dir,
+    results,
+  };
+  writeJson(join(dir, "run.json"), run);
+  recordRun(root, run);
+  return run;
+}

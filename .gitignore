@@ -1,0 +1,4 @@
+node_modules/
+.forge/runs/
+.forge/evidence/
+.forge/auth/

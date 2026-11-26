@@ -1,0 +1,67 @@
+# forge
+
+A quality environment for AI coding agents. Agents ship fast; forge makes the codebase itself keep them honest:
+
+- **`forge check`**: typecheck plus lint with a **ratchet**. Existing violations are recorded as debt; any new one fails. Fixing old ones lowers the debt, and it can never grow back.
+- **`forge verify`**: opens the app's features in a real browser (Playwright), signed in when needed, and records screenshots, video, console errors, uncaught errors and 5xx responses as evidence.
+- **`forge ui`**: a read-only local dashboard of every registered repo: pass rates, revert rate, lint debt, and each run's evidence.
+- A **Claude Code skill** (`.claude/skills/forge`) that makes agents run the loop and look at the screenshots before saying "done".
+
+Stack-specific parts live in **packs**. The first pack is `ts-web` (TypeScript, React, Next.js app router).
+
+## Install
+
+Node 24+.
+
+```sh
+cd ~/Projects/forge && npm install && npm link   # puts `forge` on your PATH
+```
+
+## Use in a repo
+
+```sh
+cd your-repo
+forge init            # forge.json, features.json, .oxlintrc.json, .forge/rules, lint baseline, skill, AGENTS.md section
+forge check
+forge verify          # all features; or: forge verify pricing dashboard; or: forge verify --changed
+forge ui              # http://127.0.0.1:4545
+```
+
+Commit `forge.json`, `features.json`, `.oxlintrc.json`, `.forge/rules/`, `.forge/baseline.json` and `.claude/skills/forge/`. Runs, evidence and the saved login stay local (`.gitignore`d).
+
+### forge.json
+
+| Key | What |
+|---|---|
+| `dev.command`, `dev.url` | How to start the app and where it listens. `forge verify` reuses a running server at that URL, so give each checkout its own port. |
+| `typecheck` | Command for the typecheck step. |
+| `lint.paths` | What oxlint checks. |
+| `rules.serverOnly` | Globs client components may not import (`client-server-boundary`). |
+| `rules.effectsAllowed`, `rules.timersAllowed` | Globs where `useEffect` / raw timers are allowed (shared, tested hooks). |
+| `rules.commentsAllowed` | Regexes for comments that are allowed. |
+| `rules.aliases` | Import aliases, e.g. `{"@/": "src/"}`. |
+| `auth` | Login page and the env var names holding the test user's email and password (read from the environment, `.env`, `.env.local`). |
+| `viewports` | `["desktop"]`, `["desktop", "phone"]`. |
+| `ignoreConsole` | Regexes for console errors that are noise (third-party). |
+
+### features.json
+
+The app's map from the user's point of view; `forge init` and `forge discover` fill it from the Next.js app router. Dynamic routes are skipped until you set a real example `path`. Steps: `goto`, `click`, `fill {selector, value}`, `expectText`, `expectVisible`, `wait`.
+
+## ts-web rules
+
+| Rule | Why |
+|---|---|
+| `forge/no-comments` | Comments go stale and become justifications for workarounds; make the code, a type or a lint rule say it. |
+| `forge/no-use-effect` | The most misused React API; allowed only in `rules.effectsAllowed`. |
+| `forge/no-raw-timers` | `setTimeout` & co. in client components usually patch an ordering bug and cause jank. |
+| `forge/client-server-boundary` | Client components must not import server-only modules. |
+
+oxlint's default correctness rules run too. Rules are plain ESLint-style JS plugins (`packs/ts-web/rules/index.mjs`), copied into each repo's `.forge/rules/` so the repo owns them.
+
+## Develop
+
+```sh
+npm test         # node:test: ratchet, discovery, rules (run through oxlint on fixtures)
+npm run typecheck
+```

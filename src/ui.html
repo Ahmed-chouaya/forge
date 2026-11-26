@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --text: #1c1c1a; --muted: #6b6b66; --line: #e4e4df;
+    --ok: #1f7a4d; --ok-bg: #e6f3ec; --bad: #b42318; --bad-bg: #fbeae8; --accent: #2b59c3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121211; --panel: #1b1b19; --text: #ececea; --muted: #9a9a94; --line: #2c2c29;
+      --ok: #57c48b; --ok-bg: #16301f; --bad: #f07b6e; --bad-bg: #3a1a16; --accent: #7aa2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .app { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+  aside { border-right: 1px solid var(--line); padding: 20px 12px; }
+  aside h1 { font-size: 15px; margin: 0 8px 16px; letter-spacing: .2px; }
+  .repo { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; padding: 8px; border-radius: 6px; cursor: pointer; font: inherit; }
+  .repo[aria-current="true"] { background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+  .repo small { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  main { padding: 24px 28px; min-width: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .tile .label { color: var(--muted); font-size: 12px; }
+  .tile .value { font-size: 24px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .tile .sub { color: var(--muted); font-size: 12px; }
+  h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 0 0 8px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  td, th { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr.run { cursor: pointer; }
+  tr.run:hover, tr.run[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .ok { color: var(--ok); background: var(--ok-bg); }
+  .bad { color: var(--bad); background: var(--bad-bg); }
+  .muted { color: var(--muted); }
+  .detail { margin-top: 24px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .card img { display: block; width: 100%; height: 170px; object-fit: cover; object-position: top; border-bottom: 1px solid var(--line); background: var(--bg); }
+  .card .body { padding: 10px 12px; }
+  .card .title { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+  .card ul { margin: 6px 0 0; padding-left: 16px; color: var(--bad); font-size: 12px; overflow-wrap: anywhere; }
+  .card a { color: var(--accent); font-size: 12px; }
+  pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; max-height: 360px; }
+  .empty { color: var(--muted); padding: 40px 0; }
+  dialog { border: 0; border-radius: 10px; padding: 0; max-width: min(1100px, 95vw); background: var(--panel); color: var(--text); }
+  dialog::backdrop { background: rgb(0 0 0 / .6); }
+  dialog img, dialog video { display: block; max-width: 100%; max-height: 85vh; }
+  dialog button { position: absolute; top: 8px; right: 8px; }
+  @media (max-width: 720px) { .app { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--line); } main { padding: 16px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside><h1>Forge</h1><nav id="repos"></nav></aside>
+  <main id="main"><p class="empty">Loading…</p></main>
+</div>
+<dialog id="viewer"><button type="button" onclick="this.parentElement.close()">Close</button><div id="viewer-body"></div></dialog>
+<script>
+const state = { repos: [], repo: null, runs: [], selected: null };
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const pct = (r) => (r === null || r === undefined ? "–" : `${Math.round(r * 100)}%`);
+const ago = (iso) => { const s = (Date.now() - Date.parse(iso)) / 1000; return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+const badge = (ok) => `<span class="badge ${ok ? "ok" : "bad"}">${ok ? "pass" : "fail"}</span>`;
+try { state.repo = Number(localStorage.getItem("forge.repo")) || 0; } catch { state.repo = 0; }
+
+async function load() {
+  state.repos = await (await fetch("/api/repos")).json();
+  if (!state.repos[state.repo]) state.repo = 0;
+  if (state.repos.length) state.runs = await (await fetch(`/api/runs?repo=${state.repo}`)).json();
+  render();
+}
+
+function render() {
+  document.getElementById("repos").innerHTML = state.repos.map((r) =>
+    `<button class="repo" aria-current="${r.i === state.repo}" onclick="pick(${r.i})">${esc(r.name)}<small>${esc(r.root)}</small></button>`).join("");
+  const main = document.getElementById("main");
+  const repo = state.repos[state.repo];
+  if (!repo) { main.innerHTML = `<p class="empty">No repos yet. Run <code>forge init</code> inside a repo.</p>`; return; }
+  const s = repo.stats;
+  const debt = s?.debt;
+  main.innerHTML = `
+    <div class="tiles">
+      <div class="tile"><div class="label">Checks passing (7 d)</div><div class="value">${pct(s?.check.rate)}</div><div class="sub">${s?.check.passed ?? 0} of ${s?.check.runs ?? 0} runs</div></div>
+      <div class="tile"><div class="label">Verification passing (7 d)</div><div class="value">${pct(s?.verify.rate)}</div><div class="sub">${s?.verify.passed ?? 0} of ${s?.verify.runs ?? 0} runs</div></div>
+      <div class="tile"><div class="label">Revert rate (30 d)</div><div class="value">${pct(s?.reverts30d.rate)}</div><div class="sub">${s?.reverts30d.reverts ?? 0} reverts in ${s?.reverts30d.commits ?? 0} commits</div></div>
+      <div class="tile"><div class="label">Lint debt</div><div class="value">${debt ? debt.now : "–"}</div><div class="sub">${debt ? `from ${debt.initial} at start` : "no baseline yet"}</div></div>
+    </div>
+    <h2>Runs</h2>
+    ${state.runs.length ? `<table><thead><tr><th>Result</th><th>Kind</th><th>Summary</th><th>Branch</th><th>When</th></tr></thead><tbody>
+      ${state.runs.map((r) => `<tr class="run" aria-selected="${r.id === state.selected}" onclick="select('${esc(r.id)}')">
+        <td>${badge(r.ok)}</td><td>${esc(r.kind)}</td><td>${summary(r)}</td><td class="muted">${esc(r.branch)} · ${esc(r.sha)}</td><td class="muted">${ago(r.at)}</td></tr>`).join("")}
+      </tbody></table>` : `<p class="empty">No runs yet. Agents record them with <code>forge check</code> and <code>forge verify</code>.</p>`}
+    <section class="detail" id="detail">${detail()}</section>`;
+}
+
+function summary(r) {
+  if (r.kind === "verify") return `${r.passed} passed, ${r.failed} failed`;
+  const parts = [];
+  if (!r.typecheck?.ok) parts.push(`${r.typecheck?.errors} type error(s)`);
+  parts.push(r.lint?.newCount ? `${r.lint.newCount} new lint violation(s)` : "no new lint violations");
+  return esc(parts.join(", "));
+}
+
+function detail() {
+  const r = state.runs.find((x) => x.id === state.selected);
+  if (!r) return "";
+  if (r.kind === "check") {
+    const v = (r.newViolations ?? []).map((d) => `${d.file}:${d.line}  ${d.rule}\n  ${d.message}`).join("\n\n");
+    return `<h2>Check ${esc(r.id)}</h2>
+      ${r.typecheck?.output ? `<pre>${esc(r.typecheck.output)}</pre>` : ""}
+      ${v ? `<pre>${esc(v)}</pre>` : `<p class="muted">No new violations. Lint debt: ${r.lint?.debt ?? "–"}.</p>`}`;
+  }
+  const base = `/evidence/${state.repo}/${encodeURIComponent(r.id)}`;
+  return `<h2>Verification ${esc(r.id)}</h2><div class="cards">${(r.results ?? []).map((f) => {
+    const dir = `${base}/${encodeURIComponent(`${f.id}--${f.viewport}`)}`;
+    const errors = [...f.problems, ...f.pageErrors.slice(0, 2), ...f.consoleErrors.slice(0, 3), ...f.failedRequests.slice(0, 3)];
+    return `<div class="card">
+      <img src="${dir}/screenshot.png" alt="Screenshot of ${esc(f.id)}" loading="lazy" onclick="view('img','${dir}/screenshot.png')">
+      <div class="body"><div class="title"><span>${esc(f.id)} <span class="muted">${esc(f.viewport)}</span></span>${badge(f.ok)}</div>
+      <div class="muted" style="font-size:12px">${esc(new URL(f.finalUrl || "http://x/").pathname)} · ${(f.ms / 1000).toFixed(1)} s</div>
+      ${f.video ? `<a href="#" onclick="view('video','${dir}/video.webm');return false">Watch video</a>` : ""}
+      ${errors.length ? `<ul>${errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}</div></div>`;
+  }).join("")}</div>`;
+}
+
+function view(kind, src) {
+  document.getElementById("viewer-body").innerHTML = kind === "img" ? `<img src="${src}" alt="">` : `<video src="${src}" controls autoplay></video>`;
+  document.getElementById("viewer").showModal();
+}
+function pick(i) { state.repo = i; state.selected = null; try { localStorage.setItem("forge.repo", i); } catch {} load(); }
+function select(id) { state.selected = state.selected === id ? null : id; render(); }
+load();
+setInterval(() => { if (!document.getElementById("viewer").open) load(); }, 5000);
+</script>
+</body>
+</html>

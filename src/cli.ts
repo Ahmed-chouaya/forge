@@ -1,0 +1,118 @@
+import { parseArgs } from "node:util";
+import { execFileSync } from "node:child_process";
+import { repoRoot, loadConfig } from "./config.ts";
+import { check, writeBaseline } from "./check.ts";
+import { init, discoverFeatures } from "./init.ts";
+import { verify } from "./verify.ts";
+import { stats } from "./stats.ts";
+import { serveUi } from "./ui.ts";
+
+const HELP = `forge: a quality environment for AI coding agents
+
+  forge init [--pack ts-web] [--no-install]   set up this repo (config, rules, skill, lint baseline)
+  forge check [--no-typecheck] [--json]       typecheck + lint; fails only on NEW violations, lowers debt as it is fixed
+  forge verify [ids...] [--changed [--base ref]] [--json]
+                                             open features in a real browser: screenshots, video, errors
+  forge discover [--force]                   add new pages to features.json
+  forge baseline                             re-record current lint violations as debt (owner only)
+  forge stats [--json]                       pass rates, revert rate, lint debt
+  forge ui [--port 4545]                     read-only dashboard for every registered repo
+`;
+
+function defaultBase(root: string): string {
+  try {
+    return execFileSync("git", ["rev-parse", "--abbrev-ref", "origin/HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  } catch {
+    return "main";
+  }
+}
+
+const pct = (r: number | null) => (r === null ? "–" : `${Math.round(r * 100)}%`);
+
+async function main() {
+  const [command, ...rest] = process.argv.slice(2);
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      pack: { type: "string", default: "ts-web" },
+      "no-install": { type: "boolean", default: false },
+      "no-typecheck": { type: "boolean", default: false },
+      changed: { type: "boolean", default: false },
+      base: { type: "string" },
+      json: { type: "boolean", default: false },
+      force: { type: "boolean", default: false },
+      port: { type: "string", default: "4545" },
+    },
+  });
+  const print = (human: string, data: unknown) => console.log(values.json ? JSON.stringify(data, null, 2) : human);
+
+  switch (command) {
+    case "init": {
+      for (const line of init(repoRoot(), { pack: values.pack!, installDeps: !values["no-install"] })) console.log(`- ${line}`);
+      console.log("\nNext: commit forge.json, features.json, .oxlintrc.json, .forge/rules, .forge/baseline.json and the skill; then `forge verify`.");
+      return;
+    }
+    case "check": {
+      const run = check(repoRoot(), { skipTypecheck: values["no-typecheck"] });
+      const lines = [
+        `${run.ok ? "PASS" : "FAIL"} forge check (${(run.ms / 1000).toFixed(1)} s)`,
+        `typecheck: ${run.typecheck.ok ? "ok" : `${run.typecheck.errors} error(s)`}`,
+        `lint: ${run.lint.newCount ? `${run.lint.newCount} NEW violation(s)` : "no new violations"} · debt ${run.lint.debt} (started at ${run.lint.initialDebt})`,
+        ...(run.typecheck.ok ? [] : ["", run.typecheck.output.slice(0, 4000)]),
+        ...run.newViolations.slice(0, 50).map((d) => `\n${d.file}:${d.line} ${d.rule}\n  ${d.message}`),
+      ];
+      print(lines.join("\n"), run);
+      process.exitCode = run.ok ? 0 : 1;
+      return;
+    }
+    case "verify": {
+      const root = repoRoot();
+      const changedBase = values.changed ? (values.base ?? defaultBase(root)) : undefined;
+      const run = await verify(root, { ids: positionals, changedBase });
+      const failed = run.results.filter((r) => !r.ok);
+      print(
+        [`${run.ok ? "PASS" : "FAIL"} forge verify ${run.id}: ${run.passed} passed, ${run.failed} failed (${(run.ms / 1000).toFixed(0)} s)`,
+          `evidence: ${run.evidence}`,
+          ...failed.map((r) => `\n${r.id} (${r.viewport}): ${r.problems.join("; ")}\n  screenshot: ${run.evidence}/${r.id}--${r.viewport}/screenshot.png`),
+        ].join("\n"),
+        run,
+      );
+      process.exitCode = run.ok ? 0 : 1;
+      return;
+    }
+    case "discover": {
+      const root = repoRoot();
+      loadConfig(root);
+      console.log(discoverFeatures(root, values.force));
+      return;
+    }
+    case "baseline": {
+      const b = writeBaseline(repoRoot());
+      console.log(`baseline re-recorded: ${b.initialTotal} violations`);
+      return;
+    }
+    case "stats": {
+      const s = stats(repoRoot());
+      print(
+        [`checks passing (7 d): ${pct(s.check.rate)} of ${s.check.runs}`,
+          `verification passing (7 d): ${pct(s.verify.rate)} of ${s.verify.runs}`,
+          `revert rate (30 d): ${pct(s.reverts30d.rate)} (${s.reverts30d.reverts}/${s.reverts30d.commits})`,
+          `lint debt: ${s.debt ? `${s.debt.now} (started at ${s.debt.initial})` : "no baseline"}`].join("\n"),
+        s,
+      );
+      return;
+    }
+    case "ui":
+      serveUi(Number(values.port));
+      return;
+    default:
+      console.log(HELP);
+      process.exitCode = command && command !== "help" ? 1 : 0;
+  }
+}
+
+main().catch((err) => {
+  console.error(`forge: ${err instanceof Error ? err.message : String(err)}`);
+  process.exitCode = 1;
+});

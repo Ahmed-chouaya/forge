@@ -1,0 +1,21 @@
+{
+  "name": "forge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Quality environment for AI coding agents: lint ratchet, runtime verification, evidence dashboard.",
+  "bin": { "forge": "bin/forge.js" },
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "playwright": "1.64.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "oxlint": "1.95.0",
+    "typescript": "^7.0.2"
+  }
+}
