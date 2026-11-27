@@ -155,10 +155,10 @@
       "source": "web/src/views",
       "steps": [
         {
-          "expectText": "This machine"
+          "expectVisible": "h3:text-is('Budgets and limits')"
         },
         {
-          "expectText": "claude found"
+          "expectVisible": "role=slider[name='Stop a silent agent']"
         },
         {
           "expectText": "Remote access"

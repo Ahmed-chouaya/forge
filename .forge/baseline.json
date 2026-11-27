@@ -15,7 +15,6 @@
     "web/src/pyre/components/fire-mark.tsx::forge(no-comments)": 1,
     "web/src/views/Login.tsx::forge(design-system)": 1,
     "web/src/views/Inbox.tsx::forge(design-system)": 2,
-    "web/src/views/AppSettings.tsx::forge(design-system)": 1,
     "web/src/App.tsx::forge(design-system)": 1,
     "web/src/ui/bits.tsx::forge(design-system)": 3
   }
