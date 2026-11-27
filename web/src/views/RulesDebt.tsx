@@ -74,7 +74,7 @@ export function RulesDebt({ repo, reload }: RepoProps) {
       )}
       <Card flush title="Checks" action={<a className="text-label text-flame hover:underline" href={href.repo(repo.id, "settings")}>Edit in Settings</a>}>
         {checks.length === 0 ? <div className="p-4"><EmptyState>No checks yet: add your team's tools in Settings, or copy a preset.</EmptyState></div> : (
-          <List label="Checks">
+          <List className="border-0" label="Checks">
             {checks.map((c) => {
               const last = lastCheck.data?.checks?.find((x) => x.name === c.name)
               const kind = c.format === "exit" ? "pass or fail" : `${c.format}, ${c.ratchet === false ? "every finding fails" : "ratcheted"}`
@@ -93,7 +93,7 @@ export function RulesDebt({ repo, reload }: RepoProps) {
       </Card>
       {(rules.data?.rules ?? []).length > 0 && (
         <Card flush title="Rules in .oxlintrc.json">
-          <List label="Lint rules">
+          <List className="border-0" label="Lint rules">
             {(rules.data?.rules ?? []).map((r) => <ListRow key={r.name} title={r.name} meta={r.on ? "On" : "Off"} actions={<Switch label={r.name} labelHidden checked={r.on} onCheckedChange={(on) => void toggleRule(r.name, on)} />} />)}
           </List>
         </Card>

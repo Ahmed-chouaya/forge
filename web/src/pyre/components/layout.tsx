@@ -170,8 +170,8 @@ export function ListRow({ glyph, title, meta, actions, href }: { glyph?: GlyphSt
   )
 }
 
-export function List({ label, children }: { label: string; children: ReactNode }) {
-  return <ul aria-label={label} className="border border-line bg-surface">{children}</ul>
+export function List({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return <ul aria-label={label} className={cn("border border-line bg-surface", className)}>{children}</ul>
 }
 
 export function ActionCard({ glyph, eyebrow, title, tag, tagTone, tone = "plain", children, actions }: { glyph?: GlyphState; eyebrow?: string; title: string; tag?: string; tagTone?: BadgeTone; tone?: "plain" | "spark" | "ember"; children?: ReactNode; actions?: ReactNode }) {

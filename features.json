@@ -166,13 +166,16 @@
       "source": "web/src/views",
       "steps": [
         {
-          "expectText": "Add from a template"
+          "expectText": "Running on their own"
         },
         {
-          "click": "li:has-text('Verify every page') >> role=button[name='Set up']"
+          "expectVisible": "h3:text-is('Add one')"
         },
         {
-          "expectVisible": "dialog[open] >> text=What it does"
+          "click": "text=Blank automation >> xpath=ancestor::li >> role=button[name='Set up']"
+        },
+        {
+          "expectVisible": "dialog[open]"
         }
       ]
     },

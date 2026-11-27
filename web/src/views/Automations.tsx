@@ -1,9 +1,9 @@
 import { useState } from "react"
-import { Badge, Button, Card, Dialog, Input, Select, Switch, Textarea, cn } from "../pyre"
+import { Badge, Button, Card, Dialog, EmptyState, ErrorNote, Input, List, ListRow, Select, Switch, Textarea } from "../pyre"
 import { api, del, post, put } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
-import { ErrorNote, Empty, ago } from "../ui/bits"
+import { ago } from "../ui/format"
 import type { RepoProps } from "./RepoView"
 
 export type Schedule = {
@@ -41,7 +41,7 @@ function when(s: Pick<Schedule, "at" | "days" | "everyHours">) {
   return `${days} at ${s.at}`
 }
 
-const at = (t: number | null) => (t ? new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "—")
+const at = (t: number | null) => (t ? new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "not planned")
 
 function Editor({ repoId, draft, onClose, onSaved }: { repoId: number; draft: Partial<Schedule> | null; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<Partial<Schedule> | null>(draft)
@@ -73,12 +73,12 @@ function Editor({ repoId, draft, onClose, onSaved }: { repoId: number; draft: Pa
             <div className="grid gap-3">
               <Input label="Time (this machine's clock)" type="time" value={f.at ?? "07:00"} onChange={(e) => setForm({ ...f, at: e.target.value })} />
               <fieldset className="grid gap-2">
-                <legend className="mb-1.5 text-[11px] text-muted uppercase">Days (none = every day)</legend>
+                <legend className="mb-1.5 text-label text-muted uppercase">Days (none means every day)</legend>
                 <div className="flex flex-wrap gap-1">
                   {DAYS.map((d, i) => {
                     const on = (f.days ?? []).includes(i)
                     return (
-                      <button key={d} type="button" aria-pressed={on} onClick={() => setForm({ ...f, days: on ? (f.days ?? []).filter((x) => x !== i) : [...(f.days ?? []), i].sort() })} className={cn("h-8 w-11 border text-xs transition-colors focus-visible:outline-2 focus-visible:outline-flame", on ? "border-ember bg-ember/15 text-flame" : "border-line bg-bg text-muted hover:border-line-strong hover:text-ink")}>{d}</button>
+                      <Button key={d} size="sm" variant={on ? "secondary" : "ghost"} aria-pressed={on} className={on ? "border-ember text-flame" : undefined} onClick={() => setForm({ ...f, days: on ? (f.days ?? []).filter((x) => x !== i) : [...(f.days ?? []), i].sort() })}>{d}</Button>
                     )
                   })}
                 </div>
@@ -113,46 +113,39 @@ export function Automations({ repo, reload }: RepoProps) {
   const items = list.data ?? []
 
   return (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,380px)]">
-      <section className="grid content-start gap-2">
-        <h2 className="text-xs font-bold uppercase">Automations</h2>
-        <ErrorNote error={error ?? list.error} />
-        {list.data && items.length === 0 && <Empty>Nothing runs on its own yet. Start from a template on the right.</Empty>}
-        {items.length > 0 && (
-          <ul className="grid gap-px border border-line bg-line">
-            {items.map((s) => (
-              <li key={s.id} className="grid gap-3 bg-surface p-4 md:grid-cols-[1fr_auto] md:items-center">
-                <div className="grid min-w-0 gap-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold">{s.name}</span>
-                    <Badge>{actionLabel[s.action]}</Badge>
-                    {!s.enabled && <Badge>paused</Badge>}
-                  </div>
-                  <span className="text-xs text-muted">{when(s)} · next {s.enabled ? at(s.nextRun) : "—"} · last {s.lastRun ? ago(s.lastRun) : "never"}{s.lastJob ? <> · <a className="text-flame underline-offset-4 hover:underline" href={s.action === "agent" || s.action === "github" ? href.repo(repo.id, "runs", s.lastJob) : href.repo(repo.id, "runs")}>last run</a></> : null}</span>
-                  {s.lastNote && <span className={cn("text-xs", s.lastNote.startsWith("failed:") ? "text-danger" : "text-muted")}>{s.lastNote}</span>}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Switch checked={s.enabled} onCheckedChange={(on) => void toggle(s, on)} label={s.enabled ? "On" : "Off"} />
-                  <Button size="sm" variant="secondary" onClick={() => void act(() => post(`/api/schedules/${s.id}/run`, {}))}>Run now</Button>
-                  <Button size="sm" variant="ghost" onClick={() => setDraft(s)}>Edit</Button>
-                  <Button size="sm" variant="ghost" onClick={() => void act(() => del(`/api/schedules/${s.id}`))}>Remove</Button>
-                </div>
-              </li>
-            ))}
-          </ul>
+    <div className="grid max-w-5xl gap-6">
+      <ErrorNote error={error ?? list.error} />
+      <Card flush title="Running on their own">
+        {list.data && items.length === 0 ? <div className="p-4"><EmptyState>Nothing runs on its own yet. Start from one below.</EmptyState></div> : (
+          <List className="border-0" label="Automations">
+            {items.map((s) => {
+              const failed = Boolean(s.lastNote?.startsWith("failed:"))
+              const lastLink = s.lastJob ? (s.action === "agent" || s.action === "github" ? href.repo(repo.id, "runs", s.lastJob) : href.repo(repo.id, "runs")) : undefined
+              return (
+                <ListRow
+                  key={s.id}
+                  glyph={!s.enabled ? "idle" : failed ? "stuck" : s.lastRun ? "done" : "waiting"}
+                  title={<span className="flex flex-wrap items-center gap-2">{s.name}<Badge>{actionLabel[s.action]}</Badge>{!s.enabled && <Badge>paused</Badge>}</span>}
+                  meta={<>{when(s)}. Next: {s.enabled ? at(s.nextRun) : "paused"}. Last: {s.lastRun ? ago(s.lastRun) : "never"}{lastLink && <>, <a className="text-flame hover:underline" href={lastLink}>open it</a></>}.{s.lastNote && <span className={failed ? " text-danger" : undefined}> {s.lastNote}</span>}</>}
+                  actions={
+                    <>
+                      <Switch label={`${s.name} on`} labelHidden checked={s.enabled} onCheckedChange={(on) => void toggle(s, on)} />
+                      <Button size="sm" variant="secondary" onClick={() => void act(() => post(`/api/schedules/${s.id}/run`, {}))}>Run now</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setDraft(s)}>Edit</Button>
+                      <Button size="sm" variant="ghost" onClick={() => void act(() => del(`/api/schedules/${s.id}`))}>Remove</Button>
+                    </>
+                  }
+                />
+              )
+            })}
+          </List>
         )}
-      </section>
-      <Card title="Add from a template">
-        <ul className="grid gap-3">
-          {TEMPLATES.map((t) => (
-            <li key={t.key} className="grid gap-2 border border-line bg-bg p-3">
-              <span className="text-sm font-bold">{t.title}</span>
-              <span className="text-xs text-muted">{t.text}</span>
-              <Button size="sm" variant="ghost" onClick={() => setDraft({ enabled: true, days: [], ...t.draft })}>Set up</Button>
-            </li>
-          ))}
-          <li><Button size="sm" variant="ghost" className="w-full" onClick={() => setDraft({ name: "", action: "agent", at: "09:00", days: [], enabled: true })}>Blank automation</Button></li>
-        </ul>
+      </Card>
+      <Card flush title="Add one">
+        <List className="border-0" label="Templates">
+          {TEMPLATES.map((t) => <ListRow key={t.key} title={t.title} meta={t.text} actions={<Button size="sm" variant="ghost" onClick={() => setDraft({ enabled: true, days: [], ...t.draft })}>Set up</Button>} />)}
+          <ListRow title="Blank automation" meta="Pick what it does and when." actions={<Button size="sm" variant="ghost" onClick={() => setDraft({ name: "", action: "agent", at: "09:00", days: [], enabled: true })}>Set up</Button>} />
+        </List>
       </Card>
       <Editor key={draft ? JSON.stringify(draft) : "none"} repoId={repo.id} draft={draft} onClose={() => setDraft(null)} onSaved={() => { setDraft(null); void list.reload() }} />
     </div>
