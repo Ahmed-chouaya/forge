@@ -281,6 +281,7 @@ mod tests {
 
     #[test]
     fn the_command_shape() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let fence = Fence { overlay: vec![dir.path().to_path_buf()], agent: false, ..Default::default() };
         let (prog, args) = wrap("sh", &["-c".into(), "true".into()], &[("FORGE_X".into(), "1".into())], dir.path(), &fence, &[]);
@@ -301,6 +302,7 @@ mod tests {
 
     #[test]
     fn secrets_are_hidden_even_when_asked_for() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let h = home();
         assert!(hidden(&h.join(".forge/app")) && hidden(&h.join(".ssh")) && hidden(&h.join(".config/gh/hosts.yml")) && hidden(Path::new("/run/user/1000")));
         assert!(!hidden(&h.join(".nvm")));
@@ -308,6 +310,7 @@ mod tests {
 
     #[test]
     fn other_host_addresses_and_private_ranges_are_blocked() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let routes = blocked_routes();
         assert!(!routes.iter().any(|r| r.starts_with("127.")), "{routes:?}");
         let dir = tempfile::tempdir().unwrap();
@@ -330,6 +333,7 @@ mod tests {
     /// Runs the real Claude Code inside an agent fence (one tiny Haiku call). Only with FORGE_TEST_CLAUDE=1.
     #[test]
     fn claude_code_runs_fenced() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if std::env::var("FORGE_TEST_CLAUDE").is_err() {
             return;
         }
@@ -344,6 +348,7 @@ mod tests {
 
     #[test]
     fn session_dir_slug() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(claude_session_dir(Path::new("/home/x/Projects/forge")).ends_with(".claude/projects/-home-x-Projects-forge"));
     }
 
@@ -360,6 +365,7 @@ mod tests {
 
     #[test]
     fn a_read_only_agent_cannot_escape() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let repo = tempfile::tempdir().unwrap();
         std::fs::write(repo.path().join("README.md"), "original").unwrap();
         let fence = Fence { overlay: vec![repo.path().to_path_buf()], agent: true, ..Default::default() };
@@ -389,6 +395,7 @@ mod tests {
 
     #[test]
     fn output_reaches_a_log_file_the_way_jobs_start_agents() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::os::unix::process::CommandExt;
         if available().is_err() {
             return;
@@ -404,6 +411,7 @@ mod tests {
 
     #[test]
     fn cancelling_the_process_group_leaves_nothing_behind() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::os::unix::process::CommandExt;
         if available().is_err() {
             return;
@@ -435,6 +443,7 @@ mod tests {
 
     #[test]
     fn only_allowed_host_ports_are_reachable() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let allowed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (a, o) = (allowed.local_addr().unwrap().port(), other.local_addr().unwrap().port());
@@ -448,6 +457,7 @@ mod tests {
 
     #[test]
     fn a_worker_keeps_its_writes_and_a_command_has_no_login() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let work = tempfile::tempdir().unwrap();
         let fence = Fence { write: vec![work.path().to_path_buf()], ..Default::default() };
         let Some((ok, out)) = fenced(&fence, work.path(), "echo built > out.txt && env | grep -c ANTHROPIC_ || true") else { return };

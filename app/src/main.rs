@@ -340,7 +340,10 @@ async fn start_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(
     if caller.is_some() && !["check", "verify", "discover"].contains(&body.kind.as_str()) {
         return Err(agent_refused("agents start only checks, verification or discovery"));
     }
-    let job = launch(&jobs, &root_str(&root), &body)?;
+    if caller.is_some() && jobs::stopped() {
+        return Err(ApiError(StatusCode::CONFLICT, jobs::STOPPED.into()));
+    }
+    let job = launch(&jobs, &root_str(&root), &body, caller.is_none())?;
     if let Some(thread) = caller.as_ref().and_then(|c| c.thread.clone()) {
         jobs.set_thread(&job, &thread);
     }
@@ -348,7 +351,8 @@ async fn start_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(
 }
 
 /// Starts any job kind for a repository; shared by the API and the scheduler so both get the same checks.
-pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob) -> Result<String, ApiError> {
+/// `owner`: the owner pressed a button for it (not an automation or an agent), so it starts even while stopped.
+pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob, owner: bool) -> Result<String, ApiError> {
     let r = r.to_string();
     let (prog, mut args) = forge_cli();
     let (title, agent, prompt, program) = match body.kind.as_str() {
@@ -392,7 +396,7 @@ pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob) -> Result<String, Api
             let is_rule = body.kind == "rule";
             let t = text.clone();
             let repo_root = r.clone();
-            let spec = AgentSpec { model: body.model.clone(), ..Default::default() };
+            let spec = AgentSpec { model: body.model.clone(), owner_turn: owner, ..Default::default() };
             return Ok(jobs.start_agent(&r, &body.kind, &title, Some(text), None, spec, move |ws| if is_rule { rule_prompt(&t, &repo_root) } else { task_prompt(&t, ws) })?);
         }
         other => return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown job kind {other}"))),
@@ -505,7 +509,7 @@ async fn review_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath
             }
             let same = runtime::split(&runtime::resolve(&model)).0 == if parent.runtime.is_empty() { "claude" } else { parent.runtime.as_str() };
             let prompt = if same { prompt } else { format!("{}{}", task_prompt(&format!("{}\n\n{prompt}", parent.prompt.clone().unwrap_or_default()), &jobs::Workspace { cwd: parent.worktree.clone().unwrap_or_else(|| parent.repo.clone()), branch: parent.branch.clone(), ..Default::default() }), jobs::handoff(&parent)) };
-            let spec = AgentSpec { model, resume: same.then_some(session), ..Default::default() };
+            let spec = AgentSpec { model, resume: same.then_some(session), owner_turn: caller.is_none(), ..Default::default() };
             let new = jobs.start_agent(&parent.repo.clone(), "agent", &title, Some(note), Some(&parent), spec, move |_| prompt)?;
             Ok(Json(json!({ "job": new })))
         }
@@ -619,10 +623,13 @@ async fn delete_schedule(UrlPath(sid): UrlPath<String>) -> ApiResult {
 }
 
 async fn run_schedule(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(sid): UrlPath<String>) -> ApiResult {
+    if caller.is_some() && jobs::stopped() {
+        return Err(ApiError(StatusCode::CONFLICT, jobs::STOPPED.into()));
+    }
     if caller.is_some() && !sched::all().iter().any(|s| s.id == sid && ["check", "verify", "discover"].contains(&s.action.as_str())) {
         return Err(agent_refused("you can run only check, verify or discover automations"));
     }
-    let job = tokio::task::spawn_blocking(move || sched::run_now(&jobs, &sid)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let job = tokio::task::spawn_blocking(move || sched::run_now(&jobs, &sid, caller.is_none())).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(json!({ "job": job })))
 }
 
@@ -1013,6 +1020,35 @@ async fn add_idea(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(b): Jso
     Ok(Json(json!(idea)))
 }
 
+#[derive(Deserialize, Default)]
+struct StopAll {
+    #[serde(default)]
+    cancel: bool,
+}
+
+/// The owner stops everything: no new agent, automation or merge starts (the owner's own chat turns and buttons still
+/// work). With `cancel`, running agents are stopped too, except the owner's own chat turns.
+async fn stop_all(State(jobs): State<SharedJobs>, body: Option<Json<StopAll>>) -> ApiResult {
+    jobs::set_stopped(true)?;
+    let cancelled = if body.is_some_and(|b| b.cancel) {
+        let ids = jobs.running_agents_except_owner_turns();
+        team::spare_cancelled(&ids);
+        ids.iter().filter(|id| jobs.cancel(id).is_ok()).count()
+    } else {
+        0
+    };
+    Ok(Json(json!({ "stopped": true, "cancelled": cancelled })))
+}
+
+async fn stop_state() -> ApiResult {
+    Ok(Json(json!({ "stopped": jobs::stopped() })))
+}
+
+async fn start_all() -> ApiResult {
+    jobs::set_stopped(false)?;
+    Ok(Json(json!({ "stopped": false })))
+}
+
 #[derive(Deserialize)]
 struct ProposalDecision {
     decision: String,
@@ -1325,6 +1361,8 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/chats/{tid}/act", post(thread_act))
         .route("/api/repos/{id}/backlog", get(get_backlog).post(add_idea))
         .route("/api/proposals/{card}", post(decide_proposal))
+        .route("/api/stop-all", get(stop_state).post(stop_all))
+        .route("/api/start-all", post(start_all))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))

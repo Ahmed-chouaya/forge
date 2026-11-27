@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { AppShell, Button, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
+import { AppShell, Button, Checkbox, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
 import { api, post, type ChatSummary, type Job, type Models, type Repo } from "./api"
 import { ModelPicker } from "./ui/ModelPicker"
 import { usePoll } from "./hooks/usePoll"
@@ -120,7 +120,10 @@ export function App() {
         <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>Add repository</Button>
       </div>
       <ErrorNote error={repos.error && "The forge app is not reachable. Is forge-app running?"} />
-      <SidebarSection className="mt-auto">
+      <div className="mx-3 mt-auto grid gap-1">
+        <StopEverything />
+      </div>
+      <SidebarSection>
         <SidebarLink href={href.settings} active={route.page === "settings"}>App settings</SidebarLink>
         <SidebarLink href={href.pyre} active={route.page === "pyre"}>Design system</SidebarLink>
       </SidebarSection>
@@ -146,6 +149,46 @@ export function App() {
     </AppShell>
       <NewProject open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); void repos.reload(); location.hash = href.repo(id, "team") }} />
       <AddRepo open={adding} onClose={() => setAdding(false)} onAdded={(id) => { setAdding(false); void repos.reload(); location.hash = href.repo(id) }} />
+    </>
+  )
+}
+
+function StopEverything() {
+  const state = usePoll(() => api<{ stopped: boolean }>("/api/stop-all"), 5000, "stopped")
+  const [asking, setAsking] = useState(false)
+  const [cancel, setCancel] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const act = async (path: string, body?: object) => {
+    setError(null)
+    try {
+      await post(path, body ?? {})
+      setAsking(false)
+      await state.reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  if (state.data?.stopped) {
+    return (
+      <>
+        <p role="status" className="text-label text-flame">Stopped: no new agents, automations or merges</p>
+        <Button variant="secondary" size="sm" onClick={() => void act("/api/start-all")}>Start again</Button>
+        <ErrorNote error={error} />
+      </>
+    )
+  }
+  return (
+    <>
+      <Button variant="ghost" size="sm" onClick={() => setAsking(true)}>Stop everything</Button>
+      <Dialog open={asking} onClose={() => setAsking(false)} title="Stop everything">
+        <p>No new agent, automation or merge starts until you press Start again. Your own chats and buttons still work.</p>
+        <label className="flex items-center gap-2"><Checkbox checked={cancel} onChange={(e) => setCancel(e.target.checked)} />Also stop the agents running now</label>
+        <ErrorNote error={error} />
+        <div className="flex gap-2">
+          <Button variant="secondary" size="sm" onClick={() => void act("/api/stop-all", { cancel })}>Stop everything</Button>
+          <Button variant="ghost" size="sm" onClick={() => setAsking(false)}>Keep going</Button>
+        </div>
+      </Dialog>
     </>
   )
 }

@@ -866,7 +866,7 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
 /// Any other start failure pauses it.
 fn wait_or_pause(team: &mut Team, why: String, e: &anyhow::Error) {
     let text = format!("{e:#}");
-    if !text.starts_with(crate::jobs::WEEKLY_WAIT) {
+    if !text.starts_with(crate::jobs::WEEKLY_WAIT) && !text.starts_with(crate::jobs::STOPPED) {
         team.report_requested = false;
         return team.pause(why, None);
     }
@@ -904,7 +904,7 @@ fn start_verifier(jobs: &SharedJobs, team: &mut Team, tid: &str) {
             task.jobs.push(id.clone());
             team.event(format!("{tid} is with the verifier{}", if unfinished.is_some() { " (finishing its verdict)" } else { "" }), Some(&id));
         }
-        Err(e) => team.pause(format!("could not start the verifier for {tid}: {e:#}"), None),
+        Err(e) => wait_or_pause(team, format!("could not start the verifier for {tid}: {e:#}"), &e),
     }
 }
 
@@ -1434,7 +1434,7 @@ fn doctor(jobs: &SharedJobs, team: &mut Team) {
     }
     // Waiting for the weekly reset is not a problem for the lead to fix (either role waiting: tasks that cannot start
     // would otherwise look stuck).
-    if !team.running || crate::jobs::weekly_wait(&team.model("worker")).is_some() || crate::jobs::weekly_wait(&team.model("lead")).is_some() {
+    if !team.running || crate::jobs::stopped() || crate::jobs::weekly_wait(&team.model("worker")).is_some() || crate::jobs::weekly_wait(&team.model("lead")).is_some() {
         return;
     }
     // Problems for the lead.
@@ -1472,6 +1472,19 @@ fn doctor(jobs: &SharedJobs, team: &mut Team) {
         team.replan = true;
         team.replan_after = None;
         team.report_requested = true;
+    }
+}
+
+/// Jobs the owner's Stop everything cancels: their teams continue them later without counting a failed try (the same
+/// path as a model switch).
+pub fn spare_cancelled(ids: &[String]) {
+    for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
+        let Some(repo) = read_json(&e.path()).ok().and_then(|v| v["repo"].as_str().map(String::from)) else { continue };
+        let _ = with_team(&repo, |t| {
+            let mine: Vec<String> = t.tasks.iter().flat_map(|x| x.jobs.clone()).chain(t.lead_job.clone()).filter(|j| ids.contains(j)).collect();
+            t.switching.extend(mine);
+            Ok(())
+        });
     }
 }
 
@@ -1769,6 +1782,16 @@ fn verifier_passed(team: &mut Team, tid: &str, v: &Job, merges: &mut Vec<Merge>)
 
 /// Every check before the merge passed: merge, or wait for the owner when auto-merge is off.
 fn checks_passed(team: &mut Team, tid: &str, merges: &mut Vec<Merge>) {
+    // Stopped: nothing merges; the verdicts stay, so the task merges once the owner starts again. The finished review
+    // round is cleared so it is not judged again on every pass.
+    if crate::jobs::stopped() {
+        team.task_mut(tid).unwrap().round = None;
+        let note = format!("waiting: {}; {tid} merges when the owner starts again", crate::jobs::STOPPED);
+        if !team.events.iter().rev().take(20).any(|n| n.text == note) {
+            team.event(note, None);
+        }
+        return;
+    }
     let auto_merge = team.auto_merge;
     let task = team.task_mut(tid).unwrap();
     task.round = None;
@@ -2362,6 +2385,28 @@ mod tests {
         apply_plan(&mut t, &json!({ "tasks": [{ "key": "s2", "title": "Rewrite checks", "kind": "setup" }] }), "j");
         assert_eq!(t.tasks.last().unwrap().kind, "agent", "checks exist: setup refused");
         assert!(t.events.iter().any(|e| e.text.contains("setup refused")));
+    }
+
+    #[test]
+    fn nothing_merges_while_stopped_and_the_task_waits() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let mut team: Team = serde_json::from_value(json!({ "repo": "/r", "brief": "b", "running": true, "created": 0, "autoMerge": true })).unwrap();
+        let mut task = verifying_task("lite");
+        task.round = Some(Round::default());
+        team.tasks.push(task);
+        crate::jobs::set_stopped(true).unwrap();
+        let mut merges = vec![];
+        checks_passed(&mut team, "T1", &mut merges);
+        checks_passed(&mut team, "T1", &mut merges);
+        assert!(merges.is_empty());
+        assert_eq!(team.tasks[0].status, TaskStatus::Verifying, "it waits, verdicts kept");
+        assert!(team.tasks[0].round.is_none(), "the finished round is not judged again every pass");
+        assert_eq!(team.events.iter().filter(|e| e.text.contains("stopped everything")).count(), 1, "one note, not one per pass");
+        crate::jobs::set_stopped(false).unwrap();
+        checks_passed(&mut team, "T1", &mut merges);
+        assert_eq!(merges.len(), 1, "it merges once the owner starts again");
     }
 
     fn verifying_task(tier: &str) -> Task {

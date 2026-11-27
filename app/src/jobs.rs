@@ -229,6 +229,27 @@ static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
 
 /// Starts every refusal for the weekly share, so team code can wait instead of pausing.
 pub const WEEKLY_WAIT: &str = "the weekly Claude share";
+pub const STOPPED: &str = "the owner stopped everything";
+
+/// Its own file, so saving App settings (which rewrites settings.json whole) cannot clear it.
+fn stopped_file() -> PathBuf {
+    forge_home().join("app").join("stopped.json")
+}
+
+pub fn stopped() -> bool {
+    stopped_file().exists()
+}
+
+pub fn set_stopped(on: bool) -> Result<()> {
+    if on {
+        write_json(&stopped_file(), &json!({ "at": now_secs() }))
+    } else {
+        match std::fs::remove_file(stopped_file()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
 
 fn usage_file() -> PathBuf {
     forge_home().join("app/usage.json")
@@ -389,6 +410,11 @@ impl Jobs {
         self.jobs.lock().unwrap().values().find(|j| j.status == Status::Running && j.tool_token.as_deref() == Some(hash)).cloned()
     }
 
+    /// Every running agent job except the owner's own chat turns.
+    pub fn running_agents_except_owner_turns(&self) -> Vec<String> {
+        self.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running && j.agent && !(j.owner_turn && ["orchestrator", "lead-reply"].contains(&j.kind.as_str()))).map(|j| j.id.clone()).collect()
+    }
+
     pub fn set_thread(&self, id: &str, thread: &str) {
         self.update(id, |j| j.thread = Some(thread.to_string()));
         self.persist(id);
@@ -540,6 +566,10 @@ impl Jobs {
         // Verifiers finish work already built; the owner's own chats (orchestrator, lead replies to the owner) are the
         // owner's choice. A lead reply to the orchestrator is not, so the orchestrator cannot spend past the limit.
         let owner_chat = spec.owner_turn && ["orchestrator", "lead-reply"].contains(&kind);
+        // The owner's own actions (a chat turn, a Run now) still start while stopped.
+        if stopped() && !spec.owner_turn {
+            bail!("{STOPPED}: no new agents start until the owner presses Start again");
+        }
         if !["verify-agent", "review-agent"].contains(&kind) && !owner_chat {
             if let Some(why) = weekly_wait(&model) {
                 bail!("{why}");
@@ -1642,6 +1672,28 @@ mod tests {
         assert!(git_task(&clone, &root, &["status", "--porcelain"]).is_some());
         assert!(clone.join("ran").exists(), "the planted command ran, so the test means something");
         assert!(!outside.exists(), "but only inside the fence: it could not write outside the clone");
+    }
+
+    #[test]
+    fn while_stopped_no_agent_starts_except_the_owners_chat() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        set_stopped(true).unwrap();
+        let repo = home.path().to_string_lossy().into_owned();
+        let err = jobs.start_agent(&repo, "agent", "t", None, None, AgentSpec { in_place: true, ..Default::default() }, |_| String::new()).unwrap_err();
+        assert!(err.to_string().starts_with(STOPPED), "{err}");
+        let lead = jobs.start_agent(&repo, "lead-reply", "t", None, None, AgentSpec { in_place: true, ..Default::default() }, |_| String::new()).unwrap_err();
+        assert!(lead.to_string().starts_with(STOPPED), "a lead reply to the orchestrator is not the owner's");
+        unsafe { std::env::set_var("FORGE_TEST_RUNTIME", "1") };
+        let owner = jobs.start_agent(&repo, "orchestrator", "t", None, None, AgentSpec { in_place: true, owner_turn: true, model: "fake:reply-slow".into(), ..Default::default() }, |_| String::new());
+        unsafe { std::env::remove_var("FORGE_TEST_RUNTIME") };
+        assert!(owner.is_ok(), "the owner's own chat turn still starts: {:?}", owner.err());
+        set_stopped(false).unwrap();
+        assert!(!stopped());
     }
 
     #[test]

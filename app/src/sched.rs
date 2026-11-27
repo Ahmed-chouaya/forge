@@ -190,7 +190,7 @@ pub fn issues_prompt(slug: &str, label: &str, issues: &[Value]) -> String {
     )
 }
 
-fn run_github(jobs: &SharedJobs, s: &Schedule) -> Result<Option<String>> {
+fn run_github(jobs: &SharedJobs, s: &Schedule, owner: bool) -> Result<Option<String>> {
     let root = Path::new(&s.repo);
     let slug = github_repo(root).ok_or_else(|| anyhow!("origin is not a GitHub repository"))?;
     let label = s.label.clone().unwrap_or_default();
@@ -206,7 +206,7 @@ fn run_github(jobs: &SharedJobs, s: &Schedule) -> Result<Option<String>> {
     }
     let numbers: Vec<u64> = fresh.iter().filter_map(|i| i["number"].as_u64()).collect();
     let body = StartJob { kind: "agent".into(), prompt: issues_prompt(&slug, &label, &fresh), title: Some(format!("{}: issues {}", s.name, numbers.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(" "))), ..Default::default() };
-    let job = launch(jobs, &s.repo, &body).map_err(|e| anyhow!(e.1))?;
+    let job = launch(jobs, &s.repo, &body, owner).map_err(|e| anyhow!(e.1))?;
     record(&s.id, |x| {
         x.seen.extend(numbers.iter().copied());
         x.last_note = Some(format!("{} new issue(s)", numbers.len()));
@@ -214,14 +214,14 @@ fn run_github(jobs: &SharedJobs, s: &Schedule) -> Result<Option<String>> {
     Ok(Some(job))
 }
 
-pub fn run_now(jobs: &SharedJobs, id: &str) -> Result<Option<String>> {
+pub fn run_now(jobs: &SharedJobs, id: &str, owner: bool) -> Result<Option<String>> {
     let s = all().into_iter().find(|s| s.id == id).ok_or_else(|| anyhow!("unknown automation"))?;
     record(&s.id, |x| x.last_run = Some(now_secs()));
     let result = match s.action.as_str() {
-        "github" => run_github(jobs, &s),
+        "github" => run_github(jobs, &s, owner),
         kind => {
             let body = StartJob { kind: kind.into(), prompt: s.prompt.clone(), title: Some(format!("{} (automation)", s.name)), ..Default::default() };
-            launch(jobs, &s.repo, &body).map(Some).map_err(|e| anyhow!(e.1))
+            launch(jobs, &s.repo, &body, owner).map(Some).map_err(|e| anyhow!(e.1))
         }
     };
     match &result {
@@ -243,9 +243,17 @@ pub fn spawn_loop(jobs: SharedJobs) {
         loop {
             let now = now_secs();
             for s in all().into_iter().filter(|s| is_due(s, now, offset) && Path::new(&s.repo).is_dir()) {
+                // While stopped a due automation is skipped, not saved up: Start again does not fire them all at once.
+                if crate::jobs::stopped() {
+                    record(&s.id, |x| {
+                        x.last_run = Some(now);
+                        x.last_note = Some(format!("skipped: {}", crate::jobs::STOPPED));
+                    });
+                    continue;
+                }
                 let jobs = jobs.clone();
                 let id = s.id.clone();
-                let _ = tokio::task::spawn_blocking(move || run_now(&jobs, &id)).await;
+                let _ = tokio::task::spawn_blocking(move || run_now(&jobs, &id, false)).await;
             }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
