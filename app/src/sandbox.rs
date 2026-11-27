@@ -185,7 +185,11 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     let routes = blocked_routes().iter().map(|r| format!("ip route add blackhole {r} || exit 97")).collect::<Vec<_>>().join("; ");
     p.extend(["--".into(), "sh".into(), "-c".into(), format!("{routes}; exec \"$@\""), "fence".into(), "bwrap".into()]);
     let s = |x: &Path| x.to_string_lossy().into_owned();
-    let mut b: Vec<String> = ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs"].iter().map(|x| x.to_string()).collect();
+    // pasta's namespace makes the process root; map it back to the owner's ids (Claude Code refuses its
+    // bypass-permissions mode as root, and files it writes keep the owner as their owner).
+    let me = std::fs::metadata("/proc/self").map(|m| (std::os::unix::fs::MetadataExt::uid(&m), std::os::unix::fs::MetadataExt::gid(&m))).unwrap_or((1000, 1000));
+    let mut b: Vec<String> = vec!["--uid".into(), me.0.to_string(), "--gid".into(), me.1.to_string()];
+    b.extend(["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs"].iter().map(|x| x.to_string()));
     b.push(s(&h));
     // DNS through pasta: bind our resolv.conf where /etc/resolv.conf points (often a link into /run).
     let target = std::fs::canonicalize("/etc/resolv.conf").unwrap_or_else(|_| PathBuf::from("/etc/resolv.conf"));
@@ -464,5 +468,15 @@ mod tests {
         assert!(ok, "{out}");
         assert_eq!(std::fs::read_to_string(work.path().join("out.txt")).unwrap().trim(), "built");
         assert!(out.trim().ends_with('0'), "no ANTHROPIC_ variables in a repository command: {out}");
+    }
+
+    #[test]
+    fn a_fenced_process_runs_as_the_owner_not_root() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let work = tempfile::tempdir().unwrap();
+        let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        let Some((ok, out)) = fenced(&Fence { write: vec![work.path().to_path_buf()], ..Default::default() }, work.path(), "id -u") else { return };
+        assert!(ok, "{out}");
+        assert_eq!(out.trim(), me.to_string(), "Claude Code refuses its full-permission mode as root");
     }
 }
