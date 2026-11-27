@@ -77,6 +77,9 @@ pub struct Task {
     pub verify_job: Option<String>,
     #[serde(default)]
     pub verify_tries: u32,
+    /// The orchestrator may retry a blocked task once; after that the owner decides.
+    #[serde(default)]
+    pub orchestrator_retries: u32,
     #[serde(default)]
     pub jobs: Vec<String>,
     #[serde(default)]
@@ -456,7 +459,12 @@ pub fn push_chat(team: &mut Team, said: Said) {
 pub fn chat_due(team: &Team) -> bool {
     let answered = team.chat_answered.unwrap_or(team.chat_total);
     let first = team.chat_total.saturating_sub(team.chat.len() as u64);
-    team.chat.iter().enumerate().any(|(i, m)| m.by == "owner" && first + i as u64 + 1 > answered)
+    team.chat.iter().enumerate().any(|(i, m)| (m.by == "owner" || m.by == "orchestrator") && first + i as u64 + 1 > answered)
+}
+
+/// The newest unanswered line is the owner's own (not the orchestrator's): only then is a lead reply an owner turn.
+fn owner_turn(team: &Team) -> bool {
+    team.chat.iter().rev().find(|m| m.by != "lead").is_some_and(|m| m.by == "owner")
 }
 
 pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<Team> {
@@ -988,7 +996,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
                 }
             }
         }
-        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, verify_resume: None, fresh_session: false, replaced_by: None, awaiting_lead: false, note: None, created: now_secs(), finished: None, tier: None, round: None });
+        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, orchestrator_retries: 0, jobs: vec![], verdicts: vec![], feedback: None, verify_resume: None, fresh_session: false, replaced_by: None, awaiting_lead: false, note: None, created: now_secs(), finished: None, tier: None, round: None });
         added += 1;
     }
     let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
@@ -1134,7 +1142,7 @@ fn start_replies(jobs: &SharedJobs, team: &mut Team) {
     for did in waiting {
         let d = team.decisions.iter().find(|d| d.id == did).unwrap().clone();
         let prompt = reply_prompt(team, &d);
-        let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, ..Default::default() };
+        let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, owner_turn: true, ..Default::default() };
         match jobs.start_agent(&team.repo.clone(), "lead-reply", &format!("Lead answers the owner on {did}"), Some(d.question.clone()), None, spec, move |_| prompt) {
             Ok(id) => {
                 team.decisions.iter_mut().find(|x| x.id == did).unwrap().reply_job = Some(id.clone());
@@ -1176,6 +1184,15 @@ pub fn owner_key(team: &mut Team, name: &str, value: &str) -> Result<String> {
     Ok(format!("Saved to {file}{}", if copies > 0 { format!(" and {copies} active worktree(s)") } else { String::new() }))
 }
 
+/// The orchestrator writes to the lead: shown as the orchestrator's, never as the owner's.
+pub fn orchestrator_chat(team: &mut Team, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        bail!("write something to the lead");
+    }
+    push_chat(team, Said { by: "orchestrator".into(), text: text.trim().into(), at: now_secs(), files: vec![] });
+    Ok(())
+}
+
 pub fn owner_chat(team: &mut Team, text: &str, files: Vec<Attachment>) -> Result<()> {
     if text.trim().is_empty() && files.is_empty() {
         bail!("write something to the lead");
@@ -1187,7 +1204,8 @@ pub fn owner_chat(team: &mut Team, text: &str, files: Vec<Attachment>) -> Result
 fn chat_prompt(team: &Team) -> String {
     let open: Vec<String> = team.decisions.iter().filter(|d| d.answer.is_none()).map(|d| format!("- {}: {}", d.id, d.question)).collect();
     let made: Vec<String> = team.decisions.iter().filter_map(|d| d.answer.as_ref().map(|a| format!("- {}: {} → {a}", d.id, d.question))).collect();
-    let history = team.chat.iter().rev().take(30).rev().map(|m| format!("{}: {}", if m.by == "owner" { "Owner" } else { "You" }, said_text(m))).collect::<Vec<_>>().join("\n\n");
+    let who = |by: &str| match by { "owner" => "Owner", "orchestrator" => "The orchestrator (the owner's assistant, not the owner; owner decisions stay the owner's)", _ => "You" };
+    let history = team.chat.iter().rev().take(30).rev().map(|m| format!("{}: {}", who(&m.by), said_text(m))).collect::<Vec<_>>().join("\n\n");
     format!(
         r#"You are the engineering lead of an autonomous team building this product. The owner (the CEO) is talking to you directly. Answer them and, when they ask for it, change the plan yourself.
 
@@ -1244,7 +1262,7 @@ fn start_chat(jobs: &SharedJobs, team: &mut Team) {
     }
     team.chat_turn = team.chat_total;
     let prompt = chat_prompt(team);
-    let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, ..Default::default() };
+    let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, owner_turn: owner_turn(team), ..Default::default() };
     match jobs.start_agent(&team.repo.clone(), "lead-reply", "Lead talks with the owner", None, None, spec, move |_| prompt) {
         Ok(id) => team.chat_job = Some(id),
         Err(e) => {
@@ -1291,9 +1309,14 @@ fn collect_chat(jobs: &SharedJobs, team: &mut Team) {
         let done = team.done;
         apply_plan(team, &plan, &job.id);
         team.done = done && plan["tasks"].as_array().is_none_or(|t| t.is_empty());
+        // The brief is the owner's: only a reply to the owner's own message may add to it.
         if let Some(extra) = plan["brief_append"].as_str().filter(|t| !t.trim().is_empty()) {
-            team.brief.push_str(&format!("\n\n{}", extra.trim()));
-            team.event("the lead added the owner's requirement to the brief", Some(&job.id));
+            if job.owner_turn {
+                team.brief.push_str(&format!("\n\n{}", extra.trim()));
+                team.event("the lead added the owner's requirement to the brief", Some(&job.id));
+            } else {
+                team.event("the lead wanted to add to the brief after the orchestrator's message; the brief is the owner's, so it was not changed", Some(&job.id));
+            }
         }
         let added = team.tasks.len() - before.0;
         let cancelled = team.tasks.iter().filter(|t| t.status == TaskStatus::Cancelled).count() - before.1;

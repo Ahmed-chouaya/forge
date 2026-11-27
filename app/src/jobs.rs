@@ -85,6 +85,15 @@ pub struct Job {
     /// Why forge stopped it (no progress, step cap, time limit).
     #[serde(default)]
     pub stopped: Option<String>,
+    /// SHA-256 of the tool server token this job's runtime holds (tools::mcp); only a running job's token works.
+    #[serde(default)]
+    pub tool_token: Option<String>,
+    /// The orchestrator chat this job belongs to (its reply turn, or a check or research it started).
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// The turn was started by an owner message (tools refuse writes otherwise).
+    #[serde(default)]
+    pub owner_turn: bool,
 }
 
 /// How an agent job runs: which model, whether it continues a session, and what it may do.
@@ -100,6 +109,10 @@ pub struct AgentSpec {
     pub team: bool,
     /// A lower spending cap than App settings → budget per task (research runs).
     pub max_usd: Option<f64>,
+    /// Give the runtime forge's tool server (tools.rs).
+    pub tools: bool,
+    pub owner_turn: bool,
+    pub thread: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -368,6 +381,16 @@ impl Jobs {
     }
 
     /// Agents working on a repository right now (any role).
+    /// The running job holding this tool token hash: (thread, owner_turn).
+    pub fn tool_caller(&self, hash: &str) -> Option<(Option<String>, bool)> {
+        self.jobs.lock().unwrap().values().find(|j| j.status == Status::Running && j.tool_token.as_deref() == Some(hash)).map(|j| (j.thread.clone(), j.owner_turn))
+    }
+
+    pub fn set_thread(&self, id: &str, thread: &str) {
+        self.update(id, |j| j.thread = Some(thread.to_string()));
+        self.persist(id);
+    }
+
     pub fn running_agents(&self, repo: &str) -> usize {
         self.jobs.lock().unwrap().values().filter(|j| j.repo == repo && j.status == Status::Running && AGENT_KINDS.contains(&j.kind.as_str())).count()
     }
@@ -484,6 +507,9 @@ impl Jobs {
             steps: 0,
             in_tool: false,
             stopped: None,
+            tool_token: None,
+            thread: None,
+            owner_turn: false,
         };
         self.jobs.lock().unwrap().insert(id.clone(), job);
         self.persist(&id);
@@ -507,8 +533,10 @@ impl Jobs {
         if !crate::runtime::valid(&model) {
             bail!("unknown model {model}");
         }
-        // Verifiers finish work already built; the owner's own chats (orchestrator, lead replies) are the owner's choice.
-        if !["verify-agent", "review-agent", "orchestrator", "lead-reply"].contains(&kind) {
+        // Verifiers finish work already built; the owner's own chats (orchestrator, lead replies to the owner) are the
+        // owner's choice. A lead reply to the orchestrator is not, so the orchestrator cannot spend past the limit.
+        let owner_chat = spec.owner_turn && ["orchestrator", "lead-reply"].contains(&kind);
+        if !["verify-agent", "review-agent"].contains(&kind) && !owner_chat {
             if let Some(why) = weekly_wait(&model) {
                 bail!("{why}");
             }
@@ -542,7 +570,28 @@ impl Jobs {
             j.runtime = runtime.clone();
             j.model = Some(model.clone());
             j.team = spec.team;
+            j.thread = spec.thread.clone();
+            j.owner_turn = spec.owner_turn;
         });
+        // The token reaches the runtime only in a private config file, never in the prompt or the logged command.
+        let tools = match (spec.tools, crate::tools::TOOL_PORT.get()) {
+            (true, Some(&port)) => {
+                let token = crate::auth::random_hex(32);
+                self.update(&id, |j| j.tool_token = Some(crate::tools::hash_token(&token)));
+                let file = forge_home().join("app").join("agent-mcp").join(format!("{id}.json"));
+                let config = if runtime == "opencode" { crate::tools::opencode_config(port, &token) } else { crate::tools::mcp_config(port, &token) };
+                if let Err(e) = write_private(&file, &config.to_string()) {
+                    self.fail(&id, format!("could not write the tool config: {e:#}"));
+                    return Err(e);
+                }
+                Some((file, port))
+            }
+            (true, None) => {
+                self.fail(&id, "forge's tool server is not running".into());
+                bail!("forge's tool server is not running");
+            }
+            _ => None,
+        };
         let me = self.clone();
         let repo = repo.to_string();
         let create = isolate && reuse.is_none();
@@ -561,16 +610,27 @@ impl Jobs {
                     Err(e) => return me.fail(&id, format!("worktree setup crashed: {e}")),
                 }
             }
-            let env = agent_env_for(&repo, &ws, &kind_owned);
+            let mut env = agent_env_for(&repo, &ws, &kind_owned);
+            if let Some((file, _)) = &tools {
+                let f = file.to_string_lossy().into_owned();
+                env.push(("FORGE_MCP_CONFIG".into(), f.clone()));
+                if runtime == "opencode" {
+                    env.push(("OPENCODE_CONFIG".into(), f));
+                }
+            }
             let mut prompt = make_prompt(&ws);
             if let Some(text) = &instructions {
                 prompt.push_str(&format!("\n\nInstructions from the owner for every task in this repository (they override conflicting rules in AGENTS.md or CLAUDE.md):\n{text}"));
             }
-            let (program, args) = crate::runtime::command(&crate::runtime::Spec { model: &model, prompt: &prompt, resume: spec.resume.as_deref(), title: &title_owned, read_only: spec.read_only, full: spec.full, budget_usd: budget });
+            let (program, args) = crate::runtime::command(&crate::runtime::Spec { model: &model, prompt: &prompt, resume: spec.resume.as_deref(), title: &title_owned, read_only: spec.read_only, full: spec.full, budget_usd: budget, mcp_config: tools.as_ref().filter(|_| runtime == "claude").map(|(f, _)| f.to_string_lossy().into_owned()) });
             let st = app_settings();
             let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", match budget.filter(|_| runtime == "claude") { Some(b) => format!("budget ${b:.2} · "), None => String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
             me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
-            let fence = fence_for(&kind_owned, spec.read_only, &repo, &ws);
+            let mut fence = fence_for(&kind_owned, spec.read_only, &repo, &ws);
+            if let Some((file, port)) = &tools {
+                fence.read.push(file.clone());
+                fence.host_ports.push(*port);
+            }
             if let Err(e) = me.spawn_process(&id, &ws, Launch { program, args, agent: true, fence: Some(fence) }, env) {
                 me.fail(&id, format!("{e:#}"));
             }
@@ -1256,6 +1316,16 @@ fn merge_dir(repo: &Path, job: &str) -> PathBuf {
     forge_home().join("merge").join(format!("{}-{job}", repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
 }
 
+/// Writes a file only its owner can read (a tool token's config).
+fn write_private(file: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    let _ = std::fs::remove_file(file);
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(text.as_bytes())?;
+    Ok(())
+}
+
 /// Fetches a task's checked-out commit (HEAD: what the verifier and Sparks read, not a name the agent could point
 /// elsewhere) from its clone into the main repository as `refs/forge/tasks/<job>`, and returns it.
 /// A fetch from another repository runs none of its hooks or config.
@@ -1284,8 +1354,9 @@ pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: b
             let _ = run_hook(&cmd, Path::new(worktree), &Workspace::default(), root);
         }
     }
-    let _ = std::process::Command::new("git").args(["worktree", "remove", "--force", worktree]).current_dir(root).status();
-    let _ = std::process::Command::new("git").args(["branch", if force_branch { "-D" } else { "-d" }, branch]).current_dir(root).status();
+    // A clone is no git worktree and keeps its branch to itself: these answer "not found" for it, quietly.
+    let _ = std::process::Command::new("git").args(["worktree", "remove", "--force", worktree]).current_dir(root).output();
+    let _ = std::process::Command::new("git").args(["branch", if force_branch { "-D" } else { "-d" }, branch]).current_dir(root).output();
     let _ = std::fs::remove_dir_all(worktree);
     let _ = std::process::Command::new("git").args(["worktree", "prune"]).current_dir(root).status();
 }
@@ -1654,7 +1725,7 @@ mod tests {
     #[test]
     fn summary_survives_a_short_final_aside() {
         let report = format!("Done. {}", "details ".repeat(100));
-        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, verified_sha: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None };
+        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, verified_sha: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None, tool_token: None, thread: None, owner_turn: false };
         let s = Jobs::summary_of(&job).unwrap();
         assert!(s.starts_with("Done.") && s.ends_with("left it."));
         job.messages = vec!["short".into(), "On the design hook: left it.".into()];

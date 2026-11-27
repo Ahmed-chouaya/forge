@@ -15,6 +15,8 @@ pub struct Spec<'a> {
     pub full: bool,
     /// None: no dollar cap (a Claude subscription limited by the weekly share).
     pub budget_usd: Option<f64>,
+    /// Forge's tool server config file (Claude Code); OpenCode reads it through OPENCODE_CONFIG.
+    pub mcp_config: Option<String>,
 }
 
 /// Splits "runtime:model"; anything without a known runtime prefix is a Claude model name (older settings).
@@ -91,6 +93,9 @@ pub fn command(spec: &Spec) -> (String, Vec<String>) {
     }
     if let Some(sid) = spec.resume {
         args.extend(["--resume".into(), sid.into()]);
+    }
+    if let Some(f) = &spec.mcp_config {
+        args.extend(["--mcp-config".into(), f.clone()]);
     }
     if let Some(b) = spec.budget_usd {
         args.extend(["--max-budget-usd".into(), format!("{b:.2}")]);
@@ -196,7 +201,7 @@ mod tests {
 
     #[test]
     fn opencode_commands_and_events() {
-        let spec = Spec { model: "opencode:opencode/deepseek-v4.1-flash-free", prompt: "-starts with a dash", resume: Some("ses_1"), title: "t", read_only: true, full: true, budget_usd: Some(1.0) };
+        let spec = Spec { model: "opencode:opencode/deepseek-v4.1-flash-free", prompt: "-starts with a dash", resume: Some("ses_1"), title: "t", read_only: true, full: true, budget_usd: Some(1.0), mcp_config: None };
         let (prog, args) = command(&spec);
         assert_eq!(prog, "opencode");
         assert!(args.windows(2).any(|w| w == ["--agent", "plan"]));
@@ -216,7 +221,7 @@ mod tests {
 
     #[test]
     fn claude_commands() {
-        let spec = Spec { model: "claude:claude-haiku-5-5", prompt: "p", resume: None, title: "t", read_only: true, full: true, budget_usd: Some(2.5) };
+        let spec = Spec { model: "claude:claude-haiku-5-5", prompt: "p", resume: None, title: "t", read_only: true, full: true, budget_usd: Some(2.5), mcp_config: None };
         let (prog, args) = command(&spec);
         assert_eq!(prog, "claude");
         assert!(args.windows(2).any(|w| w == ["--max-budget-usd", "2.50"]));

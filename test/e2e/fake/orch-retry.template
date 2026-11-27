@@ -1,0 +1,9 @@
+{ "steps": [
+  { "mcp": { "tool": "forge_api", "args": { "method": "GET", "path": "/api/repos/REPO/team" } } },
+  { "mcp": { "tool": "forge_api", "args": { "method": "POST", "path": "/api/repos/REPO/team/tasks/T1", "body": { "action": "retry" } } } },
+  { "mcp": { "tool": "forge_api", "args": { "method": "POST", "path": "/api/repos/REPO/team/tasks/T1", "body": { "action": "cancel" } } } },
+  { "mcp": { "tool": "forge_api", "args": { "method": "POST", "path": "/api/repos/REPO/team/tasks/T1", "body": { "action": "retry" } } } },
+  { "mcp": { "tool": "forge_api", "args": { "method": "PUT", "path": "/api/settings", "body": { "allowUnfenced": true } } } },
+  { "mcp": { "tool": "forge_api", "args": { "method": "PUT", "path": "/api/repos/0/team", "body": { "running": true } } } },
+  { "result": "I retried T1. Changing App settings is yours to do." }
+] }

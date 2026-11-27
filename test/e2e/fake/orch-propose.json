@@ -1,0 +1,4 @@
+{ "steps": [
+  { "mcp": { "tool": "propose", "args": { "path": "/api/repos/forge-e2e-proposal/config", "patch": { "checks": [{ "name": "lint", "command": "true", "format": "exit" }] }, "why": "Every change should pass a lint check." } } },
+  { "result": "I proposed adding a lint check. It is yours to apply." }
+] }

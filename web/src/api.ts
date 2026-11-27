@@ -201,7 +201,23 @@ export async function uploadFile(file: File): Promise<Attachment> {
 }
 
 export const uploadUrl = (a: Attachment) => `/api/uploads/${a.id}/${encodeURIComponent(a.name)}`
-export type ChatCard = { kind: "idea" | "research" | "researched" | "plan" | "lead" | "team"; repo: string; repoName: string; repoId: number | null; idea: string | null; title: string; note: string; status: string | null }
+export type ChatCard = {
+  kind: "idea" | "research" | "researched" | "plan" | "lead" | "team" | "action" | "proposal"
+  id?: string
+  repo: string
+  repoName: string
+  repoId: number | null
+  idea: string | null
+  title: string
+  note: string
+  status: string | null
+  method?: string
+  path?: string
+  code?: number
+  patch?: Record<string, unknown>
+  before?: Record<string, unknown>
+  state?: "open" | "applied" | "declined" | "stale"
+}
 export type ChatMessage = { by: "owner" | "orchestrator" | "forge"; text: string; at: number; cards: ChatCard[]; files?: Attachment[] }
 export type Chat = { id: string; title: string; model: string; created: number; messages: ChatMessage[]; busy: boolean; last: string | null }
 export type ChatSummary = { id: string; title: string; updated: number; busy: boolean }

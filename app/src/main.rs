@@ -9,6 +9,7 @@ mod sched;
 mod store;
 mod team;
 mod temper;
+mod tools;
 
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -17,6 +18,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use jobs::{AgentSpec, Jobs, SharedJobs, forge_cli, rule_prompt, task_prompt};
+/// The agent calling through forge's tool server, when there is one (`tools::Caller`).
+type AgentCaller = Option<axum::Extension<tools::Caller>>;
+
+fn agent_refused(why: &str) -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, why.to_string())
+}
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -226,7 +233,16 @@ async fn get_config(UrlPath(id): UrlPath<usize>) -> ApiResult {
     file_api(&repo(id)?, "forge.json")
 }
 
-async fn put_config(UrlPath(id): UrlPath<usize>, Json(body): Json<Value>) -> ApiResult {
+/// Writes to a project's settings files, and a proposal's compare-and-write, take turns (`decide_proposal`).
+static CONFIG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Taken unless the request comes from a proposal being applied, which already holds it.
+async fn config_lock(held: &Option<axum::Extension<tools::Internal>>) -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    if held.is_some() { None } else { Some(CONFIG_LOCK.lock().await) }
+}
+
+async fn put_config(held: Option<axum::Extension<tools::Internal>>, UrlPath(id): UrlPath<usize>, Json(body): Json<Value>) -> ApiResult {
+    let _lock = config_lock(&held).await;
     let root = repo(id)?;
     validate_config(&body)?;
     write_json(&root.join("forge.json"), &body)?;
@@ -237,7 +253,8 @@ async fn get_features(UrlPath(id): UrlPath<usize>) -> ApiResult {
     file_api(&repo(id)?, "features.json")
 }
 
-async fn put_features(UrlPath(id): UrlPath<usize>, Json(body): Json<Value>) -> ApiResult {
+async fn put_features(held: Option<axum::Extension<tools::Internal>>, UrlPath(id): UrlPath<usize>, Json(body): Json<Value>) -> ApiResult {
+    let _lock = config_lock(&held).await;
     let root = repo(id)?;
     validate_features(&body)?;
     write_json(&root.join("features.json"), &body)?;
@@ -270,7 +287,8 @@ async fn get_method(UrlPath(id): UrlPath<usize>) -> ApiResult {
     Ok(Json(method(&repo(id)?)?))
 }
 
-async fn put_method(UrlPath(id): UrlPath<usize>, Json(body): Json<Value>) -> ApiResult {
+async fn put_method(held: Option<axum::Extension<tools::Internal>>, UrlPath(id): UrlPath<usize>, Json(body): Json<Value>) -> ApiResult {
+    let _lock = config_lock(&held).await;
     Ok(Json(set_method(&repo(id)?, &body)?))
 }
 
@@ -317,9 +335,15 @@ pub struct StartJob {
     pub model: String,
 }
 
-async fn start_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, Json(body): Json<StartJob>) -> ApiResult {
+async fn start_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body): Json<StartJob>) -> ApiResult {
     let root = repo(id)?;
+    if caller.is_some() && !["check", "verify", "discover"].contains(&body.kind.as_str()) {
+        return Err(agent_refused("agents start only checks, verification or discovery"));
+    }
     let job = launch(&jobs, &root_str(&root), &body)?;
+    if let Some(thread) = caller.as_ref().and_then(|c| c.thread.clone()) {
+        jobs.set_thread(&job, &thread);
+    }
     Ok(Json(json!({ "job": job })))
 }
 
@@ -407,7 +431,13 @@ async fn get_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>, Q
     jobs.get(&id, q.since.unwrap_or(0)).map(Json).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown job".into()))
 }
 
-async fn cancel_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>) -> ApiResult {
+async fn cancel_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(id): UrlPath<String>) -> ApiResult {
+    if let Some(c) = &caller {
+        let mine = jobs.job(&id).is_some_and(|j| j.thread.is_some() && j.thread == c.thread);
+        if !mine {
+            return Err(agent_refused("you can cancel only jobs this chat started"));
+        }
+    }
     jobs.cancel(&id)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -422,7 +452,13 @@ struct Review {
     model: String,
 }
 
-async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>, Json(body): Json<Review>) -> ApiResult {
+async fn review_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(id): UrlPath<String>, Json(body): Json<Review>) -> ApiResult {
+    if caller.is_some() {
+        let waiting = jobs.job(&id).is_some_and(|j| j.kind == "agent" && !j.team && j.status != jobs::Status::Running && j.review.is_none());
+        if body.action != "sendback" || !body.model.is_empty() || !waiting {
+            return Err(agent_refused("you can only send back a solo agent task that waits for the owner's review, on its own model"));
+        }
+    }
     match body.action.as_str() {
         "approve" => {
             let job = jobs.job(&id).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown job".into()))?;
@@ -460,7 +496,8 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
                 return Err(ApiError(StatusCode::CONFLICT, format!("{busy} is still working in this worktree")));
             }
             jobs.set_review(&id, "sent back")?;
-            let prompt = format!("The owner reviewed your work and sent it back:\n\n\"{note}\"\n\nFix it, then run forge check and forge verify --changed again{}. End with a short summary.", if parent.branch.is_some() { ", and commit on your branch" } else { "" });
+            let who = if caller.is_some() { "The orchestrator, for the owner, sends this back" } else { "The owner reviewed your work and sent it back" };
+            let prompt = format!("{who}:\n\n\"{note}\"\n\nFix it, then run forge check and forge verify --changed again{}. End with a short summary.", if parent.branch.is_some() { ", and commit on your branch" } else { "" });
             let title = format!("Send back: {}", note.chars().take(80).collect::<String>());
             let model = if body.model.trim().is_empty() { parent.model.clone().unwrap_or_default() } else { body.model.trim().to_string() };
             if !runtime::valid(&runtime::resolve(&model)) {
@@ -581,7 +618,10 @@ async fn delete_schedule(UrlPath(sid): UrlPath<String>) -> ApiResult {
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn run_schedule(State(jobs): State<SharedJobs>, UrlPath(sid): UrlPath<String>) -> ApiResult {
+async fn run_schedule(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(sid): UrlPath<String>) -> ApiResult {
+    if caller.is_some() && !sched::all().iter().any(|s| s.id == sid && ["check", "verify", "discover"].contains(&s.action.as_str())) {
+        return Err(agent_refused("you can run only check, verify or discover automations"));
+    }
     let job = tokio::task::spawn_blocking(move || sched::run_now(&jobs, &sid)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(json!({ "job": job })))
 }
@@ -748,10 +788,16 @@ struct TeamPatch {
     max_agents: Option<usize>,
 }
 
-async fn update_team(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>, Json(p): Json<TeamPatch>) -> ApiResult {
+async fn update_team(State(jobs): State<SharedJobs>, caller: AgentCaller, held: Option<axum::Extension<tools::Internal>>, UrlPath(id): UrlPath<usize>, Json(p): Json<TeamPatch>) -> ApiResult {
+    let _lock = config_lock(&held).await;
     let root = root_str(&repo(id)?);
     let mut stop = vec![];
     team::with_team(&root, |t| {
+        if caller.is_some() {
+            if p.models.is_some() || p.brief.is_some() || p.auto_merge.is_some() || p.max_agents.is_some_and(|n| n >= t.max_agents) {
+                anyhow::bail!("you can start or pause a team, or lower its agents; the rest is the owner's (propose it)");
+            }
+        }
         if let Some(m) = &p.models {
             for r in [&m.lead, &m.worker, &m.verifier, &m.reviewer] {
                 if !r.is_empty() && !runtime::valid(r) {
@@ -781,7 +827,7 @@ async fn update_team(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>
             t.max_agents = n;
         }
         if let Some(r) = p.running {
-            team::set_running(t, r, "the owner");
+            team::set_running(t, r, if caller.is_some() { "the orchestrator" } else { "the owner" });
         }
         Ok(())
     })?;
@@ -791,7 +837,7 @@ async fn update_team(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>
     Ok(Json(json!({ "ok": true, "switched": stop.len() })))
 }
 
-async fn team_meeting(UrlPath(id): UrlPath<usize>) -> ApiResult {
+async fn team_meeting(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiResult {
     let root = root_str(&repo(id)?);
     team::with_team(&root, |t| {
         if t.lead_job.is_some() {
@@ -802,7 +848,7 @@ async fn team_meeting(UrlPath(id): UrlPath<usize>) -> ApiResult {
         }
         t.replan = true;
         t.report_requested = true;
-        t.events.push(team::Note { at: store::now_secs(), text: "the owner asked the lead for a report".into(), job: None });
+        t.events.push(team::Note { at: store::now_secs(), text: format!("{} asked the lead for a report", if caller.is_some() { "the orchestrator" } else { "the owner" }), job: None });
         Ok(())
     })?;
     Ok(Json(json!({ "ok": true })))
@@ -843,8 +889,15 @@ struct ChatMessage {
 }
 
 /// The owner writes to the lead directly: a question, new work, a change of plan.
-async fn team_chat(UrlPath(id): UrlPath<usize>, Json(body): Json<ChatMessage>) -> ApiResult {
+async fn team_chat(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body): Json<ChatMessage>) -> ApiResult {
     let root = root_str(&repo(id)?);
+    if caller.is_some() {
+        if team::load(&root).is_none() {
+            return Err(ApiError(StatusCode::NOT_FOUND, "this project has no team yet".into()));
+        }
+        team::with_team(&root, |t| team::orchestrator_chat(t, &body.text))?;
+        return Ok(Json(json!({ "ok": true })));
+    }
     let mut files = vec![];
     for f in &body.files {
         files.push(team::find_upload(f).ok_or(ApiError(StatusCode::BAD_REQUEST, format!("unknown attachment {f}: upload it again")))?);
@@ -912,13 +965,16 @@ struct IdeaAction {
 }
 
 /// A button on a card: plan, research or drop a backlog idea without waiting for the orchestrator.
-async fn thread_act(State(jobs): State<SharedJobs>, UrlPath(tid): UrlPath<String>, Json(a): Json<IdeaAction>) -> ApiResult {
+async fn thread_act(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(tid): UrlPath<String>, Json(a): Json<IdeaAction>) -> ApiResult {
+    if caller.as_ref().is_some_and(|c| c.thread.as_deref() != Some(tid.as_str())) {
+        return Err(agent_refused("act only in your own chat"));
+    }
     let root = root_str(&repo(a.repo)?);
     let name = Path::new(&root).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     let (note, card) = match a.action.as_str() {
         "plan" => {
             let i = orchestrator::plan_idea(&root, &a.idea)?;
-            (format!("You chose to plan {}. The {name} lead is adding the tasks.", i.id), Some(orchestrator::Card { kind: "plan".into(), repo: root.clone(), idea: Some(i.id), title: i.title, note: String::new() }))
+            (format!("You chose to plan {}. The {name} lead is adding the tasks.", i.id), Some(orchestrator::Card { kind: "plan".into(), repo: root.clone(), idea: Some(i.id), title: i.title, ..Default::default() }))
         }
         "research" => {
             let id = orchestrator::start_research(&jobs, &root, "", Some(&a.idea), Some(&tid))?;
@@ -930,6 +986,7 @@ async fn thread_act(State(jobs): State<SharedJobs>, UrlPath(tid): UrlPath<String
         }
         _ => return Err(ApiError(StatusCode::BAD_REQUEST, "action must be plan, research or drop".into())),
     };
+    let note = if caller.is_some() { note.replacen("You chose", "The orchestrator chose", 1).replacen("You dropped", "The orchestrator dropped", 1) } else { note };
     orchestrator::with_thread(&tid, |t| {
         t.messages.push(orchestrator::Message { by: "forge".into(), text: note.clone(), at: store::now_secs(), files: vec![], cards: card.into_iter().collect() });
         Ok(())
@@ -939,6 +996,79 @@ async fn thread_act(State(jobs): State<SharedJobs>, UrlPath(tid): UrlPath<String
 
 async fn get_backlog(UrlPath(id): UrlPath<usize>) -> ApiResult {
     Ok(Json(json!(orchestrator::load_backlog(&root_str(&repo(id)?)))))
+}
+
+#[derive(Deserialize)]
+struct NewIdea {
+    title: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn add_idea(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(b): Json<NewIdea>) -> ApiResult {
+    if b.title.trim().is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "an idea needs a title".into()));
+    }
+    let idea = orchestrator::add_idea(&root_str(&repo(id)?), b.title.trim(), b.note.trim(), caller.as_ref().and_then(|c| c.thread.as_deref()))?;
+    Ok(Json(json!(idea)))
+}
+
+#[derive(Deserialize)]
+struct ProposalDecision {
+    decision: String,
+}
+
+/// The owner applies or declines a change the orchestrator proposed. Apply writes only if the keys it changes still
+/// hold the values the proposal was made from; otherwise it is stale.
+async fn decide_proposal(State(jobs): State<SharedJobs>, UrlPath(card): UrlPath<String>, Json(d): Json<ProposalDecision>) -> ApiResult {
+    if d.decision != "apply" && d.decision != "decline" {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "decision must be apply or decline".into()));
+    }
+    let (thread, c) = orchestrator::find_card(&card).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown proposal".into()))?;
+    // Claimed atomically, so a double click or Apply racing Decline acts once.
+    let next = if d.decision == "decline" { "declined" } else { "applying" };
+    if !orchestrator::swap_card_state(&thread, &card, "open", next)? {
+        return Err(ApiError(StatusCode::CONFLICT, "this proposal was already decided".into()));
+    }
+    if d.decision == "decline" {
+        return Ok(Json(json!({ "ok": true, "state": "declined" })));
+    }
+    let result = apply_proposal(&jobs, &c).await;
+    let state = match &result {
+        Ok(()) => "applied",
+        Err(e) if e.0 == StatusCode::CONFLICT => "stale",
+        Err(_) => "open",
+    };
+    orchestrator::swap_card_state(&thread, &card, "applying", state)?;
+    result.map(|()| Json(json!({ "ok": true, "state": "applied" })))
+}
+
+/// Re-reads what the proposal changes and writes it only if the keys it touches still hold the values it was made
+/// from, under the settings lock so a Settings save cannot land between the compare and the write.
+async fn apply_proposal(jobs: &SharedJobs, c: &orchestrator::Card) -> Result<(), ApiError> {
+    let _lock = CONFIG_LOCK.lock().await;
+    let resolved = tools::resolve_path(c.path.as_deref().unwrap_or_default()).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let kind = tools::proposal_target(&resolved).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let patch = c.patch.clone().and_then(|p| p.as_object().cloned()).unwrap_or_default();
+    let keys: Vec<String> = patch.keys().cloned().collect();
+    let current = tools::current_value(jobs, &resolved, kind).await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e))?;
+    if tools::base_hash(&current, &keys) != c.base_hash.clone().unwrap_or_default() {
+        return Err(ApiError(StatusCode::CONFLICT, "the proposal is stale: these settings changed since it was made".into()));
+    }
+    let body = if kind == "team" {
+        Value::Object(patch)
+    } else {
+        let mut merged = current;
+        for (k, v) in patch {
+            merged[k] = v;
+        }
+        merged
+    };
+    let (status, out) = tools::call_api(jobs, None, "PUT", &resolved, Some(&body)).await;
+    if !(200..300).contains(&status) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, out["error"].as_str().map(String::from).unwrap_or_else(|| out.to_string())));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -976,7 +1106,7 @@ struct TaskAction {
     note: String,
 }
 
-async fn task_action(State(jobs): State<SharedJobs>, UrlPath((id, tid)): UrlPath<(usize, String)>, Json(body): Json<TaskAction>) -> ApiResult {
+async fn task_action(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath((id, tid)): UrlPath<(usize, String)>, Json(body): Json<TaskAction>) -> ApiResult {
     let root = root_str(&repo(id)?);
     let discard = team::with_team(&root, |t| {
         let task = t.tasks.iter_mut().find(|x| x.id == tid).ok_or_else(|| anyhow::anyhow!("unknown task {tid}"))?;
@@ -989,14 +1119,19 @@ async fn task_action(State(jobs): State<SharedJobs>, UrlPath((id, tid)): UrlPath
                 if let Some(r) = &task.replaced_by {
                     anyhow::bail!("{tid} was replaced by {r}: its work continues there");
                 }
+                if caller.is_some() {
+                    if task.orchestrator_retries > 0 {
+                        anyhow::bail!("the orchestrator already retried {tid} once; the owner decides now");
+                    }
+                    task.orchestrator_retries += 1;
+                }
                 task.status = team::TaskStatus::Todo;
                 task.attempts = 0;
                 task.note = None;
                 task.verify_tries = 0;
                 if !body.note.trim().is_empty() {
-                    task.feedback = Some(format!("The owner says: {}
-
-{}", body.note.trim(), task.feedback.clone().unwrap_or_default()));
+                    let who = if caller.is_some() { "The orchestrator (for the owner)" } else { "The owner" };
+                    task.feedback = Some(format!("{who} says: {}\n\n{}", body.note.trim(), task.feedback.clone().unwrap_or_default()));
                 }
             }
             "cancel" => {
@@ -1008,7 +1143,7 @@ async fn task_action(State(jobs): State<SharedJobs>, UrlPath((id, tid)): UrlPath
             }
             other => anyhow::bail!("unknown action {other}"),
         }
-        t.events.push(team::Note { at: store::now_secs(), text: format!("the owner {} {tid}", if body.action == "retry" { "retried" } else { "cancelled" }), job: None });
+        t.events.push(team::Note { at: store::now_secs(), text: format!("{} {} {tid}", if caller.is_some() { "the orchestrator" } else { "the owner" }, if body.action == "retry" { "retried" } else { "cancelled" }), job: None });
         Ok(discard)
     })?;
     if let Some(j) = discard {
@@ -1027,7 +1162,11 @@ async fn health() -> ApiResult {
     Ok(Json(json!({ "forgeCli": format!("{prog} {}", args.join(" ")), "claude": has("claude"), "node": has("node"), "git": has("git"), "fence": fence, "claudeWeek": jobs::claude_week().map(|u| json!({ "used": u.used, "resets": u.resets, "resetsText": jobs::local_time(u.resets) })) })))
 }
 
-async fn static_file(uri: Uri) -> Response {
+async fn static_file(caller: AgentCaller, uri: Uri) -> Response {
+    // An agent's call to a route that does not exist must fail, not get the app's page with a 200.
+    if caller.is_some() {
+        return ApiError(StatusCode::NOT_FOUND, format!("no route {}", uri.path())).into_response();
+    }
     let path = uri.path().trim_start_matches('/');
     let file = if path.is_empty() || Assets::get(path).is_none() { "index.html" } else { path };
     match Assets::get(file) {
@@ -1053,7 +1192,14 @@ async fn guard(req: axum::extract::Request, next: axum::middleware::Next) -> Res
     if write && req.headers().get("x-forge").is_none() {
         return (StatusCode::FORBIDDEN, "missing x-forge header").into_response();
     }
-    if is_local(&req) {
+    // In-process requests (the tool server, a proposal being applied): never from the network.
+    if req.extensions().get::<tools::Caller>().is_some() {
+        if !path.starts_with("/api/") {
+            return (StatusCode::FORBIDDEN, "agents call only the API").into_response();
+        }
+        return next.run(req).await;
+    }
+    if req.extensions().get::<tools::Internal>().is_some() || is_local(&req) {
         return next.run(req).await;
     }
     if !auth::enabled() {
@@ -1065,6 +1211,21 @@ async fn guard(req: axum::extract::Request, next: axum::middleware::Next) -> Res
         return next.run(req).await;
     }
     (StatusCode::UNAUTHORIZED, Json(json!({ "error": "login required", "login": true }))).into_response()
+}
+
+/// An agent's request, checked against its allowlist after routing (the route pattern, so encodings and `..` cannot
+/// slip past) together with its body.
+async fn agent_guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let Some(caller) = req.extensions().get::<tools::Caller>().cloned() else { return next.run(req).await };
+    let matched = req.extensions().get::<axum::extract::MatchedPath>().map(|m| m.as_str().to_string());
+    let method = req.method().to_string();
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else { return (StatusCode::BAD_REQUEST, "body too large").into_response() };
+    let value: Value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::String("(not JSON)".into())) };
+    if let Err(why) = tools::check_request(&caller, &method, matched.as_deref(), &value) {
+        return ApiError(StatusCode::FORBIDDEN, why).into_response();
+    }
+    next.run(axum::extract::Request::from_parts(parts, Body::from(bytes))).await
 }
 
 #[derive(Deserialize)]
@@ -1162,12 +1323,14 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/chats/{tid}", get(get_thread).put(update_thread))
         .route("/api/chats/{tid}/messages", post(thread_message))
         .route("/api/chats/{tid}/act", post(thread_act))
-        .route("/api/repos/{id}/backlog", get(get_backlog))
+        .route("/api/repos/{id}/backlog", get(get_backlog).post(add_idea))
+        .route("/api/proposals/{card}", post(decide_proposal))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/jobs/{id}/review", post(review_job))
         .route("/api/jobs/{id}/diff", get(job_diff))
+        .route_layer(axum::middleware::from_fn(agent_guard))
         .fallback(static_file)
         .layer(axum::middleware::from_fn(guard))
         .with_state(jobs)
@@ -1242,6 +1405,7 @@ async fn main() -> anyhow::Result<()> {
         let _ = std::process::Command::new("xdg-open").arg(format!("http://{host}:{port}")).spawn();
     }
     let jobs = Jobs::load();
+    tools::serve(jobs.clone()).await?;
     sched::spawn_loop(jobs.clone());
     team::spawn_loop(jobs.clone());
     orchestrator::spawn_loop(jobs.clone());

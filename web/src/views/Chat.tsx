@@ -21,7 +21,43 @@ const ideaTag: Record<string, { label: string; tone: BadgeTone }> = {
   dropped: { label: "Dropped", tone: "neutral" },
 }
 
-function Card({ card, act }: { card: ChatCard; act: (card: ChatCard, action: string) => void }) {
+const proposalTag: Record<string, { label: string; tone: BadgeTone }> = {
+  open: { label: "Waiting for you", tone: "spark" },
+  applied: { label: "Applied", tone: "success" },
+  declined: { label: "Declined", tone: "neutral" },
+  stale: { label: "Stale", tone: "neutral" },
+}
+
+const show = (v: unknown) => (v === undefined || v === null ? "(not set)" : typeof v === "string" ? v : JSON.stringify(v, null, 2))
+
+function Proposal({ card, decide }: { card: ChatCard; decide: (card: ChatCard, decision: string) => void }) {
+  const state = card.state ?? "open"
+  const tag = proposalTag[state] ?? { label: state, tone: "neutral" as BadgeTone }
+  return (
+    <ActionCard glyph={state === "applied" ? "done" : "idea"} eyebrow="Proposed change: yours to decide" title={card.path ?? card.title} tag={tag.label} tagTone={tag.tone} tone={state === "open" ? "spark" : "plain"}
+      actions={state === "open" ? (
+        <>
+          <Button variant="secondary" size="sm" onClick={() => decide(card, "apply")}>Apply</Button>
+          <Button variant="ghost" size="sm" onClick={() => decide(card, "decline")}>Decline</Button>
+        </>
+      ) : undefined}
+    >
+      {card.note && <p className="text-muted">{card.note}</p>}
+      {Object.entries(card.patch ?? {}).map(([key, after]) => (
+        <div key={key} className="grid gap-1">
+          <span className="text-label">{key}</span>
+          <pre className="overflow-x-auto border border-line px-2 py-1 text-muted whitespace-pre-wrap">{`- ${show(card.before?.[key])}`}</pre>
+          <pre className="overflow-x-auto border border-spark/50 px-2 py-1 whitespace-pre-wrap">{`+ ${show(after)}`}</pre>
+        </div>
+      ))}
+      {state === "stale" && <p className="text-muted">These settings changed after it was proposed, so it was not applied. Ask again if you still want it.</p>}
+    </ActionCard>
+  )
+}
+
+function Card({ card, act, decide }: { card: ChatCard; act: (card: ChatCard, action: string) => void; decide: (card: ChatCard, decision: string) => void }) {
+  if (card.kind === "proposal") return <Proposal card={card} decide={decide} />
+  if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={card.title} tag="Done" tagTone="success" />
   const tag = card.status ? ideaTag[card.status] : undefined
   const open = card.status === "idea" || card.status === "researched"
   const name = card.idea ? `${card.idea} ${card.title}` : card.title
@@ -85,6 +121,7 @@ function Thread({ id }: { id: string }) {
     }).finally(() => setSending(false))
   }
   const act = (card: ChatCard, action: string) => void run(() => post(`/api/chats/${encodeURIComponent(id)}/act`, { repo: card.repoId, idea: card.idea, action }))
+  const decide = (card: ChatCard, decision: string) => void run(() => post(`/api/proposals/${encodeURIComponent(card.id ?? "")}`, { decision }))
   if (chat.error && !c) return <ErrorNote error={chat.error} />
   return (
     <div className="mx-auto flex h-[calc(100vh-7rem)] max-w-180 flex-col gap-4 md:h-[calc(100vh-4rem)]">
@@ -100,12 +137,12 @@ function Thread({ id }: { id: string }) {
             ) : m.by === "forge" ? (
               <div key={i} className="grid gap-2.5">
                 <p className="text-muted">{m.text}</p>
-                {m.cards.map((card, j) => <Card key={j} card={card} act={act} />)}
+                {m.cards.map((card, j) => <Card key={j} card={card} act={act} decide={decide} />)}
               </div>
             ) : (
               <ChatMessage key={i} from="agent" author={ORCHESTRATOR} glyph="done">
                 <Markdown text={m.text} />
-                {m.cards.map((card, j) => <Card key={j} card={card} act={act} />)}
+                {m.cards.map((card, j) => <Card key={j} card={card} act={act} decide={decide} />)}
               </ChatMessage>
             ),
           )}
