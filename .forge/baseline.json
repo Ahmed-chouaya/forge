@@ -13,7 +13,6 @@
     "web/src/pyre/components/button.tsx::forge(no-comments)": 3,
     "web/src/pyre/components/checkbox.tsx::forge(no-comments)": 1,
     "web/src/pyre/components/fire-mark.tsx::forge(no-comments)": 1,
-    "web/src/views/RepoSettings.tsx::forge(design-system)": 1,
     "web/src/views/Login.tsx::forge(design-system)": 1,
     "web/src/views/Inbox.tsx::forge(design-system)": 2,
     "web/src/views/AppSettings.tsx::forge(design-system)": 1,

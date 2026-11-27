@@ -127,7 +127,13 @@
       "source": "web/src/views",
       "steps": [
         {
-          "expectText": "Dev server command"
+          "expectVisible": "h3:text-is('The method')"
+        },
+        {
+          "expectVisible": "role=switch[name='Ratchet']"
+        },
+        {
+          "expectText": "Every setting saves when you change it"
         }
       ]
     },

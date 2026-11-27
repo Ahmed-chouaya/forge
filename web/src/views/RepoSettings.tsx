@@ -1,14 +1,15 @@
-import { useState } from "react"
-import { Badge, Button, Card, Dialog, Input, Level, Select, SettingRow, Switch, Textarea, useSaveQueue } from "../pyre"
+import { useRef, useState, type ReactNode } from "react"
+import { Badge, Button, Card, Dialog, ErrorNote, Input, Level, List, ListRow, Select, SettingRow, Switch, Textarea, useSaveQueue } from "../pyre"
 import { api, del, post, put, type Check, type CheckFormat, type ForgeConfig, type Method, type Models, type Preset, type Team, type Verifier } from "../api"
-import { ModelPicker } from "../ui/ModelPicker"
 import { usePoll } from "../hooks/usePoll"
-import { ErrorNote, JobLog } from "../ui/bits"
+import { JobLog } from "../ui/JobLog"
+import { ModelPicker } from "../ui/ModelPicker"
+import { missing } from "../config-check"
 import type { RepoProps } from "./RepoView"
 
 const toLines = (v: string) => v.split("\n").map((x) => x.trim()).filter(Boolean)
 const FORMATS: { value: CheckFormat; label: string }[] = [
-  { value: "exit", label: "Pass/fail by exit code" },
+  { value: "exit", label: "Pass or fail by exit code" },
   { value: "eslint", label: "ESLint JSON" },
   { value: "oxlint", label: "oxlint JSON" },
   { value: "ruff", label: "ruff JSON" },
@@ -16,96 +17,115 @@ const FORMATS: { value: CheckFormat; label: string }[] = [
   { value: "lines", label: "One finding per line (pattern)" },
 ]
 
-const METHOD_TEXT: { key: keyof Omit<Method, "protect">; label: string; off: string }[] = [
-  { key: "gate", label: "Gate: agents cannot finish until the method is satisfied", off: "Agents can finish with failing checks and unverified work." },
-  { key: "ratchet", label: "Ratchet: new problems fail; recorded debt may only go down", off: "New lint problems are reported but do not fail." },
-  { key: "requireVerification", label: "Verification: every touched feature must pass its verifier", off: "Agents can finish without verifying what they changed." },
-  { key: "requireEvidence", label: "Evidence: verifiers must leave something a human can review", off: "A verifier may pass without saving evidence." },
-  { key: "protectConfig", label: "Protection: agents cannot change rules, checks, method, recorded debt or protected paths", off: "Agents could weaken the checks that judge them." },
+const METHOD_TEXT: { key: keyof Omit<Method, "protect">; name: string; help: string; off: string }[] = [
+  { key: "gate", name: "Gate", help: "Agents cannot finish until checks and verification pass.", off: "Agents can finish with failing checks and unverified work." },
+  { key: "ratchet", name: "Ratchet", help: "New problems fail; recorded debt may only go down.", off: "New lint problems will be reported but will no longer fail. Agents can finish with more debt than before." },
+  { key: "requireVerification", name: "Verification", help: "Every touched feature must pass its verifier.", off: "Agents can finish without verifying what they changed." },
+  { key: "requireEvidence", name: "Evidence", help: "Verifiers must leave something you can review.", off: "A verifier may pass without saving evidence." },
+  { key: "protectConfig", name: "Protection", help: "Agents cannot change rules, checks, the method, recorded debt or protected paths.", off: "Agents could weaken the checks that judge them." },
 ]
 
-function MethodCard({ repoId }: { repoId: number }) {
-  const method = usePoll(() => api<Method>(`/api/repos/${repoId}/method`), 0, `method-${repoId}`)
+function MethodCard({ repoId, repoName }: { repoId: number; repoName: string }) {
+  const url = `/api/repos/${repoId}/method`
+  const method = usePoll(() => api<Method>(url), 0, `method-${repoId}`)
+  const { run, note } = useSaveQueue()
+  const [local, setLocal] = useState<Partial<Method>>({})
   const [protect, setProtect] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const m = method.data
-  const save = async (next: Method) => {
-    setError(null)
-    try {
-      await put(`/api/repos/${repoId}/method`, next)
-      setProtect(null)
-      await method.reload()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
+  const [asking, setAsking] = useState<(typeof METHOD_TEXT)[number] | null>(null)
+  if (!method.data) return <ErrorNote error={method.error} />
+  const m = { ...method.data, ...local }
+  const failed = () => { setLocal({}); setProtect(null); void method.reload() }
+  const save = (field: keyof Method, value: Method[keyof Method]) => {
+    setLocal((l) => ({ ...l, [field]: value }))
+    void run(field, async () => {
+      const latest = await api<Method>(url)
+      await put(url, { ...latest, [field]: value })
+    }, failed)
   }
-  const loosened = m ? METHOD_TEXT.filter((t) => !m[t.key]) : []
+  const flip = (t: (typeof METHOD_TEXT)[number], on: boolean) => (on ? save(t.key, true) : setAsking(t))
+  const loosened = METHOD_TEXT.filter((t) => !m[t.key])
   return (
-    <Card title="Method" action={<Badge tone={loosened.length ? "danger" : "success"}>{loosened.length ? `${loosened.length} loosened` : "strict"}</Badge>}>
-      <p className="text-xs text-muted">The method is the same for every repository and agents can never change it. As the owner you can loosen it here; every switch you turn off is shown on the agents' work.</p>
-      {m && (
-        <>
-          <ul className="grid gap-3">
-            {METHOD_TEXT.map((t) => (
-              <li key={t.key} className="grid gap-1">
-                <Switch checked={m[t.key]} onCheckedChange={(on) => void save({ ...m, [t.key]: on })} label={t.label} />
-                {!m[t.key] && <span className="pl-13 text-xs text-danger">{t.off}</span>}
-              </li>
-            ))}
-          </ul>
-          <Textarea label="Protected paths (agents may not touch them at all)" rows={3} value={protect ?? (m.protect ?? []).join("\n")} onChange={(e) => setProtect(e.target.value)} hint="One glob per line, e.g. src/billing/** or migrations/**. Rule tasks cannot touch them either." />
-          {protect !== null && <Button variant="secondary" size="sm" onClick={() => void save({ ...m, protect: toLines(protect) })}>Save protected paths</Button>}
-        </>
-      )}
-      <ErrorNote error={error ?? method.error} />
+    <Card flush title="The method" action={<Badge tone={loosened.length ? "danger" : "success"}>{loosened.length ? `${loosened.length} loosened` : "strict"}</Badge>}>
+      {METHOD_TEXT.map((t) => (
+        <SettingRow key={t.key} name={t.name} help={m[t.key] ? t.help : <span className="text-danger">{t.off}</span>} aside={note(t.key)}>
+          <Switch label={t.name} labelHidden checked={m[t.key]} onCheckedChange={(on) => flip(t, on)} />
+        </SettingRow>
+      ))}
+      <SettingRow name="Protected paths" help="Agents may not touch them at all. One glob per line; saves when you leave the field." aside={note("protect")}>
+        <Textarea label="Protected paths" rows={3} value={protect ?? (m.protect ?? []).join("\n")} onChange={(e) => setProtect(e.target.value)} onBlur={() => { if (protect !== null) save("protect", toLines(protect)) }} placeholder="src/billing/**" />
+      </SettingRow>
+      <Dialog open={asking !== null} onClose={() => setAsking(null)} title="Loosen the method?">
+        {asking && (
+          <div className="grid gap-4">
+            <p className="text-title">Turn off the {asking.name.toLowerCase()} for {repoName}?</p>
+            <p className="text-muted">{asking.off} Every agent task will show that the {asking.name.toLowerCase()} is off.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="ghost" onClick={() => setAsking(null)}>Keep it on</Button>
+              <Button variant="secondary" className="border-danger/60 text-danger" onClick={() => { save(asking.key, false); setAsking(null) }}>Turn off the {asking.name.toLowerCase()}</Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
     </Card>
   )
 }
 
-function ChecksEditor({ checks, onChange }: { checks: Check[]; onChange: (c: Check[]) => void }) {
-  const set = (i: number, patch: Partial<Check>) => onChange(checks.map((c, j) => (j === i ? { ...c, ...patch } : c)))
+function ChecksEditor({ checks, notes, saved, onChange }: { checks: Check[]; notes: Record<string, string>; saved: ReactNode; onChange: (c: Check[], now: boolean) => void }) {
+  const set = (i: number, patch: Partial<Check>, now: boolean) => onChange(checks.map((c, j) => (j === i ? { ...c, ...patch } : c)), now)
   return (
     <div className="grid gap-3">
-      {checks.length === 0 && <p className="text-sm text-muted">No checks yet. Add the tools your team already uses: linters, type checkers, scripts.</p>}
+      {checks.length === 0 && <p className="text-muted">No checks yet. Add the tools your team already uses: linters, type checkers, scripts.</p>}
       {checks.map((c, i) => (
         <div key={i} className="grid gap-3 border border-line bg-bg p-3">
           <div className="grid gap-3 md:grid-cols-[160px_1fr_240px]">
-            <Input label="Name" value={c.name} onChange={(e) => set(i, { name: e.target.value })} />
-            <Input label="Command" value={c.command} onChange={(e) => set(i, { command: e.target.value })} className="[&_input]:text-xs" />
-            <Select label="Output" value={c.format} onChange={(e) => set(i, { format: e.target.value as CheckFormat })} options={FORMATS} />
+            <Input label="Name" value={c.name} onChange={(e) => set(i, { name: e.target.value }, false)} onBlur={() => onChange(checks, true)} />
+            <Input label="Command" value={c.command} onChange={(e) => set(i, { command: e.target.value }, false)} onBlur={() => onChange(checks, true)} />
+            <Select label="Output" value={c.format} onChange={(e) => set(i, { format: e.target.value as CheckFormat }, true)} options={FORMATS} />
           </div>
-          {c.format === "lines" && <Input label="Pattern" value={c.pattern ?? ""} onChange={(e) => set(i, { pattern: e.target.value })} hint="A regular expression with named groups file, line, message and optionally rule." className="[&_input]:text-xs" />}
+          {c.format === "lines" && <Input label="Pattern" value={c.pattern ?? ""} onChange={(e) => set(i, { pattern: e.target.value }, false)} onBlur={() => onChange(checks, true)} hint="A regular expression with named groups file, line, message and optionally rule." />}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {c.format !== "exit" ? <Switch checked={c.ratchet !== false} onCheckedChange={(on) => set(i, { ratchet: on })} label="Ratchet (record existing findings as debt; only new ones fail)" /> : <span className="text-xs text-muted">Fails when the command exits with an error.</span>}
-            <Button variant="ghost" size="sm" onClick={() => onChange(checks.filter((_, j) => j !== i))}>Remove</Button>
+            {c.format !== "exit" ? <Switch checked={c.ratchet !== false} onCheckedChange={(on) => set(i, { ratchet: on }, true)} label="Ratchet (record existing findings as debt; only new ones fail)" /> : <span className="text-label text-muted">Fails when the command exits with an error.</span>}
+            <span className="flex items-center gap-3">
+              {notes[`check:${i}`] ? <span role="status" className="text-label text-spark">Not saved yet: {notes[`check:${i}`]}</span> : null}
+              <Button variant="ghost" size="sm" onClick={() => onChange(checks.filter((_, j) => j !== i), true)}>Remove</Button>
+            </span>
           </div>
         </div>
       ))}
-      <Button variant="ghost" size="sm" onClick={() => onChange([...checks, { name: `check-${checks.length + 1}`, command: "", format: "exit" }])}>Add a check</Button>
+      <div className="flex items-center gap-3">
+        <Button className="justify-self-start" variant="ghost" size="sm" onClick={() => onChange([...checks, { name: "", command: "", format: "exit" }], false)}>Add a check</Button>
+        {saved}
+      </div>
     </div>
   )
 }
 
-function VerifiersEditor({ verifiers, onChange }: { verifiers: Verifier[]; onChange: (v: Verifier[]) => void }) {
-  const set = (i: number, next: Verifier) => onChange(verifiers.map((v, j) => (j === i ? next : v)))
+function VerifiersEditor({ verifiers, notes, saved, onChange }: { verifiers: Verifier[]; notes: Record<string, string>; saved: ReactNode; onChange: (v: Verifier[], now: boolean) => void }) {
+  const set = (i: number, next: Verifier, now: boolean) => onChange(verifiers.map((v, j) => (j === i ? next : v)), now)
   return (
     <div className="grid gap-3">
-      {verifiers.length === 0 && <p className="text-sm text-muted">No verifiers yet. Agents cannot prove their work until there is one.</p>}
+      {verifiers.length === 0 && <p className="text-muted">No verifiers yet. Agents cannot prove their work until there is one.</p>}
       {verifiers.map((v, i) => (
         <div key={i} className="grid gap-3 border border-line bg-bg p-3">
           <div className="grid gap-3 md:grid-cols-[160px_220px_1fr]">
-            <Input label="Name" value={v.name} onChange={(e) => set(i, { ...v, name: e.target.value })} />
-            <Select label="Kind" value={v.kind} onChange={(e) => set(i, e.target.value === "browser" ? { name: v.name, kind: "browser" } : { name: v.name, kind: "command", command: "" })} options={[{ value: "browser", label: "Browser" }, { value: "command", label: "Command" }]} />
-            {v.kind === "command" ? <Input label="Command" value={v.command} onChange={(e) => set(i, { ...v, command: e.target.value })} className="[&_input]:text-xs" /> : <p className="self-end pb-2.5 text-xs text-muted">Opens each feature's page on the dev server, follows its steps, records video and screenshots, flags console errors and phone overflow.</p>}
+            <Input label="Name" value={v.name} onChange={(e) => set(i, { ...v, name: e.target.value }, false)} onBlur={() => onChange(verifiers, true)} />
+            <Select label="Kind" value={v.kind} onChange={(e) => set(i, e.target.value === "browser" ? { name: v.name, kind: "browser" } : { name: v.name, kind: "command", command: "" }, true)} options={[{ value: "browser", label: "Browser" }, { value: "command", label: "Command" }]} />
+            {v.kind === "command" ? <Input label="Command" value={v.command} onChange={(e) => set(i, { ...v, command: e.target.value }, false)} onBlur={() => onChange(verifiers, true)} /> : <p className="self-end pb-2.5 text-label text-muted">Opens each feature's page on the dev server, follows its steps, records video and screenshots, flags console errors and phone overflow.</p>}
           </div>
-          {v.kind === "command" && <p className="text-xs text-muted">Gets FORGE_FEATURE_ID, FORGE_FEATURE (JSON), FORGE_EVIDENCE_DIR and FORGE_DEV_URL. Exit 0 passes. Save evidence (video, screenshots, terminal recordings, request/response logs) into FORGE_EVIDENCE_DIR.</p>}
+          {v.kind === "command" && <p className="text-label text-muted">Gets FORGE_FEATURE_ID, FORGE_FEATURE (JSON), FORGE_EVIDENCE_DIR and FORGE_DEV_URL. Exit 0 passes. Save evidence (video, screenshots, terminal recordings, request and response logs) into FORGE_EVIDENCE_DIR.</p>}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {v.kind === "command" ? <Switch checked={Boolean(v.server)} onCheckedChange={(on) => set(i, { ...v, server: on })} label="Start the dev server first" /> : <span />}
-            <Button variant="ghost" size="sm" onClick={() => onChange(verifiers.filter((_, j) => j !== i))}>Remove</Button>
+            {v.kind === "command" ? <Switch checked={Boolean(v.server)} onCheckedChange={(on) => set(i, { ...v, server: on }, true)} label="Start the dev server first" /> : <span />}
+            <span className="flex items-center gap-3">
+              {notes[`verifier:${i}`] ? <span role="status" className="text-label text-spark">Not saved yet: {notes[`verifier:${i}`]}</span> : null}
+              <Button variant="ghost" size="sm" onClick={() => onChange(verifiers.filter((_, j) => j !== i), true)}>Remove</Button>
+            </span>
           </div>
         </div>
       ))}
-      <Button variant="ghost" size="sm" onClick={() => onChange([...verifiers, { name: verifiers.length ? `verifier-${verifiers.length + 1}` : "browser", kind: verifiers.length ? "command" : "browser", ...(verifiers.length ? { command: "" } : {}) } as Verifier])}>Add a verifier</Button>
+      <div className="flex items-center gap-3">
+        <Button variant="ghost" size="sm" onClick={() => onChange([...verifiers, (verifiers.length ? { name: "", kind: "command", command: "" } : { name: "browser", kind: "browser" }) as Verifier], false)}>Add a verifier</Button>
+        {saved}
+      </div>
     </div>
   )
 }
@@ -124,17 +144,10 @@ function Presets({ repoId, onApplied }: { repoId: number; onApplied: (job: strin
   }
   return (
     <Card title="Presets">
-      <p className="text-xs text-muted">Optional starting points. Applying one copies its files and adds its checks; it never overwrites yours, and from then on the copy is yours to change.</p>
-      <ul className="grid gap-3">
-        {(presets.data ?? []).map((p) => (
-          <li key={p.name} className="grid gap-2 border border-line bg-bg p-3">
-            <span className="text-sm font-bold">{p.name}</span>
-            <span className="text-xs text-muted">{p.description}</span>
-            {p.files.length > 0 && <span className="text-xs text-muted">Copies {p.files.join(", ")}{p.install ? ` · installs: ${p.install}` : ""}</span>}
-            <Button variant="ghost" size="sm" onClick={() => void apply(p.name)}>Copy into this repository</Button>
-          </li>
-        ))}
-      </ul>
+      <p className="text-muted">Optional starting points. Applying one copies its files and adds its checks; it never overwrites yours, and from then on the copy is yours to change.</p>
+      <List label="Presets">
+        {(presets.data ?? []).map((p) => <ListRow key={p.name} title={p.name} meta={[p.description, p.files.length ? `copies ${p.files.join(", ")}` : null, p.install ? `installs ${p.install}` : null].filter(Boolean).join(". ")} actions={<Button variant="ghost" size="sm" onClick={() => void apply(p.name)}>Copy into this repository</Button>} />)}
+      </List>
       <ErrorNote error={error ?? presets.error} />
     </Card>
   )
@@ -211,27 +224,30 @@ function TeamCard({ repoId }: { repoId: number }) {
 }
 
 export function RepoSettings({ repo, reload }: RepoProps) {
-  const config = usePoll(() => (repo.stats?.initialized ? api<ForgeConfig>(`/api/repos/${repo.id}/config`) : Promise.resolve(null)), 0, `config-${repo.id}`)
+  const url = `/api/repos/${repo.id}/config`
+  const config = usePoll(() => (repo.stats?.initialized ? api<ForgeConfig>(url) : Promise.resolve(null)), 0, `config-${repo.id}`)
   const [draft, setDraft] = useState<ForgeConfig | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
+  const latest = useRef<ForgeConfig | null>(null)
+  const { run, note } = useSaveQueue()
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [jobId, setJobId] = useState<string | null>(null)
   const c = draft ?? config.data
-  const dirty = draft !== null
-  const edit = (next: ForgeConfig) => { setDraft(next); setSaved(false) }
-  const save = async () => {
-    if (!draft) return
-    setError(null)
-    try {
-      await put(`/api/repos/${repo.id}/config`, draft)
-      setDraft(null)
-      setSaved(true)
-      await config.reload()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
+  latest.current = c
+  const gaps = c ? missing(c) : {}
+  const persist = (key: keyof ForgeConfig) => {
+    const value = latest.current?.[key]
+    if ((key === "checks" || key === "verifiers") && latest.current && Object.keys(missing(latest.current)).some((k) => k.startsWith(key === "checks" ? "check:" : "verifier:"))) return
+    void run(key, async () => {
+      const fresh = await api<ForgeConfig>(url)
+      await put(url, { ...fresh, [key]: value })
+    }, () => { setDraft(null); void config.reload() })
   }
+  const edit = (key: keyof ForgeConfig, next: ForgeConfig, now: boolean) => {
+    setDraft(next)
+    latest.current = next
+    if (now) persist(key)
+  }
+  const blur = (key: keyof ForgeConfig) => () => persist(key)
   const remove = async () => {
     await del(`/api/repos/${repo.id}`)
     reload()
@@ -247,69 +263,83 @@ export function RepoSettings({ repo, reload }: RepoProps) {
   const setViewport = (v: "desktop" | "phone", on: boolean) => {
     if (!c) return
     const next = on ? [...new Set([...viewports, v])] : viewports.filter((x) => x !== v)
-    edit({ ...c, browser: { ...c.browser, viewports: next.length ? next : ["desktop"] } })
+    edit("browser", { ...c, browser: { ...c.browser, viewports: next.length ? next : ["desktop"] } }, true)
   }
   const auth = c?.browser?.auth ?? { loginPath: "/login", emailEnv: "TEST_USER_EMAIL", passwordEnv: "TEST_USER_PASSWORD" }
   const envLines = Object.entries(c?.worktree?.env ?? {}).map(([k, v]) => `${k}=${v}`).join("\n")
 
   return (
     <div className="grid max-w-5xl gap-6">
-      {repo.stats?.initialized && <MethodCard repoId={repo.id} />}
+      <p className="text-muted">Every setting saves when you change it. Text saves when you leave the field.</p>
+      {repo.stats?.initialized && <MethodCard repoId={repo.id} repoName={repo.name} />}
       {repo.team && <TeamCard repoId={repo.id} />}
       {legacy && (
         <Card title="Upgrade needed">
-          <p className="text-sm text-muted">This repository's forge.json is in the old format. Update the forge setup below: your checks, rules and settings are kept.</p>
+          <p className="text-muted">This repository's forge.json is in the old format. Update the forge setup below: your checks, rules and settings are kept.</p>
         </Card>
       )}
       {c && !legacy && (
-        <form className="grid gap-6" onSubmit={(e) => { e.preventDefault(); void save() }}>
-          <Card title="Checks" action={<span className="text-xs text-muted">your tools, your rules</span>}>
-            <ChecksEditor checks={c.checks} onChange={(checks) => edit({ ...c, checks })} />
+        <>
+          <Card title="Checks" action={<span className="text-label text-muted">your tools, your rules</span>}>
+            <ChecksEditor checks={c.checks} notes={gaps} saved={note("checks")} onChange={(checks, now) => edit("checks", { ...c, checks }, now)} />
           </Card>
-          <Card title="Verifiers" action={<span className="text-xs text-muted">how agents prove their work</span>}>
-            <VerifiersEditor verifiers={c.verifiers} onChange={(verifiers) => edit({ ...c, verifiers })} />
+          <Card title="Verifiers" action={<span className="text-label text-muted">how agents prove their work</span>}>
+            <VerifiersEditor verifiers={c.verifiers} notes={gaps} saved={note("verifiers")} onChange={(verifiers, now) => edit("verifiers", { ...c, verifiers }, now)} />
           </Card>
-          <Card title="Dev server and features">
-            <div className="grid gap-4 md:grid-cols-2">
-              <Input label="Dev server command" value={c.dev?.command ?? ""} onChange={(e) => edit({ ...c, dev: { command: e.target.value, url: c.dev?.url ?? "" } })} hint="Empty if the app has no dev server." />
-              <Input label="Dev server URL" value={c.dev?.url ?? ""} onChange={(e) => edit({ ...c, dev: { command: c.dev?.command ?? "", url: e.target.value } })} hint="Give every checkout its own port." />
-              <Select label="Find features automatically" value={c.features?.discover ?? ""} onChange={(e) => edit({ ...c, features: { ...c.features, discover: (e.target.value || null) as "next-app-router" | null } })} options={[{ value: "", label: "No, I list them in features.json" }, { value: "next-app-router", label: "Next.js app router pages" }]} />
-              <Select label="Which features a change touches" value={c.features?.trace ?? ""} onChange={(e) => edit({ ...c, features: { ...c.features, trace: (e.target.value || null) as "ts-imports" | null } })} options={[{ value: "", label: "Files listed on each feature" }, { value: "ts-imports", label: "Follow TypeScript/JavaScript imports" }]} />
-            </div>
+          <Card flush title="Dev server and features">
+            <SettingRow name="Dev server command" help="Empty if the app has no dev server." aside={note("dev")}>
+              <Input label="Dev server command" value={c.dev?.command ?? ""} onChange={(e) => edit("dev", { ...c, dev: { command: e.target.value, url: c.dev?.url ?? "" } }, false)} onBlur={blur("dev")} />
+            </SettingRow>
+            <SettingRow name="Dev server address" help="Give every checkout its own port.">
+              <Input label="Dev server URL" value={c.dev?.url ?? ""} onChange={(e) => edit("dev", { ...c, dev: { command: c.dev?.command ?? "", url: e.target.value } }, false)} onBlur={blur("dev")} />
+            </SettingRow>
+            <SettingRow name="Find features automatically" aside={note("features")}>
+              <Select label="Find features automatically" value={c.features?.discover ?? ""} onChange={(e) => edit("features", { ...c, features: { ...c.features, discover: (e.target.value || null) as "next-app-router" | null } }, true)} options={[{ value: "", label: "No, I list them in features.json" }, { value: "next-app-router", label: "Next.js app router pages" }]} />
+            </SettingRow>
+            <SettingRow name="Which features a change touches">
+              <Select label="Which features a change touches" value={c.features?.trace ?? ""} onChange={(e) => edit("features", { ...c, features: { ...c.features, trace: (e.target.value || null) as "ts-imports" | null } }, true)} options={[{ value: "", label: "Files listed on each feature" }, { value: "ts-imports", label: "Follow TypeScript and JavaScript imports" }]} />
+            </SettingRow>
           </Card>
           {hasBrowser && (
-            <Card title="Browser verifier">
-              <div className="flex flex-wrap gap-6">
-                <Switch checked={viewports.includes("desktop")} onCheckedChange={(on) => setViewport("desktop", on)} label="Desktop" />
-                <Switch checked={viewports.includes("phone")} onCheckedChange={(on) => setViewport("phone", on)} label="Phone (fails on sideways overflow)" />
-              </div>
-              <div className="grid gap-4 md:grid-cols-3">
-                <Input label="Login path" value={auth.loginPath} onChange={(e) => edit({ ...c, browser: { ...c.browser, auth: { ...auth, loginPath: e.target.value } } })} />
-                <Input label="Email variable" value={auth.emailEnv} onChange={(e) => edit({ ...c, browser: { ...c.browser, auth: { ...auth, emailEnv: e.target.value } } })} />
-                <Input label="Password variable" value={auth.passwordEnv} onChange={(e) => edit({ ...c, browser: { ...c.browser, auth: { ...auth, passwordEnv: e.target.value } } })} />
-              </div>
-              <Textarea label="Ignore console errors" rows={2} value={(c.browser?.ignoreConsole ?? []).join("\n")} onChange={(e) => edit({ ...c, browser: { ...c.browser, ignoreConsole: toLines(e.target.value) } })} hint="Regular expressions for third-party noise, one per line." />
+            <Card flush title="Browser checks">
+              <SettingRow name="Desktop" help="Verify at desktop width." aside={note("browser")}>
+                <Switch label="Desktop" labelHidden checked={viewports.includes("desktop")} onCheckedChange={(on) => setViewport("desktop", on)} />
+              </SettingRow>
+              <SettingRow name="Phone checks" help="Also verify at phone width; sideways overflow fails.">
+                <Switch label="Phone checks" labelHidden checked={viewports.includes("phone")} onCheckedChange={(on) => setViewport("phone", on)} />
+              </SettingRow>
+              <SettingRow name="Sign-in" help="Where the test user signs in, and the variables holding its email and password.">
+                <div className="grid gap-3 md:grid-cols-3">
+                  <Input label="Login path" value={auth.loginPath} onChange={(e) => edit("browser", { ...c, browser: { ...c.browser, auth: { ...auth, loginPath: e.target.value } } }, false)} onBlur={blur("browser")} />
+                  <Input label="Email variable" value={auth.emailEnv} onChange={(e) => edit("browser", { ...c, browser: { ...c.browser, auth: { ...auth, emailEnv: e.target.value } } }, false)} onBlur={blur("browser")} />
+                  <Input label="Password variable" value={auth.passwordEnv} onChange={(e) => edit("browser", { ...c, browser: { ...c.browser, auth: { ...auth, passwordEnv: e.target.value } } }, false)} onBlur={blur("browser")} />
+                </div>
+              </SettingRow>
+              <SettingRow name="Ignore console errors" help="Regular expressions for third-party noise, one per line.">
+                <Textarea label="Ignore console errors" rows={2} value={(c.browser?.ignoreConsole ?? []).join("\n")} onChange={(e) => edit("browser", { ...c, browser: { ...c.browser, ignoreConsole: toLines(e.target.value) } }, false)} onBlur={blur("browser")} />
+              </SettingRow>
             </Card>
           )}
-          <Card title="Agents">
-            <Textarea label="Instructions for every agent task" rows={4} value={c.agent?.instructions ?? ""} onChange={(e) => edit({ ...c, agent: { ...c.agent, instructions: e.target.value } })} hint="Added to every task here; they override conflicting rules in AGENTS.md or CLAUDE.md." />
-            <div className="grid gap-4 md:grid-cols-2">
-              <Input label="Worktree setup command" value={c.worktree?.setup ?? ""} onChange={(e) => edit({ ...c, worktree: { ...c.worktree, setup: e.target.value } })} hint="Runs in each new task worktree (FORGE_TASK, FORGE_WORKTREE, FORGE_DEV_PORT), e.g. create a database copy." className="[&_input]:text-xs" />
-              <Input label="Worktree teardown command" value={c.worktree?.teardown ?? ""} onChange={(e) => edit({ ...c, worktree: { ...c.worktree, teardown: e.target.value } })} hint="Runs when a task is merged or discarded." className="[&_input]:text-xs" />
-              <Textarea label="Extra variables for agents" rows={2} value={envLines} onChange={(e) => edit({ ...c, worktree: { ...c.worktree, env: Object.fromEntries(toLines(e.target.value).map((l) => [l.split("=")[0]!.trim(), l.slice(l.indexOf("=") + 1).trim()]).filter(([k]) => k)) } })} hint="KEY=value per line; {port} and {task} are filled in, e.g. E2E_PORT={port}." className="md:col-span-2" />
-            </div>
+          <Card flush title="Agents in this repository">
+            <SettingRow name="Instructions for every task" help="Added to every task here; they override conflicting rules in AGENTS.md or CLAUDE.md." aside={note("agent")}>
+              <Textarea label="Instructions for every agent task" rows={4} value={c.agent?.instructions ?? ""} onChange={(e) => edit("agent", { ...c, agent: { ...c.agent, instructions: e.target.value } }, false)} onBlur={blur("agent")} />
+            </SettingRow>
+            <SettingRow name="Worktree setup" help="Runs in each new task worktree (FORGE_TASK, FORGE_WORKTREE, FORGE_DEV_PORT), for example to create a database copy." aside={note("worktree")}>
+              <Input label="Worktree setup command" value={c.worktree?.setup ?? ""} onChange={(e) => edit("worktree", { ...c, worktree: { ...c.worktree, setup: e.target.value } }, false)} onBlur={blur("worktree")} />
+            </SettingRow>
+            <SettingRow name="Worktree teardown" help="Runs when a task is merged or discarded.">
+              <Input label="Worktree teardown command" value={c.worktree?.teardown ?? ""} onChange={(e) => edit("worktree", { ...c, worktree: { ...c.worktree, teardown: e.target.value } }, false)} onBlur={blur("worktree")} />
+            </SettingRow>
+            <SettingRow name="Extra variables" help="KEY=value per line; {port} and {task} are filled in, for example E2E_PORT={port}.">
+              <Textarea label="Extra variables for agents" rows={2} value={envLines} onChange={(e) => edit("worktree", { ...c, worktree: { ...c.worktree, env: Object.fromEntries(toLines(e.target.value).map((l) => [l.split("=")[0]!.trim(), l.slice(l.indexOf("=") + 1).trim()]).filter(([k]) => k)) } }, false)} onBlur={blur("worktree")} />
+            </SettingRow>
           </Card>
-          <ErrorNote error={error ?? config.error} />
-          <div className="flex items-center gap-3">
-            <Button type="submit" lit={dirty} disabled={!dirty}>Save settings</Button>
-            {saved && <span role="status" className="text-sm text-success">Saved</span>}
-            {dirty && <Button variant="ghost" onClick={() => setDraft(null)}>Discard</Button>}
-          </div>
-        </form>
+          <ErrorNote error={config.error} />
+          <Presets repoId={repo.id} onApplied={(job) => { setJobId(job); setDraft(null); void config.reload() }} />
+        </>
       )}
-      {c && !legacy && <Presets repoId={repo.id} onApplied={(job) => { setJobId(job); void config.reload() }} />}
       <Card title="Maintenance">
-        <p className="text-sm text-muted">Update brings this repository's forge setup to the current version (format, agent skill, missing features). Your checks, rules, method, features and debt are kept.</p>
+        <p className="text-muted">Update brings this repository's forge setup to the current version (format, agent skill, missing features). Your checks, rules, method, features and debt are kept.</p>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => void update()}>Update forge setup</Button>
           {!confirmRemove ? (
@@ -321,10 +351,9 @@ export function RepoSettings({ repo, reload }: RepoProps) {
             </>
           )}
         </div>
-        <p className="text-xs text-muted">Removing only unregisters the repository here. Nothing in the repository is deleted.</p>
-        {jobId && <JobLog id={jobId} height="h-48" onDone={() => { void config.reload(); reload() }} />}
+        <p className="text-label text-muted">Removing only unregisters the repository here. Nothing in the repository is deleted.</p>
+        {jobId && <JobLog id={jobId} height="h-48" onDone={() => { setDraft(null); void config.reload(); reload() }} />}
       </Card>
     </div>
   )
 }
-
