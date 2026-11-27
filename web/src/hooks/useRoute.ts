@@ -6,6 +6,7 @@ export type Route =
   | { page: "settings" }
   | { page: "pyre" }
   | { page: "home" }
+  | { page: "chat"; id: string }
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent)
@@ -13,6 +14,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === "inbox") return { page: "inbox" }
   if (parts[0] === "settings") return { page: "settings" }
   if (parts[0] === "pyre") return { page: "pyre" }
+  if (parts[0] === "c" && parts[1]) return { page: "chat", id: parts[1] }
   return { page: "home" }
 }
 
@@ -21,6 +23,7 @@ export const href = {
   inbox: "#/inbox",
   settings: "#/settings",
   pyre: "#/pyre",
+  chat: (id: string) => `#/c/${encodeURIComponent(id)}`,
 }
 
 export function useRoute(): Route {

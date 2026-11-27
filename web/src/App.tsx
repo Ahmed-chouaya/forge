@@ -1,15 +1,16 @@
 import { useState } from "react"
 import { AppShell, Button, Dialog, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
-import { api, post, type Job, type Models, type Repo } from "./api"
+import { api, post, type ChatSummary, type Job, type Models, type Repo } from "./api"
 import { ModelPicker } from "./ui/ModelPicker"
 import { usePoll } from "./hooks/usePoll"
 import { href, useRoute } from "./hooks/useRoute"
-import { ErrorNote, Empty, PageTitle } from "./ui/bits"
+import { ErrorNote, Empty } from "./ui/bits"
 import { RepoView } from "./views/RepoView"
 import { Inbox, inboxItems } from "./views/Inbox"
 import { AppSettings } from "./views/AppSettings"
 import { Login } from "./views/Login"
 import { PyreGallery } from "./views/PyreGallery"
+import { ChatHome, ORCHESTRATOR } from "./views/Chat"
 
 function AddRepo({ open, onClose, onAdded }: { open: boolean; onClose: () => void; onAdded: (id: number) => void }) {
   const [path, setPath] = useState("")
@@ -83,45 +84,30 @@ function NewProject({ open, onClose, onCreated }: { open: boolean; onClose: () =
   )
 }
 
-function Home({ repos, onAdd, onNew }: { repos: Repo[] | null; onAdd: () => void; onNew: () => void }) {
-  return (
-    <div className="grid max-w-3xl gap-8">
-      <PageTitle eyebrow="Quality environment for AI coding agents" title="Forge" />
-      <p className="max-w-[62ch] text-sm text-muted">
-        Agents write the code. Forge makes the codebase keep them honest: a lint ratchet that only lets debt go down, real-browser verification with screenshots and video, a stop hook that will not let an agent finish unverified work, and rules made from your corrections.
-      </p>
-      {repos && repos.length === 0 ? (
-        <div className="grid gap-4">
-          <Empty>No repositories yet.</Empty>
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={onNew}>Start a new project</Button>
-            <Button variant="secondary" onClick={onAdd}>Add an existing repository</Button>
-          </div>
-        </div>
-      ) : (
-        <div className="grid gap-4">
-          <p className="text-sm text-muted">Pick a repository on the left, or start a new project from a brief: a team of agents plans it, builds it, verifies it and reports to you.</p>
-          <Button variant="secondary" className="justify-self-start" onClick={onNew}>New project</Button>
-        </div>
-      )}
-    </div>
-  )
-}
-
 export function App() {
   const route = useRoute()
   const [adding, setAdding] = useState(false)
   const [creating, setCreating] = useState(false)
   const repos = usePoll(() => api<Repo[]>("/api/repos"), 5000, "repos")
   const jobs = usePoll(() => api<Job[]>("/api/jobs"), 3000, "jobs")
+  const chats = usePoll(() => api<ChatSummary[]>("/api/chats"), 4000, "chats")
   const schedules = usePoll(() => api<Parameters<typeof inboxItems>[2]>("/api/schedules"), 15000, "schedules")
   const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? [], schedules.data ?? []).length
   if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
   const running = (root: string) => (jobs.data ?? []).some((j) => j.repo === root && j.status === "running")
   const repoGlyph = (r: Repo) => (running(r.root) || r.team?.running ? "building" : !r.stats?.lastRun ? "idle" : r.stats.lastRun.ok ? "done" : "stuck")
 
+  const working = (jobs.data ?? []).filter((j) => j.status === "running").length
   const sidebar = (
     <>
+      <Button variant="secondary" size="sm" className="mx-3" onClick={() => { location.hash = "#/" }}>New chat</Button>
+      {(chats.data ?? []).length > 0 && (
+        <SidebarSection label={`Chats with the ${ORCHESTRATOR}`} className="max-h-60 overflow-y-auto">
+          {(chats.data ?? []).slice(0, 12).map((c) => (
+            <SidebarLink key={c.id} href={href.chat(c.id)} active={route.page === "chat" && route.id === c.id} glyph={c.busy ? "thinking" : undefined}>{c.title}</SidebarLink>
+          ))}
+        </SidebarSection>
+      )}
       <SidebarSection label="Main">
         <SidebarLink href={href.inbox} active={route.page === "inbox"} trailing={inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Inbox</SidebarLink>
         <SidebarLink href={href.settings} active={route.page === "settings"}>App settings</SidebarLink>
@@ -154,7 +140,7 @@ export function App() {
         ) : route.page === "pyre" ? (
           <PyreGallery />
         ) : (
-          <Home repos={repos.data} onAdd={() => setAdding(true)} onNew={() => setCreating(true)} />
+          <ChatHome id={route.page === "chat" ? route.id : undefined} inboxCount={inboxCount} working={working} />
         )}
     </AppShell>
       <NewProject open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); void repos.reload(); location.hash = href.repo(id, "team") }} />

@@ -2,6 +2,7 @@ mod auth;
 mod jobs;
 mod keys;
 mod mine;
+mod orchestrator;
 mod runtime;
 mod sched;
 mod store;
@@ -841,6 +842,94 @@ async fn team_chat(UrlPath(id): UrlPath<usize>, Json(body): Json<ChatMessage>) -
     Ok(Json(json!({ "ok": true })))
 }
 
+
+fn attachments(ids: &[String]) -> Result<Vec<team::Attachment>, ApiError> {
+    ids.iter().map(|f| team::find_upload(f).ok_or(ApiError(StatusCode::BAD_REQUEST, format!("unknown attachment {f}: upload it again")))).collect()
+}
+
+async fn list_threads() -> ApiResult {
+    let list: Vec<Value> = orchestrator::threads().iter().map(|t| json!({ "id": t.id, "title": t.title, "updated": t.messages.last().map(|m| m.at).unwrap_or(t.created), "busy": t.job.is_some() || t.messages.last().is_some_and(|m| m.by == "owner") })).collect();
+    Ok(Json(json!(list)))
+}
+
+#[derive(Deserialize)]
+struct NewThread {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    files: Vec<String>,
+}
+
+async fn create_thread(Json(body): Json<NewThread>) -> ApiResult {
+    let t = orchestrator::create_thread(&body.text, &body.model, attachments(&body.files)?)?;
+    Ok(Json(json!({ "id": t.id })))
+}
+
+async fn get_thread(State(jobs): State<SharedJobs>, UrlPath(tid): UrlPath<String>) -> ApiResult {
+    let t = orchestrator::load_thread(&tid).ok_or(ApiError(StatusCode::NOT_FOUND, "that chat does not exist".into()))?;
+    Ok(Json(orchestrator::view(&jobs, &t)))
+}
+
+async fn thread_message(UrlPath(tid): UrlPath<String>, Json(body): Json<ChatMessage>) -> ApiResult {
+    orchestrator::owner_says(&tid, &body.text, attachments(&body.files)?)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ThreadPatch {
+    model: String,
+}
+
+async fn update_thread(UrlPath(tid): UrlPath<String>, Json(p): Json<ThreadPatch>) -> ApiResult {
+    if !p.model.is_empty() && !runtime::valid(&runtime::resolve(&p.model)) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown model {}", p.model)));
+    }
+    orchestrator::with_thread(&tid, |t| {
+        t.model = p.model.clone();
+        Ok(())
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct IdeaAction {
+    repo: usize,
+    idea: String,
+    action: String,
+}
+
+/// A button on a card: plan, research or drop a backlog idea without waiting for the orchestrator.
+async fn thread_act(State(jobs): State<SharedJobs>, UrlPath(tid): UrlPath<String>, Json(a): Json<IdeaAction>) -> ApiResult {
+    let root = root_str(&repo(a.repo)?);
+    let name = Path::new(&root).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let (note, card) = match a.action.as_str() {
+        "plan" => {
+            let i = orchestrator::plan_idea(&root, &a.idea)?;
+            (format!("You chose to plan {}. The {name} lead is adding the tasks.", i.id), Some(orchestrator::Card { kind: "plan".into(), repo: root.clone(), idea: Some(i.id), title: i.title, note: String::new() }))
+        }
+        "research" => {
+            let id = orchestrator::start_research(&jobs, &root, "", Some(&a.idea), Some(&tid))?;
+            (format!("You chose to research {id} first. A read-only agent is on it (up to ${:.0}).", orchestrator::RESEARCH_CAP_USD), None)
+        }
+        "drop" => {
+            orchestrator::drop_idea(&root, &a.idea)?;
+            (format!("You dropped {} from the {name} backlog.", a.idea), None)
+        }
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "action must be plan, research or drop".into())),
+    };
+    orchestrator::with_thread(&tid, |t| {
+        t.messages.push(orchestrator::Message { by: "forge".into(), text: note.clone(), at: store::now_secs(), files: vec![], cards: card.into_iter().collect() });
+        Ok(())
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn get_backlog(UrlPath(id): UrlPath<usize>) -> ApiResult {
+    Ok(Json(json!(orchestrator::load_backlog(&root_str(&repo(id)?)))))
+}
+
 #[derive(Deserialize)]
 struct UploadQuery {
     name: String,
@@ -1034,6 +1123,11 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/team/keys/{name}", post(set_key))
         .route("/api/repos/{id}/team/decisions/{did}", post(answer_decision))
         .route("/api/repos/{id}/team/tasks/{tid}", post(task_action))
+        .route("/api/chats", get(list_threads).post(create_thread))
+        .route("/api/chats/{tid}", get(get_thread).put(update_thread))
+        .route("/api/chats/{tid}/messages", post(thread_message))
+        .route("/api/chats/{tid}/act", post(thread_act))
+        .route("/api/repos/{id}/backlog", get(get_backlog))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
@@ -1062,6 +1156,7 @@ async fn main() -> anyhow::Result<()> {
     let jobs = Jobs::load();
     sched::spawn_loop(jobs.clone());
     team::spawn_loop(jobs.clone());
+    orchestrator::spawn_loop(jobs.clone());
     axum::serve(listener, router(jobs).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

@@ -374,7 +374,7 @@ fn all_running() -> Vec<String> {
 }
 
 impl Team {
-    fn event(&mut self, text: impl Into<String>, job: Option<&str>) {
+    pub fn event(&mut self, text: impl Into<String>, job: Option<&str>) {
         self.events.push(Note { at: now_secs(), text: text.into(), job: job.map(String::from) });
         let cut = self.events.len().saturating_sub(400);
         self.events.drain(0..cut);
@@ -444,19 +444,25 @@ pub fn parse_plan(text: &str) -> Option<Value> {
 
 /// The plan, or why it could not be read (shown to the lead so it can fix it).
 pub fn read_plan(text: &str) -> std::result::Result<Value, String> {
-    let start = text.rfind("```forge-plan").map(|i| i + "```forge-plan".len()).or_else(|| text.rfind("forge-plan").map(|i| i + "forge-plan".len())).ok_or("no forge-plan block")?;
+    read_block(text, "forge-plan")
+}
+
+/// The last fenced JSON block named `name` (or the last JSON object after that word).
+pub fn read_block(text: &str, name: &str) -> std::result::Result<Value, String> {
+    let fence = format!("```{name}");
+    let start = text.rfind(&fence).map(|i| i + fence.len()).or_else(|| text.rfind(name).map(|i| i + name.len())).ok_or(format!("no {name} block"))?;
     let rest = &text[start..];
     let body = match rest.find("```") {
         Some(end) => &rest[..end],
         None => rest,
     };
-    let (a, b) = (body.find('{').ok_or("no JSON object in the forge-plan block")?, body.rfind('}').ok_or("the JSON object is not closed")?);
+    let (a, b) = (body.find('{').ok_or(format!("no JSON object in the {name} block"))?, body.rfind('}').ok_or("the JSON object is not closed")?);
     let raw = &body[a..=b];
     let parsed = serde_json::from_str::<Value>(raw).or_else(|_| serde_json::from_str::<Value>(&repair_json(raw)));
     match parsed {
         Ok(v) if v.is_object() => Ok(v),
-        Ok(_) => Err("the forge-plan block is not a JSON object".into()),
-        Err(e) => Err(format!("invalid JSON in the forge-plan block: {e}")),
+        Ok(_) => Err(format!("the {name} block is not a JSON object")),
+        Err(e) => Err(format!("invalid JSON in the {name} block: {e}")),
     }
 }
 
@@ -1087,10 +1093,15 @@ fn start_chat(jobs: &SharedJobs, team: &mut Team) {
 
 /// The reply without its plan block (the board shows what changed).
 fn without_plan(text: &str) -> String {
-    match text.find("```forge-plan") {
+    without_block(text, "forge-plan")
+}
+
+pub fn without_block(text: &str, name: &str) -> String {
+    let fence = format!("```{name}");
+    match text.find(&fence) {
         Some(i) => {
-            let after = &text[i + 13..];
-            let end = after.find("```").map(|j| i + 13 + j + 3).unwrap_or(text.len());
+            let after = &text[i + fence.len()..];
+            let end = after.find("```").map(|j| i + fence.len() + j + 3).unwrap_or(text.len());
             format!("{}{}", &text[..i], &text[end..]).trim().to_string()
         }
         None => text.trim().to_string(),

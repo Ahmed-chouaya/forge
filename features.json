@@ -7,7 +7,19 @@
       "source": "web/src",
       "steps": [
         {
-          "expectText": "Quality environment for AI coding agents"
+          "expectText": "What are we building?"
+        },
+        {
+          "expectVisible": "textarea[aria-label='Message the Orchestrator']"
+        },
+        {
+          "fill": {
+            "selector": "textarea[aria-label='Message the Orchestrator']",
+            "value": "New idea"
+          }
+        },
+        {
+          "expectVisible": "button:has-text('Send'):not([disabled])"
         }
       ]
     },

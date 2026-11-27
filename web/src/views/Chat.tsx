@@ -1,0 +1,168 @@
+import { useState } from "react"
+import { ActionCard, Button, ChatMessage, ChatThread, ChipSelect, Composer, ErrorNote, Glyph, type BadgeTone, type GlyphState } from "../pyre"
+import { api, post, put, type Chat, type ChatCard } from "../api"
+import { usePoll } from "../hooks/usePoll"
+import { href } from "../hooks/useRoute"
+import { useScrollToEnd } from "../hooks/useScrollToEnd"
+import { useModels } from "../ui/ModelPicker"
+import { Markdown } from "../ui/Markdown"
+
+export const ORCHESTRATOR = "Orchestrator"
+
+function useModelOptions() {
+  const models = useModels()
+  return [{ value: "", label: "Default model" }, ...(models.data ?? []).map((m) => ({ value: m.ref, label: m.label }))]
+}
+
+const ideaTag: Record<string, { label: string; tone: BadgeTone }> = {
+  idea: { label: "Not planned", tone: "neutral" },
+  researching: { label: "Researching", tone: "live" },
+  researched: { label: "Researched", tone: "spark" },
+  planned: { label: "Planned", tone: "success" },
+  dropped: { label: "Dropped", tone: "neutral" },
+}
+
+function Card({ card, act }: { card: ChatCard; act: (card: ChatCard, action: string) => void }) {
+  const tag = card.status ? ideaTag[card.status] : undefined
+  const open = card.status === "idea" || card.status === "researched"
+  const name = card.idea ? `${card.idea} ${card.title}` : card.title
+  const team = card.repoId !== null ? <a className="text-flame hover:underline" href={href.repo(card.repoId, "team")}>Open the {card.repoName} team</a> : null
+  const glyph: GlyphState = card.status === "researching" ? "researching" : card.status === "planned" ? "done" : card.kind === "idea" ? "idea" : "done"
+  const eyebrow = {
+    idea: `Added to the ${card.repoName} backlog`,
+    research: `Research for ${card.repoName}`,
+    researched: `Research done for ${card.repoName}`,
+    plan: `Handed to the ${card.repoName} team`,
+    lead: `Sent to the ${card.repoName} lead`,
+    team: card.repoName,
+  }[card.kind]
+  return (
+    <ActionCard
+      glyph={glyph}
+      eyebrow={eyebrow}
+      title={name}
+      tag={tag?.label}
+      tagTone={tag?.tone}
+      tone={open ? "spark" : "plain"}
+      actions={open && card.repoId !== null ? (
+        <>
+          <Button variant="secondary" size="sm" onClick={() => act(card, "plan")}>Plan it</Button>
+          {card.status === "idea" && <Button variant="secondary" size="sm" onClick={() => act(card, "research")}>Research first</Button>}
+          <Button variant="ghost" size="sm" onClick={() => act(card, "drop")}>Drop it</Button>
+        </>
+      ) : undefined}
+    >
+      {card.kind === "lead" && card.note && <p className="text-muted">{card.note}</p>}
+      {(card.kind === "plan" || card.status === "planned") && team}
+    </ActionCard>
+  )
+}
+
+function Thread({ id }: { id: string }) {
+  const chat = usePoll(() => api<Chat>(`/api/chats/${encodeURIComponent(id)}`), 2000, `chat-${id}`)
+  const options = useModelOptions()
+  const [text, setText] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const c = chat.data
+  const box = useScrollToEnd<HTMLDivElement>(`${c?.messages.length ?? 0}-${c?.busy}`)
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null)
+    try {
+      await fn()
+      await chat.reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  const send = () => {
+    if (!text.trim()) return
+    const t = text
+    setText("")
+    void run(() => post(`/api/chats/${encodeURIComponent(id)}/messages`, { text: t }))
+  }
+  const act = (card: ChatCard, action: string) => void run(() => post(`/api/chats/${encodeURIComponent(id)}/act`, { repo: card.repoId, idea: card.idea, action }))
+  if (chat.error && !c) return <ErrorNote error={chat.error} />
+  return (
+    <div className="mx-auto flex h-[calc(100vh-7rem)] max-w-180 flex-col gap-4 md:h-[calc(100vh-4rem)]">
+      <h1 className="truncate font-bold">{c?.title ?? "…"}</h1>
+      <div ref={box} className="min-h-0 flex-1 overflow-y-auto pr-1">
+        <ChatThread label={`Chat with the ${ORCHESTRATOR}`}>
+          {(c?.messages ?? []).map((m, i) =>
+            m.by === "owner" ? (
+              <ChatMessage key={i} from="you">{m.text}</ChatMessage>
+            ) : m.by === "forge" ? (
+              <div key={i} className="grid gap-2.5">
+                <p className="text-muted">{m.text}</p>
+                {m.cards.map((card, j) => <Card key={j} card={card} act={act} />)}
+              </div>
+            ) : (
+              <ChatMessage key={i} from="agent" author={ORCHESTRATOR} glyph="done">
+                <Markdown text={m.text} />
+                {m.cards.map((card, j) => <Card key={j} card={card} act={act} />)}
+              </ChatMessage>
+            ),
+          )}
+          {c?.busy && (
+            <p role="status" className="flex items-center gap-2 text-label text-spark">
+              <Glyph state="thinking" />
+              <span className="truncate">{ORCHESTRATOR} is thinking{c.last ? `: ${c.last}` : ""}</span>
+            </p>
+          )}
+        </ChatThread>
+      </div>
+      <ErrorNote error={error} />
+      <Composer
+        label={`Message the ${ORCHESTRATOR}`}
+        placeholder="Ask, or drop an idea"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onSubmit={send}
+        tools={c && <ChipSelect label="Model" value={c.model} options={options} onChange={(model) => void run(() => put(`/api/chats/${encodeURIComponent(id)}`, { model }))} />}
+        action={<Button size="sm" lit={Boolean(text.trim())} disabled={!text.trim()} onClick={send}>Send</Button>}
+      />
+    </div>
+  )
+}
+
+function NewChat({ inboxCount, working }: { inboxCount: number; working: number }) {
+  const options = useModelOptions()
+  const [text, setText] = useState("")
+  const [model, setModel] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const send = async () => {
+    if (!text.trim() || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await post<{ id: string }>("/api/chats", { text, model })
+      location.hash = href.chat(res.id)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mx-auto grid min-h-[60vh] max-w-180 content-center gap-6">
+      <h1 className="font-display text-head uppercase md:text-giant">What are we building?</h1>
+      <Composer
+        label={`Message the ${ORCHESTRATOR}`}
+        placeholder="Ask about any project, or drop an idea"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onSubmit={() => void send()}
+        tools={<ChipSelect label="Model" value={model} options={options} onChange={setModel} />}
+        action={<Button size="sm" lit={Boolean(text.trim()) && !busy} disabled={!text.trim() || busy} onClick={() => void send()}>Send</Button>}
+      />
+      <ErrorNote error={error} />
+      <div className="flex flex-wrap gap-x-6 gap-y-2 text-muted">
+        <a href={href.inbox} className="flex items-center gap-2 hover:text-ink"><Glyph state={inboxCount ? "waiting" : "idle"} /><span className={inboxCount ? "text-spark" : undefined}>{inboxCount ? `${inboxCount} ${inboxCount > 1 ? "things need" : "thing needs"} you` : "Nothing needs you"}</span></a>
+        <span className="flex items-center gap-2"><Glyph state={working ? "building" : "idle"} />{working ? `${working} agent${working > 1 ? "s" : ""} working` : "No agents working"}</span>
+      </div>
+    </div>
+  )
+}
+
+export function ChatHome({ id, inboxCount, working }: { id?: string; inboxCount: number; working: number }) {
+  return id ? <Thread key={id} id={id} /> : <NewChat inboxCount={inboxCount} working={working} />
+}

@@ -57,6 +57,12 @@ Read `README.md` (what exists) and `docs/PLAN.md` (phases) first.
 - Agents are watched like Hermes watches subagents: no stopwatch by default; stopped after no progress (7.5 min, 20
   inside a step) or 250 tool calls.
 
+## The orchestrator (built 2026-11-27)
+
+- The home page is one chat with the orchestrator (name to be chosen), the CEO's single agent over every repository (`app/src/orchestrator.rs`, UI `web/src/views/Chat.tsx`). Team leads stay on each team.
+- It answers, adds ideas to a per-repo backlog, starts read-only research (capped at $2, report comes back to the chat), hands ideas to a team lead to plan, messages leads, and starts or pauses teams, through a `forge-actions` block. Card buttons (Plan it, Research first, Drop it) act without waiting for it.
+- Model: App settings default, changeable per chat from the composer. State in `~/.forge/app/orchestrator/` (threads, backlog, a `work` folder it runs in).
+
 ## How the team works now (built 2026-11-26)
 
 - Lead (read-only, in the main checkout) plans from the brief and writes reports; workers build one task each in a

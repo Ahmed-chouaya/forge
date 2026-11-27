@@ -95,6 +95,8 @@ pub struct AgentSpec {
     /// Work in the repository itself instead of a worktree (read-only agents such as a team lead).
     pub in_place: bool,
     pub team: bool,
+    /// A lower spending cap than App settings → budget per task (research runs).
+    pub max_usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -382,7 +384,7 @@ impl Jobs {
         if remaining < 0.25 {
             bail!("the daily agent budget for this repository is used up (${:.2} spent today; App settings → daily budget)", self.spent_since(repo, day_start()));
         }
-        let budget = settings["maxTaskUsd"].as_f64().unwrap_or(10.0).min(remaining);
+        let budget = settings["maxTaskUsd"].as_f64().unwrap_or(10.0).min(remaining).min(spec.max_usd.unwrap_or(f64::MAX));
         let model = crate::runtime::resolve(&spec.model);
         if !crate::runtime::valid(&model) {
             bail!("unknown model {model}");
