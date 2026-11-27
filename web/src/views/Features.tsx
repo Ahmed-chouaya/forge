@@ -1,11 +1,11 @@
 import { useState } from "react"
-import { Badge, Button, Checkbox, Dialog, Input, Switch, Textarea, cn } from "../pyre"
+import { Badge, Button, Checkbox, Dialog, EmptyState, ErrorNote, Input, Switch, Table, Td, Textarea, Tr } from "../pyre"
 import { api, post, put, type Feature } from "../api"
 import { usePoll } from "../hooks/usePoll"
-import { ErrorNote, Empty, JobLog, td, th } from "../ui/bits"
+import { JobLog } from "../ui/JobLog"
 import type { RepoProps } from "./RepoView"
 
-const STEP_HELP = 'One step per line, as JSON: {"click": "text=Save"} · {"fill": {"selector": "#email", "value": "a@b.c"}} · {"press": {"selector": "#q", "key": "Enter"}} · {"expectUrl": "q=nord"} · {"expectText": "Saved"} · {"expectVisible": "role=dialog"} · {"goto": "/x"} · {"wait": 500}'
+const STEP_HELP = 'One step per line, as JSON: {"click": "text=Save"}, {"fill": {"selector": "#email", "value": "a@b.c"}}, {"press": {"selector": "#q", "key": "Enter"}}, {"expectUrl": "q=nord"}, {"expectText": "Saved"}, {"expectVisible": "role=dialog"}, {"goto": "/x"}, {"wait": 500}'
 
 function parseSteps(text: string): { steps: Feature["steps"]; error: string | null } {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean)
@@ -43,12 +43,12 @@ function Editor({ feature, onClose, onSave }: { feature: Feature | null; onClose
     }
   }
   return (
-    <Dialog open={Boolean(feature)} onClose={onClose} title={`Feature · ${feature?.id ?? ""}`}>
+    <Dialog open={Boolean(feature)} onClose={onClose} title={`Feature ${feature?.id ?? ""}`}>
       {draft && (
         <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void save() }}>
           <Input label="Path" value={draft.path ?? ""} placeholder="/brands/nordvpn" onChange={(e) => setDraft({ ...draft, path: e.target.value || null })} hint={draft.source ? `Page source: ${draft.source}` : undefined} />
           <Switch checked={Boolean(draft.auth)} onCheckedChange={(auth) => setDraft({ ...draft, auth })} label="Needs a signed-in user" />
-          <Textarea label="Steps" rows={7} value={stepsText} onChange={(e) => setStepsText(e.target.value)} error={parsed.error ?? undefined} hint={STEP_HELP} className="[&_textarea]:text-xs" />
+          <Textarea label="Steps" rows={7} value={stepsText} onChange={(e) => setStepsText(e.target.value)} error={parsed.error ?? undefined} hint={STEP_HELP} />
           <Input label="Skip reason" value={draft.skip ?? ""} placeholder="Leave empty to verify this feature" onChange={(e) => setDraft({ ...draft, skip: e.target.value })} />
           <ErrorNote error={error} />
           <Button type="submit" lit={!busy} disabled={busy || Boolean(parsed.error) || (!draft.skip && !draft.path)}>{busy ? "Saving…" : "Save feature"}</Button>
@@ -86,52 +86,37 @@ export function Features({ repo, jobs, reload }: RepoProps) {
     }
   }
 
+  const verifiedWithSteps = features.filter((f) => (f.steps ?? []).length).length
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-end gap-3">
-        <Input label="Filter" placeholder="id or path" value={query} onChange={(e) => setQuery(e.target.value)} className="w-64" />
-        <span className="pb-2.5 text-xs text-muted">{runnable.length} of {features.length} verifiable · {features.filter((f) => (f.steps ?? []).length).length} with steps</span>
+        <Input label="Filter" placeholder="Filter by id or path" value={query} onChange={(e) => setQuery(e.target.value)} className="w-64" />
+        <span className="pb-2.5 text-muted">{runnable.length} of {features.length} can be verified, {verifiedWithSteps} have steps</span>
         <div className="ml-auto flex flex-wrap gap-2">
           <Button variant="ghost" onClick={() => void run("discover")}>Find new pages</Button>
-          <Button lit={selected.size > 0 && !verifying} disabled={selected.size === 0 || verifying} onClick={() => void run("verify", [...selected])}>Verify selected{selected.size ? ` (${selected.size})` : ""}</Button>
+          <Button lit={selected.size > 0 && !verifying} disabled={selected.size === 0 || verifying} onClick={() => void run("verify", [...selected])}>Verify {selected.size ? `${selected.size} selected` : "selected"}</Button>
         </div>
       </div>
       <ErrorNote error={error ?? data.error} />
       {jobId && <JobLog id={jobId} height="h-48" onDone={() => { void data.reload(); reload() }} />}
-      {data.data && shown.length === 0 && <Empty>No features match.</Empty>}
+      {data.data && shown.length === 0 && <EmptyState>No features match.</EmptyState>}
       {shown.length > 0 && (
-        <div className="relative min-w-0 overflow-x-auto border border-line bg-surface">
-          <table className="w-full min-w-[720px] border-collapse">
-            <thead>
-              <tr>
-                <th className={cn(th, "w-10")}><span className="sr-only">Select</span></th>
-                <th className={th}>Feature</th><th className={th}>Path</th><th className={th}>Signed in</th><th className={th}>Steps</th><th className={th}>State</th><th className={th}><span className="sr-only">Actions</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((f) => {
-                const can = !f.skip && Boolean(f.path)
-                return (
-                  <tr key={f.id} className="transition-colors hover:bg-surface-2 [&>td]:align-middle">
-                    <td className={td}>
-                      <Checkbox aria-label={`Select ${f.id}`} disabled={!can} checked={selected.has(f.id)} onChange={() => toggle(f.id)} />
-                    </td>
-                    <td className={td}>
-                      <button type="button" onClick={() => setEditing(f)} className="text-left font-bold underline-offset-4 hover:text-flame hover:underline focus-visible:outline-2 focus-visible:outline-flame">{f.id}</button>
-                    </td>
-                    <td className={cn(td, "text-muted")}>{f.path ?? "—"}</td>
-                    <td className={td}>{f.auth ? "yes" : "no"}</td>
-                    <td className={cn(td, "tabular-nums")}>{(f.steps ?? []).length || "—"}</td>
-                    <td className={td}>{f.skip ? <Badge title={f.skip}>skipped</Badge> : <Badge tone="success">active</Badge>}</td>
-                    <td className={cn(td, "text-right whitespace-nowrap")}>
-                      <Button size="sm" variant="ghost" disabled={!can || verifying} onClick={() => void run("verify", [f.id])}>Verify</Button>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+        <Table label="Features" columns={[{ label: "Select" }, { label: "Feature" }, { label: "Path", className: "max-md:hidden" }, { label: "Signed in", className: "max-lg:hidden" }, { label: "Steps", className: "max-lg:hidden" }, { label: "State" }, { label: "Actions" }]}>
+          {shown.map((f) => {
+            const can = !f.skip && Boolean(f.path)
+            return (
+              <Tr key={f.id}>
+                <Td><Checkbox aria-label={`Select ${f.id}`} disabled={!can} checked={selected.has(f.id)} onChange={() => toggle(f.id)} /></Td>
+                <Td><Button size="sm" variant="ghost" onClick={() => setEditing(f)}>{f.id}</Button></Td>
+                <Td className="text-muted max-md:hidden">{f.path ?? "None"}</Td>
+                <Td className="max-lg:hidden">{f.auth ? "yes" : "no"}</Td>
+                <Td className="tabular-nums max-lg:hidden">{(f.steps ?? []).length || "None"}</Td>
+                <Td>{f.skip ? <Badge title={f.skip}>skipped</Badge> : <Badge tone="success">active</Badge>}</Td>
+                <Td className="text-right whitespace-nowrap"><Button size="sm" variant="ghost" disabled={!can || verifying} onClick={() => void run("verify", [f.id])}>Verify</Button></Td>
+              </Tr>
+            )
+          })}
+        </Table>
       )}
       <Editor feature={editing} onClose={() => setEditing(null)} onSave={save} />
     </div>

@@ -1,0 +1,48 @@
+export type Route =
+  | { page: "repo"; repo: number; tab: string; item?: string }
+  | { page: "inbox" }
+  | { page: "settings" }
+  | { page: "pyre" }
+  | { page: "home" }
+  | { page: "chat"; id: string }
+
+const OLD_TABS: Record<string, { tab: string; item?: string; keepItem: boolean }> = {
+  overview: { tab: "runs", keepItem: true },
+  agents: { tab: "runs", keepItem: true },
+  features: { tab: "quality", item: "features", keepItem: false },
+  rules: { tab: "quality", keepItem: false },
+}
+
+function parts(hash: string) {
+  return hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent)
+}
+
+export function parseRoute(hash: string): Route {
+  const p = parts(hash)
+  if (p[0] === "r" && p[1] && /^\d+$/.test(p[1])) {
+    const tab = p[2] ?? "team"
+    const old = OLD_TABS[tab]
+    if (old) return { page: "repo", repo: Number(p[1]), tab: old.tab, item: old.keepItem ? p[3] : old.item }
+    return { page: "repo", repo: Number(p[1]), tab, item: p[3] }
+  }
+  if (p[0] === "inbox") return { page: "inbox" }
+  if (p[0] === "settings") return { page: "settings" }
+  if (p[0] === "pyre") return { page: "pyre" }
+  if (p[0] === "c" && p[1]) return { page: "chat", id: p[1] }
+  return { page: "home" }
+}
+
+export const href = {
+  repo: (repo: number, tab = "team", item?: string) => `#/r/${repo}/${tab}${item ? `/${encodeURIComponent(item)}` : ""}`,
+  inbox: "#/inbox",
+  settings: "#/settings",
+  pyre: "#/pyre",
+  chat: (id: string) => `#/c/${encodeURIComponent(id)}`,
+}
+
+export function canonicalHash(hash: string): string | null {
+  const p = parts(hash)
+  if (p[0] !== "r" || !p[2] || !OLD_TABS[p[2]]) return null
+  const r = parseRoute(hash)
+  return r.page === "repo" ? href.repo(r.repo, r.tab, r.item) : null
+}

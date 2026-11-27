@@ -58,7 +58,7 @@ export function KeyHints({ children }: { children: ReactNode }) {
 
 export function SplitView({ main, detail, detailLabel }: { main: ReactNode; detail?: ReactNode; detailLabel: string }) {
   return (
-    <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
+    <div className={cn("grid min-w-0 gap-6", detail ? "xl:grid-cols-[minmax(0,1fr)_400px]" : false)}>
       <div className="min-w-0">{main}</div>
       {detail && <aside aria-label={detailLabel} className="grid min-w-0 content-start gap-4 border border-line bg-surface p-4 xl:sticky xl:top-8 xl:max-h-[calc(100vh-4rem)] xl:overflow-auto">{detail}</aside>}
     </div>

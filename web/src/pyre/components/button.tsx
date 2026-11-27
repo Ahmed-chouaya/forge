@@ -1,9 +1,10 @@
-import { useState, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode } from "react"
+import { useState, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from "react"
 import { createPortal } from "react-dom"
 import { FireCanvas } from "./fire-canvas"
 import { cn } from "../cn"
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
+  ref?: Ref<HTMLButtonElement>
   /** primary: molten fire CTA. secondary: solid dark, ignites on hover. ghost: solid dark, no fire. */
   variant?: "primary" | "secondary" | "ghost"
   size?: "sm" | "md" | "lg"

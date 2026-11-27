@@ -14,13 +14,13 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
     const repo = byRoot.get(j.repo)
     if (!repo || j.status === "running" || j.review || j.team) continue
     if (j.kind === "agent" || j.kind === "rule") {
-      items.push({ key: j.id, repo, kind: j.status === "ok" ? "review" : "failed", title: j.title, detail: j.status === "ok" ? "Finished. Review the work." : `The agent ${j.status === "cancelled" ? "was stopped" : "failed"}. Look at the log.`, link: href.repo(repo.id, "agents", j.id), job: j, at: j.ended ?? j.started })
+      items.push({ key: j.id, repo, kind: j.status === "ok" ? "review" : "failed", title: j.title, detail: j.status === "ok" ? "Finished. Review the work." : `The agent ${j.status === "cancelled" ? "was stopped" : "failed"}. Look at the log.`, link: href.repo(repo.id, "runs", j.id), job: j, at: j.ended ?? j.started })
     }
   }
   for (const r of repos) {
     const last = r.stats?.lastRun
     if (last && !last.ok && last.kind === "verify") {
-      items.push({ key: `verify-${r.root}-${last.id}`, repo: r, kind: "verify", title: `Verification failing in ${r.name}`, detail: (last.failedFeatures ?? []).slice(0, 4).join(", ") || "Open the run for details.", link: href.repo(r.id, "overview"), at: Date.parse(last.at) / 1000 })
+      items.push({ key: `verify-${r.root}-${last.id}`, repo: r, kind: "verify", title: `Verification failing in ${r.name}`, detail: (last.failedFeatures ?? []).slice(0, 4).join(", ") || "Open the run for details.", link: href.repo(r.id, "runs", last.id), at: Date.parse(last.at) / 1000 })
     }
   }
   for (const r of repos) {

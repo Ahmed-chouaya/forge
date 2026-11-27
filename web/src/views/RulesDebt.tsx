@@ -1,14 +1,13 @@
 import { useState } from "react"
-import { Button, Card, FireProgress, Switch, Textarea, cn, Badge } from "../pyre"
+import { Badge, Button, Card, Composer, EmptyState, ErrorNote, FireProgress, List, ListRow, Switch, Table, Td, Tr } from "../pyre"
 import { api, post, put, type Debt, type Rules, type ForgeConfig, type Run } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
-import { ErrorNote, Empty, td, th } from "../ui/bits"
 import type { RepoProps } from "./RepoView"
 import { RuleIdeas } from "./RuleIdeas"
 
 function Trend({ points }: { points: { at: string; debt: number }[] }) {
-  if (points.length < 2) return <p className="text-xs text-muted">The trend appears after a few checks.</p>
+  if (points.length < 2) return <p className="text-label text-muted">The trend appears after a few checks.</p>
   const values = points.slice(-60).map((p) => p.debt)
   const max = Math.max(...values)
   const min = Math.min(...values)
@@ -22,7 +21,7 @@ function Trend({ points }: { points: { at: string; debt: number }[] }) {
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-20 w-full border border-line bg-bg" role="img" aria-label={`Lint debt went from ${values[0]} to ${values.at(-1)} over the last ${values.length} checks`}>
         <polyline points={line} fill="none" stroke="var(--color-spark)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
       </svg>
-      <figcaption className="flex justify-between text-[11px] text-muted"><span>{values[0]}</span><span>last {values.length} checks</span><span>{values.at(-1)}</span></figcaption>
+      <figcaption className="flex justify-between text-label text-muted"><span>{values[0]}</span><span>last {values.length} checks</span><span>{values.at(-1)}</span></figcaption>
     </figure>
   )
 }
@@ -39,93 +38,79 @@ export function RulesDebt({ repo, reload }: RepoProps) {
     try { await put(`/api/repos/${repo.id}/rules`, { name, on }); await rules.reload() } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const makeRule = async () => {
+    if (!correction.trim()) return
     setError(null)
     try {
       const res = await post<{ job: string }>(`/api/repos/${repo.id}/jobs`, { kind: "rule", prompt: correction })
       setCorrection("")
       reload()
-      location.hash = href.repo(repo.id, "agents", res.job)
+      location.hash = href.repo(repo.id, "runs", res.job)
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const d = debt.data
-
+  const checks = config.data?.checks ?? []
   return (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
-      <div className="grid content-start gap-6">
-        <Card title="Make a rule from a correction">
-          <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void makeRule() }}>
-            <Textarea label="What did you have to correct?" rows={4} value={correction} onChange={(e) => setCorrection(e.target.value)} placeholder="Agents keep fetching data inside client components; data loading belongs in server components." />
-            <p className="text-xs text-muted">An agent turns it into a check in this repository's own tools (a rule for your linter, a Semgrep rule, or a small script check), records existing cases as debt, proves it fires, and commits. New code can never break it again.</p>
-            <Button type="submit" lit={Boolean(correction.trim())} disabled={!correction.trim()}>Make rule</Button>
-          </form>
-        </Card>
-        <RuleIdeas repoId={repo.id} reload={reload} />
-        <Card title="Checks" action={<a className="text-xs text-flame underline-offset-4 hover:underline" href={href.repo(repo.id, "settings")}>edit</a>}>
-          {(config.data?.checks ?? []).length === 0 && <p className="text-sm text-muted">No checks yet: add your team's tools in Settings, or copy a preset.</p>}
-          <ul className="grid gap-px border border-line bg-line">
-            {(config.data?.checks ?? []).map((c) => {
+    <div className="grid gap-6">
+      {!d ? <EmptyState>No baseline yet. Run a check.</EmptyState> : (
+        <div className="grid gap-4">
+          <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+            <div className="grid gap-1">
+              <span className="text-label text-muted uppercase">Lint debt</span>
+              <span className="flex items-baseline gap-2"><b className="text-head tabular-nums">{d.now}</b><span className="text-muted">left of {d.initial}</span></span>
+            </div>
+            <FireProgress className="min-w-64 flex-1" value={d.initial ? (d.initial - d.now) / d.initial : 0} label="Paid down" />
+          </div>
+          <p className="max-w-[68ch] text-muted">Debt only goes down. Fixing a violation lowers it for good, and new code can never add to it.</p>
+          <Trend points={d.trend} />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Table label="Debt by rule" columns={[{ label: "Rule" }, { label: "Left", className: "text-right" }]}>
+              {d.byRule.map((r) => <Tr key={r.rule}><Td>{r.rule}</Td><Td className="text-right tabular-nums">{r.count}</Td></Tr>)}
+            </Table>
+            <Table label="Files with most debt" columns={[{ label: "File with most debt" }, { label: "Left", className: "text-right" }]}>
+              {d.topFiles.map((f) => <Tr key={f.file}><Td><span className="block max-w-[360px] truncate" title={f.file}>{f.file}</span></Td><Td className="text-right tabular-nums">{f.count}</Td></Tr>)}
+            </Table>
+          </div>
+        </div>
+      )}
+      <Card flush title="Checks" action={<a className="text-label text-flame hover:underline" href={href.repo(repo.id, "settings")}>Edit in Settings</a>}>
+        {checks.length === 0 ? <div className="p-4"><EmptyState>No checks yet: add your team's tools in Settings, or copy a preset.</EmptyState></div> : (
+          <List label="Checks">
+            {checks.map((c) => {
               const last = lastCheck.data?.checks?.find((x) => x.name === c.name)
+              const kind = c.format === "exit" ? "pass or fail" : `${c.format}, ${c.ratchet === false ? "every finding fails" : "ratcheted"}`
               return (
-                <li key={c.name} className="grid gap-1 bg-surface px-3 py-2">
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-bold">{c.name}</span>
-                    {last ? <Badge tone={last.ok ? "success" : "danger"}>{last.ok ? "ok" : "fail"}</Badge> : <Badge>not run</Badge>}
-                  </span>
-                  <span className="truncate text-xs text-muted" title={c.command}>{c.command}</span>
-                  <span className="text-xs text-muted">{c.format === "exit" ? "pass/fail" : `${c.format} · ${c.ratchet === false ? "every finding fails" : "ratcheted"}`}{last && c.format !== "exit" ? ` · ${last.problems} finding(s) last run` : ""}{last?.error ? ` · ${last.error}` : ""}</span>
-                </li>
+                <ListRow
+                  key={c.name}
+                  glyph={!last ? "idle" : last.ok ? "done" : "stuck"}
+                  title={c.name}
+                  meta={[c.command, kind, last && c.format !== "exit" ? `${last.problems} finding(s) last run` : null, last?.error].filter(Boolean).join(", ")}
+                  actions={last ? <Badge tone={last.ok ? "success" : "danger"}>{last.ok ? "passed" : "failed"}</Badge> : <Badge>not run</Badge>}
+                />
               )
             })}
-          </ul>
-          <ErrorNote error={error ?? rules.error} />
-          {(rules.data?.rules ?? []).length > 0 && (
-            <div className="grid gap-2">
-              <span className="text-[11px] text-muted uppercase">Rules in .oxlintrc.json</span>
-              <ul className="grid gap-px border border-line bg-line">
-                {(rules.data?.rules ?? []).map((r) => (
-                  <li key={r.name} className={cn("bg-surface px-3 py-2", !r.on && "[&_label]:text-muted")}>
-                    <Switch checked={r.on} onCheckedChange={(on) => void toggleRule(r.name, on)} label={r.name} />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </Card>
-      </div>
-      <div className="grid content-start gap-6">
-        <Card title="Lint debt">
-          {!d ? (
-            <Empty>No baseline yet. Run a check.</Empty>
-          ) : (
-            <>
-              <div className="flex items-baseline gap-3">
-                <span className="text-[32px] font-bold tabular-nums">{d.now}</span>
-                <span className="text-sm text-muted">left of {d.initial} recorded at the start. Debt only goes down: fixing a violation lowers it for good.</span>
-              </div>
-              <FireProgress value={d.initial ? (d.initial - d.now) / d.initial : 0} label="Paid down" />
-              <Trend points={d.trend} />
-            </>
-          )}
-        </Card>
-        {d && (
-          <div className="grid gap-6 2xl:grid-cols-2">
-            <section className="grid content-start gap-2">
-              <h2 className="text-xs font-bold uppercase">By rule</h2>
-              <table className="w-full border-collapse border border-line bg-surface">
-                <thead><tr><th className={th}>Rule</th><th className={cn(th, "text-right")}>Left</th></tr></thead>
-                <tbody>{d.byRule.map((r) => <tr key={r.rule}><td className={td}>{r.rule}</td><td className={cn(td, "text-right tabular-nums")}>{r.count}</td></tr>)}</tbody>
-              </table>
-            </section>
-            <section className="grid content-start gap-2">
-              <h2 className="text-xs font-bold uppercase">Most debt</h2>
-              <table className="w-full border-collapse border border-line bg-surface">
-                <thead><tr><th className={th}>File</th><th className={cn(th, "text-right")}>Left</th></tr></thead>
-                <tbody>{d.topFiles.map((f) => <tr key={f.file}><td className={cn(td, "max-w-[360px] truncate")} title={f.file}>{f.file}</td><td className={cn(td, "text-right tabular-nums")}>{f.count}</td></tr>)}</tbody>
-              </table>
-            </section>
-          </div>
+          </List>
         )}
-      </div>
+      </Card>
+      {(rules.data?.rules ?? []).length > 0 && (
+        <Card flush title="Rules in .oxlintrc.json">
+          <List label="Lint rules">
+            {(rules.data?.rules ?? []).map((r) => <ListRow key={r.name} title={r.name} meta={r.on ? "On" : "Off"} actions={<Switch label={r.name} labelHidden checked={r.on} onCheckedChange={(on) => void toggleRule(r.name, on)} />} />)}
+          </List>
+        </Card>
+      )}
+      <Card title="Make a rule from a correction">
+        <p className="max-w-[68ch] text-muted">Say what you had to correct. An agent turns it into a check in this repository's own tools, records existing cases as debt, proves it fires, and commits. New code can never break it again.</p>
+        <Composer
+          label="What did you have to correct?"
+          placeholder="Agents keep fetching data inside client components"
+          value={correction}
+          onChange={(e) => setCorrection(e.target.value)}
+          onSubmit={() => void makeRule()}
+          action={<Button size="sm" lit={Boolean(correction.trim())} disabled={!correction.trim()} onClick={() => void makeRule()}>Make rule</Button>}
+        />
+        <ErrorNote error={error ?? rules.error} />
+      </Card>
+      <RuleIdeas repoId={repo.id} reload={reload} />
     </div>
   )
 }

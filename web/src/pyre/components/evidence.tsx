@@ -34,7 +34,7 @@ export function EvidenceCard({ title, viewport, ok, flaky, path, at, shotUrl, vi
           <span className="truncate font-bold">{title} <span className="font-normal text-muted">{viewport}</span></span>
           <span className="flex gap-1">{flaky && <Badge>flaky</Badge>}<Badge tone={ok ? "success" : "danger"}>{ok ? "pass" : "fail"}</Badge></span>
         </div>
-        {(path || at) && <span className="truncate text-label text-muted">{[path, at].filter(Boolean).join(" · ")}</span>}
+        {(path || at) && <span className="truncate text-label text-muted">{[path, at].filter(Boolean).join(", ")}</span>}
         {videoUrl && <Button size="sm" variant="ghost" onClick={() => onOpen({ kind: "video", url: videoUrl })}>Watch video</Button>}
         {links.length > 0 && (
           <ul className="flex flex-wrap gap-2 text-label">

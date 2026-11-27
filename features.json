@@ -30,25 +30,25 @@
       ]
     },
     {
-      "id": "overview",
-      "path": "/#/r/0/overview",
+      "id": "runs",
+      "path": "/#/r/0/runs",
       "auth": false,
       "source": "web/src/views",
       "steps": [
         {
-          "expectVisible": "nav[aria-label='Sections'] >> text=Overview"
+          "expectVisible": "nav[aria-label='Repository'] >> text=Runs"
         },
         {
-          "expectText": "Checks on"
+          "expectText": "Verify my changes"
         },
         {
-          "expectText": "Runs"
+          "expectVisible": "table[aria-label='Runs']"
         }
       ]
     },
     {
       "id": "run-detail",
-      "path": "/#/r/0/overview",
+      "path": "/#/r/0/runs",
       "auth": false,
       "source": "web/src/views",
       "steps": [
@@ -56,33 +56,39 @@
           "click": "tbody tr >> nth=0"
         },
         {
-          "expectVisible": "dialog[open]"
+          "expectVisible": "aside[aria-label='Run details']"
         }
       ]
     },
     {
-      "id": "agents",
-      "path": "/#/r/0/agents",
+      "id": "agent-tasks",
+      "path": "/#/r/0/runs",
       "auth": false,
       "source": "web/src/views",
       "steps": [
         {
-          "expectText": "New task"
+          "click": "role=button[name=/^Agent tasks/]"
         },
         {
           "expectText": "Repository state"
+        },
+        {
+          "click": "text=New agent task"
+        },
+        {
+          "expectVisible": "dialog[open] >> textarea[aria-label='What should the agent do?']"
         }
       ]
     },
     {
       "id": "features",
-      "path": "/#/r/0/features",
+      "path": "/#/r/0/quality/features",
       "auth": false,
       "source": "web/src/views",
       "steps": [
         {
           "fill": {
-            "selector": "input[placeholder='id or path']",
+            "selector": "input[placeholder='Filter by id or path']",
             "value": "search"
           }
         },
@@ -99,12 +105,15 @@
     },
     {
       "id": "rules",
-      "path": "/#/r/0/rules",
+      "path": "/#/r/0/quality",
       "auth": false,
       "source": "web/src/views",
       "steps": [
         {
           "expectText": "Lint debt"
+        },
+        {
+          "expectVisible": "table[aria-label='Debt by rule']"
         },
         {
           "expectVisible": "role=switch >> nth=0"
@@ -169,7 +178,7 @@
     },
     {
       "id": "rule-ideas",
-      "path": "/#/r/0/rules",
+      "path": "/#/r/0/quality",
       "auth": false,
       "source": "web/src/views",
       "steps": [

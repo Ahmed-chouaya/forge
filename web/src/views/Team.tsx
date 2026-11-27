@@ -5,7 +5,8 @@ import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
 import { useScrollToEnd } from "../hooks/useScrollToEnd"
 import { useAttachments } from "../hooks/useAttachments"
-import { JobLog, ago } from "../ui/bits"
+import { JobLog } from "../ui/JobLog"
+import { ago } from "../ui/format"
 import { PendingChips, SentChips } from "../ui/AttachmentChips"
 import { FileLinks, Markdown } from "../ui/Markdown"
 import { ModelPicker } from "../ui/ModelPicker"
@@ -340,7 +341,7 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
           })}
         </div>
       )}
-      {task.status === "review" && task.workerJob && <p className="text-muted">Auto-merge is off: <a className="text-flame hover:underline" href={href.repo(repoId, "agents", task.workerJob)}>review the work</a>.</p>}
+      {task.status === "review" && task.workerJob && <p className="text-muted">Auto-merge is off: <a className="text-flame hover:underline" href={href.repo(repoId, "runs", task.workerJob)}>review the work</a>.</p>}
       {(canRetry || canCancel) && (
         <div className="grid gap-2 border-t border-line pt-4">
           {canRetry && <Textarea label="Note for the worker" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What to do differently this time" />}
