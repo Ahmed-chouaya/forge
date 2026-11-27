@@ -85,18 +85,21 @@ test.
 
 ## Hard rules
 
-- **Never merge or push to the real sponsypal repository** (`~/Projects/sponsypal`, branches `staging`/`master`). The
+- **Never merge or push to the real sponsypal repository** (`~/Projects/sponsypal`, branches `staging`/`master`). It
+  goes on the never-ship list of the company plan (`docs/designs/forge-company.md`). The
   test copy is `~/Projects/sponsypal-forge` (local branch `forge-dogfood`, its own databases `sponsrs_forge` and one
   per task). Agents never push anywhere.
-- Agents must not call paid outside services unless the task asks. Forge never writes to GitHub.
+- Agents must not call paid outside services unless the task asks. Agents never push. Only forge's release code
+  pushes, after the gate, as far as the repository's ship policy allows (company plan Phase C2a; until it ships,
+  nothing pushes).
 - Secrets only through the secret request tool, never in chat or logs.
 - Commit only when asked or as part of finished, tested work on forge's own `main` (local, not pushed).
 
 ## Decided, not built yet
 
-- **Desktop app: Tauri, later.** Same Rust engine and Pyre screens in a native window, tray, notifications,
-  installer; the web version stays for phone access. Do not start until the owner asks. Keep UI changes
-  webview-compatible.
+- **The company plan** (`docs/designs/forge-company.md`, approved): chief of staff, departments, projects within
+  limits, shipping by a per-repository policy, phone (PWA over Tailscale) and the Tauri desktop app (Phase C6). Each
+  phase gets its own EGM design and owner-approved mockups before it is built. Keep UI changes webview-compatible.
 - **Protected / approved features (Phase 5): discuss with the owner before building.** The problem: a vague prompt
   ("fix the search bar UX") makes an agent remove filters the owner already approved and loves. Proposed design:
   "Approved feature" contracts with levels Open / Approved / Frozen; a contract holds a structure (aria) snapshot,
@@ -118,10 +121,21 @@ test.
 - Agents are watched like Hermes watches subagents: no stopwatch by default; stopped after no progress (7.5 min, 20
   inside a step) or 250 tool calls.
 
+## Forge control (built 2026-11-28, `docs/designs/forge-control.md`)
+
+- The fence (`app/src/sandbox.rs`): bubblewrap + pasta for every agent and repository command; `forge-app wrap` for
+  CLI commands, `forge-app relay` for output. Owner settings: allowed local ports, extra folders, allow unfenced.
+- Workers work in their own `git clone --shared`; git in an agent's checkout runs fenced (`jobs::git_task`). Forge
+  merges only the commit the verifier checked, after verifying it itself in `~/.forge/merge/` (D9).
+- The tool server (`app/src/tools.rs`): MCP over HTTP on a random local port; the orchestrator's allowlist, proposals,
+  helpers (`delegate`), a lead's own-project reads. Writes need a turn the owner started.
+- Stop everything: `~/.forge/app/stopped.json`.
+- e2e uses scripted agents (`fake:<script>`, `test/e2e/fake/`, `FORGE_TEST_RUNTIME=1`).
+
 ## The orchestrator (built 2026-11-27)
 
 - The home page is one chat with the orchestrator (name to be chosen), the CEO's single agent over every repository (`app/src/orchestrator.rs`, UI `web/src/views/Chat.tsx`). Team leads stay on each team.
-- It answers, adds ideas to a per-repo backlog, starts read-only research (capped at $2, report comes back to the chat), hands ideas to a team lead to plan, messages leads, and starts or pauses teams, through a `forge-actions` block. Card buttons (Plan it, Research first, Drop it) act without waiting for it.
+- It answers, adds ideas to a per-repo backlog, starts read-only helpers (capped at $2, results come back to the chat), hands ideas to a team lead to plan, messages leads, and starts or pauses teams, through forge's tool server (the `forge-actions` block is gone). Card buttons (Plan it, Research first, Drop it) act without waiting for it.
 - Model: App settings default, changeable per chat from the composer. State in `~/.forge/app/orchestrator/` (threads, backlog, a `work` folder it runs in).
 
 ## How the team works now (built 2026-11-26)
