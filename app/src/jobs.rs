@@ -94,6 +94,9 @@ pub struct Job {
     /// The turn was started by an owner message (tools refuse writes otherwise).
     #[serde(default)]
     pub owner_turn: bool,
+    /// A spending cap forge enforces itself for runtimes without one of their own (OpenCode).
+    #[serde(default)]
+    pub max_usd: Option<f64>,
 }
 
 /// How an agent job runs: which model, whether it continues a session, and what it may do.
@@ -381,9 +384,9 @@ impl Jobs {
     }
 
     /// Agents working on a repository right now (any role).
-    /// The running job holding this tool token hash: (thread, owner_turn).
-    pub fn tool_caller(&self, hash: &str) -> Option<(Option<String>, bool)> {
-        self.jobs.lock().unwrap().values().find(|j| j.status == Status::Running && j.tool_token.as_deref() == Some(hash)).map(|j| (j.thread.clone(), j.owner_turn))
+    /// The running job holding this tool token hash.
+    pub fn tool_caller(&self, hash: &str) -> Option<Job> {
+        self.jobs.lock().unwrap().values().find(|j| j.status == Status::Running && j.tool_token.as_deref() == Some(hash)).cloned()
     }
 
     pub fn set_thread(&self, id: &str, thread: &str) {
@@ -510,6 +513,7 @@ impl Jobs {
             tool_token: None,
             thread: None,
             owner_turn: false,
+            max_usd: None,
         };
         self.jobs.lock().unwrap().insert(id.clone(), job);
         self.persist(&id);
@@ -572,6 +576,8 @@ impl Jobs {
             j.team = spec.team;
             j.thread = spec.thread.clone();
             j.owner_turn = spec.owner_turn;
+            // Helpers only: other OpenCode jobs keep running as before.
+            j.max_usd = budget.filter(|_| runtime == "opencode" && kind == "research");
         });
         // The token reaches the runtime only in a private config file, never in the prompt or the logged command.
         let tools = match (spec.tools, crate::tools::TOOL_PORT.get()) {
@@ -679,6 +685,14 @@ impl Jobs {
     }
 
     fn handle_line(&self, id: &str, line: String, agent: bool) {
+        if agent && self.job(id).is_some_and(|j| j.status == Status::Running && j.stopped.is_none() && j.max_usd.is_some_and(|m| j.cost_usd.unwrap_or(0.0) > m)) {
+            let why = "cost cap reached".to_string();
+            self.log(id, format!("[forge stopped the agent: {why}]"));
+            self.update(id, |j| j.stopped = Some(why));
+            if let Some(p) = self.pids.lock().unwrap().get(id).copied() {
+                unsafe_kill_group(p);
+            }
+        }
         if agent {
             let opencode = self.job(id).is_some_and(|j| j.runtime == "opencode");
             let parsed = if opencode { crate::runtime::parse_opencode_line(&line) } else { parse_agent_line(&line) };
@@ -1725,7 +1739,7 @@ mod tests {
     #[test]
     fn summary_survives_a_short_final_aside() {
         let report = format!("Done. {}", "details ".repeat(100));
-        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, verified_sha: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None, tool_token: None, thread: None, owner_turn: false };
+        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, verified_sha: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None, tool_token: None, thread: None, owner_turn: false, max_usd: None };
         let s = Jobs::summary_of(&job).unwrap();
         assert!(s.starts_with("Done.") && s.ends_with("left it."));
         job.messages = vec!["short".into(), "On the design hook: left it.".into()];

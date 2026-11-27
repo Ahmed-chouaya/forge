@@ -22,6 +22,8 @@ pub struct Caller {
     pub thread: Option<String>,
     /// The turn was started by an owner message: only then may it change anything.
     pub owner_turn: bool,
+    /// A team lead's chat: it reads only its own repository and starts helpers there; it writes nothing.
+    pub lead_repo: Option<String>,
 }
 
 /// A request forge makes to itself for the owner (applying a proposal): treated like the owner's own browser.
@@ -95,7 +97,7 @@ fn caller_for(jobs: &SharedJobs, token: &str) -> Option<Caller> {
     if token.is_empty() {
         return None;
     }
-    jobs.tool_caller(&hash_token(token)).map(|(thread, owner_turn)| Caller { thread, owner_turn })
+    jobs.tool_caller(&hash_token(token)).map(|j| Caller { thread: j.thread, owner_turn: j.owner_turn, lead_repo: (j.kind == "lead-reply").then_some(j.repo) })
 }
 
 /// Repositories are named by folder name in paths; ids are list positions that shift, so they are refused.
@@ -109,6 +111,15 @@ pub fn resolve_path(path: &str) -> Result<String, String> {
     let hits: Vec<usize> = repos.iter().enumerate().filter(|(_, r)| repo_name(r) == name).map(|(i, _)| i).collect();
     match hits.as_slice() {
         [i] => Ok(format!("/api/repos/{i}{}", if tail.is_empty() { String::new() } else { format!("/{tail}") })),
+        [] => Err(format!("no registered repository is called {name}")),
+        _ => Err(format!("more than one registered repository is called {name}")),
+    }
+}
+
+fn repo_by_name(name: &str) -> Result<String, String> {
+    let hits: Vec<String> = list_repos().into_iter().filter(|r| repo_name(r) == name).collect();
+    match hits.as_slice() {
+        [r] => Ok(r.clone()),
         [] => Err(format!("no registered repository is called {name}")),
         _ => Err(format!("more than one registered repository is called {name}")),
     }
@@ -161,6 +172,13 @@ async fn forge_api(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<V
         return Err("writes need a turn the owner started".into());
     }
     let resolved = resolve_path(path)?;
+    if let Some(own) = &caller.lead_repo {
+        let idx = list_repos().iter().position(|r| r == own).map(|i| format!("/api/repos/{i}"));
+        let inside = idx.is_some_and(|p| resolved == p || resolved.starts_with(&format!("{p}/")));
+        if method != "GET" || !inside {
+            return Err("a lead reads only its own project's routes (GET /api/repos/<its folder name>/…); it changes the board through its forge-plan block".into());
+        }
+    }
     let body = args.get("body").filter(|b| !b.is_null());
     let (status, mut value) = call_api(jobs, Some(caller.clone()), &method, &resolved, body).await;
     name_repos(&mut value, &list_repos());
@@ -191,6 +209,9 @@ pub fn proposal_target(path: &str) -> Result<&'static str, String> {
 }
 
 async fn propose(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Value, String> {
+    if caller.lead_repo.is_some() {
+        return Err("a lead asks the owner through a decision in its forge-plan block, not through proposals".into());
+    }
     let path = args["path"].as_str().unwrap_or("");
     let resolved = resolve_path(path)?;
     let segments: Vec<&str> = resolved.trim_start_matches("/api/repos/").split('/').collect();
@@ -216,6 +237,48 @@ async fn propose(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Val
     Ok(json!({ "proposal": id, "before": before, "after": patch, "note": "The owner sees this as a card with Apply and Decline. Nothing changed yet." }))
 }
 
+async fn delegate(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Value, String> {
+    if !caller.owner_turn {
+        return Err("delegating needs a turn the owner started".into());
+    }
+    let repo = repo_by_name(args["repo"].as_str().unwrap_or(""))?;
+    if caller.lead_repo.as_ref().is_some_and(|own| own != &repo) {
+        return Err("a lead's helpers work in its own project only".into());
+    }
+    let task = args["task"].as_str().unwrap_or("").trim();
+    if task.is_empty() {
+        return Err("say what the helper should find out".into());
+    }
+    let title = args["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(task).chars().take(70).collect::<String>();
+    let scratch = args["isolation"].as_str() == Some("scratch");
+    let prompt = format!("You are a read-only helper in Forge (started by the owner's orchestrator or a team lead), working in the repository {repo}. Do not edit, commit or build anything{}. Find out the following and answer concretely, with file paths and evidence:\n\n{task}\n\nEnd with a short summary of what you found.", if scratch { " outside this throwaway copy" } else { "" });
+    let id = orchestrator::start_delegate(jobs, caller.thread.as_deref(), &repo, &format!("Helper: {title}"), prompt, args["model"].as_str().filter(|m| !m.is_empty()), scratch).map_err(|e| format!("{e:#}"))?;
+    Ok(json!({ "delegate": id, "note": "It runs read-only; its result comes back to this chat as a delegate message. task_status shows progress." }))
+}
+
+/// A helper this chat started: other jobs are not the caller's to read or stop through these tools.
+fn own_delegate(caller: &Caller, id: &str) -> Result<(), String> {
+    let mine = match &caller.lead_repo {
+        Some(repo) => crate::team::load(repo).is_some_and(|t| t.chat_delegates.iter().any(|d| d == id)),
+        None => caller.thread.as_deref().and_then(orchestrator::load_thread).is_some_and(|t| t.delegates.iter().any(|d| d == id)),
+    };
+    if mine { Ok(()) } else { Err(format!("{id} is not a helper this chat started")) }
+}
+
+fn task_status(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Value, String> {
+    let id = args["id"].as_str().unwrap_or("");
+    own_delegate(caller, id)?;
+    let j = jobs.job(id).ok_or("unknown job")?;
+    Ok(json!({ "status": j.status, "model": j.model, "costUsd": j.cost_usd, "last": j.lines.iter().rev().take(20).rev().collect::<Vec<_>>(), "result": crate::jobs::Jobs::summary_of(&j) }))
+}
+
+fn task_cancel(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Value, String> {
+    let id = args["id"].as_str().unwrap_or("");
+    own_delegate(caller, id)?;
+    jobs.cancel(id).map_err(|e| format!("{e:#}"))?;
+    Ok(json!({ "cancelled": id }))
+}
+
 /// The current object a proposal patches, read through the router as the owner.
 pub async fn current_value(jobs: &SharedJobs, resolved: &str, kind: &str) -> Result<Value, String> {
     let (status, value) = call_api(jobs, None, "GET", resolved, None).await;
@@ -232,6 +295,21 @@ fn tool_list() -> Value {
             "name": "forge_api",
             "description": format!("Call forge's own API, the same routes the owner's buttons use. Name repositories by folder name: /api/repos/Systms/team. Reads (GET): {}. Writes:\n{}\nEverything else is owner-only: use propose for config, method, features, or a team's brief and models.", READ.join(", "), writes.join("\n")),
             "inputSchema": { "type": "object", "properties": { "method": { "type": "string", "enum": ["GET", "POST", "PUT"] }, "path": { "type": "string" }, "body": { "type": "object" } }, "required": ["method", "path"] }
+        },
+        {
+            "name": "delegate",
+            "description": format!("Start a read-only helper (no edits, no tools, up to ${} and {} at once in this chat) to research, review or compare something in one project. isolation \"scratch\" gives it a throwaway copy of the project (for running things); \"none\" reads the project in place. Its result comes back to this chat. Never for building: building goes to a team.", orchestrator::RESEARCH_CAP_USD, orchestrator::MAX_DELEGATES),
+            "inputSchema": { "type": "object", "properties": { "repo": { "type": "string", "description": "project folder name" }, "task": { "type": "string" }, "title": { "type": "string" }, "model": { "type": "string", "description": "runtime:model, empty for the default" }, "isolation": { "type": "string", "enum": ["none", "scratch"] } }, "required": ["repo", "task"] }
+        },
+        {
+            "name": "task_status",
+            "description": "Status, last lines and result of a helper this chat started.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
+        },
+        {
+            "name": "task_cancel",
+            "description": "Stop a helper this chat started.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
         },
         {
             "name": "propose",
@@ -255,12 +333,21 @@ pub async fn mcp(axum::extract::State(jobs): axum::extract::State<SharedJobs>, h
     match rpc["method"].as_str().unwrap_or("") {
         "initialize" => reply(json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "forge", "version": "1" } })),
         m if m.starts_with("notifications/") => StatusCode::ACCEPTED.into_response(),
-        "tools/list" => reply(json!({ "tools": tool_list() })),
+        "tools/list" => {
+            let mut tools = tool_list();
+            if caller.lead_repo.is_some() {
+                tools.as_array_mut().unwrap().retain(|t| t["name"] != "propose");
+            }
+            reply(json!({ "tools": tools }))
+        }
         "tools/call" => {
             let args = &rpc["params"]["arguments"];
             let out = match rpc["params"]["name"].as_str().unwrap_or("") {
                 "forge_api" => forge_api(&jobs, &caller, args).await,
                 "propose" => propose(&jobs, &caller, args).await,
+                "delegate" => delegate(&jobs, &caller, args).await,
+                "task_status" => task_status(&jobs, &caller, args),
+                "task_cancel" => task_cancel(&jobs, &caller, args),
                 other => Err(format!("unknown tool {other}")),
             };
             let (text, error) = match out {
@@ -336,7 +423,7 @@ mod tests {
 
     #[test]
     fn writes_need_an_owner_turn_and_numbers_are_not_names() {
-        let c = Caller { thread: None, owner_turn: false };
+        let c = Caller { thread: None, owner_turn: false, lead_repo: None };
         assert!(check_request(&c, "POST", Some("/api/repos/{id}/team/meeting"), &json!({})).unwrap_err().contains("owner started"));
         assert!(check_request(&c, "GET", Some("/api/repos"), &Value::Null).is_ok());
         assert!(check_request(&c, "GET", None, &Value::Null).is_err(), "the fallback route is never an agent's");
@@ -360,10 +447,36 @@ mod tests {
         assert_eq!(call(&[]).await.unwrap().status(), StatusCode::UNAUTHORIZED);
         assert_eq!(call(&[("authorization", "Bearer nope"), ("origin", "http://evil")]).await.unwrap().status(), StatusCode::FORBIDDEN);
         // An agent's write to a route that does not exist fails instead of getting the app's page.
-        let agent = Caller { thread: None, owner_turn: true };
+        let agent = Caller { thread: None, owner_turn: true, lead_repo: None };
         assert_eq!(call_api(&jobs, Some(agent.clone()), "PUT", "/api/repos/0/team/", Some(&json!({ "running": true }))).await.0, 404);
         assert_eq!(call_api(&jobs, Some(agent.clone()), "PUT", "/api/settings", Some(&json!({}))).await.0, 403);
         assert_eq!(call_api(&jobs, Some(agent), "GE T", "/api/jobs", None).await.0, 400);
+    }
+
+    #[tokio::test]
+    async fn a_lead_reads_only_its_own_project_and_never_writes() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        // Eleven projects, so "own" is /api/repos/1 and /api/repos/10 must not pass for it.
+        let repos: Vec<String> = (0..11).map(|i| home.path().join(format!("p{i}")).to_string_lossy().into_owned()).collect();
+        for r in &repos {
+            std::fs::create_dir_all(r).unwrap();
+        }
+        crate::store::set_repos(&repos).unwrap();
+        let jobs: SharedJobs = std::sync::Arc::new(crate::jobs::Jobs::default());
+        let lead = Caller { thread: Some(format!("lead:{}", repos[1])), owner_turn: true, lead_repo: Some(repos[1].clone()) };
+        let refused = |r: Result<Value, String>| r.unwrap_err();
+        let own = forge_api(&jobs, &lead, &json!({ "method": "GET", "path": "/api/repos/p1/backlog" })).await.unwrap();
+        assert_eq!(own["status"], 200, "its own project's routes are readable: {own}");
+        assert!(refused(forge_api(&jobs, &lead, &json!({ "method": "GET", "path": "/api/repos/p10/backlog" })).await).contains("only its own project"));
+        assert!(refused(forge_api(&jobs, &lead, &json!({ "method": "POST", "path": "/api/repos/p1/backlog", "body": { "title": "x" } })).await).contains("only its own project"));
+        assert!(refused(forge_api(&jobs, &lead, &json!({ "method": "GET", "path": "/api/jobs" })).await).contains("only its own project"));
+        assert!(refused(forge_api(&jobs, &lead, &json!({ "method": "POST", "path": "/api/jobs/x/cancel" })).await).contains("only its own project"));
+        assert!(refused(propose(&jobs, &lead, &json!({ "path": "/api/repos/own/config", "patch": { "a": 1 } })).await).contains("decision"));
+        assert!(own_delegate(&lead, "1-research").is_err(), "a job that is not its helper");
+        let not_owner = Caller { thread: None, owner_turn: false, lead_repo: None };
+        assert!(refused(delegate(&jobs, &not_owner, &json!({ "repo": "x", "task": "y" })).await).contains("owner started"));
     }
 
     #[test]

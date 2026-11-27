@@ -57,6 +57,10 @@ function Proposal({ card, decide }: { card: ChatCard; decide: (card: ChatCard, d
 
 function Card({ card, act, decide }: { card: ChatCard; act: (card: ChatCard, action: string) => void; decide: (card: ChatCard, decision: string) => void }) {
   if (card.kind === "proposal") return <Proposal card={card} decide={decide} />
+  if (card.kind === "delegate") {
+    const log = card.repoId !== null && card.id ? <a className="text-flame hover:underline" href={href.repo(card.repoId, "runs", card.id)}>Open its log</a> : null
+    return <ActionCard glyph="done" eyebrow={`Read-only helper in ${card.repoName}`} title={card.title} tag={card.state === "ok" ? "Done" : "Stopped"} tagTone={card.state === "ok" ? "success" : "neutral"}>{card.note && <p className="text-muted">{card.note}</p>}{log}</ActionCard>
+  }
   if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={card.title} tag="Done" tagTone="success" />
   const tag = card.status ? ideaTag[card.status] : undefined
   const open = card.status === "idea" || card.status === "researched"
@@ -140,7 +144,7 @@ function Thread({ id }: { id: string }) {
                 {m.cards.map((card, j) => <Card key={j} card={card} act={act} decide={decide} />)}
               </div>
             ) : (
-              <ChatMessage key={i} from="agent" author={ORCHESTRATOR} glyph="done">
+              <ChatMessage key={i} from="agent" author={m.by === "delegate" ? "Helper (read-only)" : ORCHESTRATOR} glyph="done">
                 <Markdown text={m.text} />
                 {m.cards.map((card, j) => <Card key={j} card={card} act={act} decide={decide} />)}
               </ChatMessage>

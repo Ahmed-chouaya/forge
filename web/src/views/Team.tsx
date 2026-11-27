@@ -75,6 +75,8 @@ export function TeamSetup({ repoId, reload }: { repoId: number; reload: () => vo
   )
 }
 
+const AUTHORS: Record<string, string> = { lead: "Lead", orchestrator: "Orchestrator", delegate: "Helper (read-only)" }
+
 function Said({ by, at, text, files }: { by: string; at: number; text: string; files?: TeamT["chat"][number]["files"] }) {
   if (by === "owner") {
     return (
@@ -85,7 +87,7 @@ function Said({ by, at, text, files }: { by: string; at: number; text: string; f
     )
   }
   return (
-    <ChatMessage from="agent" author={`${by === "lead" ? "Lead" : "Forge"}, ${ago(at)}`} glyph={by === "lead" ? "done" : undefined}>
+    <ChatMessage from="agent" author={`${AUTHORS[by] ?? "Forge"}, ${ago(at)}`} glyph={by === "lead" ? "done" : undefined}>
       {text && <Markdown text={text} />}
       <SentChips files={files ?? []} />
     </ChatMessage>

@@ -1,0 +1,8 @@
+{ "steps": [
+  { "mcp": { "tool": "delegate", "args": { "repo": "REPO", "task": "Read the README.", "title": "README", "model": "fake:child-1s" } } },
+  { "mcp": { "tool": "delegate", "args": { "repo": "REPO", "task": "Look for a hello file.", "title": "hello file", "model": "fake:child-3s" } } },
+  { "mcp": { "tool": "delegate", "args": { "repo": "REPO", "task": "Read forge.json.", "title": "settings", "model": "fake:child-long", "isolation": "scratch" } } },
+  { "mcp": { "tool": "delegate", "args": { "repo": "REPO", "task": "One more.", "model": "fake:child-1s" } } },
+  { "mcp": { "tool": "forge_api", "args": { "method": "POST", "path": "/api/repos/REPO/backlog", "body": { "title": "From the chat" } } } },
+  { "result": "I asked three helpers." }
+] }
