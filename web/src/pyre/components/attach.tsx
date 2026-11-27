@@ -34,8 +34,8 @@ export function FileChip({ name, size, mime, state = "ready", error, thumbUrl, h
 }) {
   const body = (
     <>
-      <span className="flex w-10 shrink-0 items-center justify-center self-stretch overflow-hidden border-r border-line bg-bg text-label text-spark">
-        {thumbUrl ? <img src={thumbUrl} alt="" className="size-full object-cover" /> : state === "uploading" ? <Glyph state="reading" /> : typeLabel(name, mime)}
+      <span className="relative flex w-10 shrink-0 items-center justify-center self-stretch overflow-hidden border-r border-line bg-bg text-label text-spark">
+        {thumbUrl ? <img src={thumbUrl} alt="" className="absolute inset-0 size-full object-cover" /> : state === "uploading" ? <Glyph state="reading" /> : typeLabel(name, mime)}
       </span>
       <span className="grid min-w-0 px-2.5 py-1">
         <span className="truncate text-body text-ink">{name || "pasted image"}</span>

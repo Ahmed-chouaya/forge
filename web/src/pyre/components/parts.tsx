@@ -102,19 +102,3 @@ export function Timeline({ items, label = "What happened" }: { items: { tone: "w
     </ol>
   )
 }
-
-export function ChipSelect({ label, value, options, onChange }: { label: string; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void }) {
-  return (
-    <span className="relative inline-flex">
-      <select
-        aria-label={label}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-8 max-w-56 appearance-none truncate border border-line bg-surface pr-7 pl-2.5 text-body text-muted transition-colors hover:border-line-strong hover:text-ink focus:border-flame focus:outline-none"
-      >
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-      <span aria-hidden className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-label text-muted">▾</span>
-    </span>
-  )
-}

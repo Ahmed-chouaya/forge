@@ -20,6 +20,12 @@
         },
         {
           "expectVisible": "button:has-text('Send'):not([disabled])"
+        },
+        {
+          "expectVisible": "[title='Attach files']"
+        },
+        {
+          "expectVisible": "button[aria-label^='Model:']"
         }
       ]
     },

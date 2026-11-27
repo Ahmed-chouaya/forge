@@ -1,12 +1,14 @@
 import { useState } from "react"
 import { AttachButton, Badge, Button, Card, FileChip, Input, Switch, Textarea, cn } from "../pyre"
-import { api, post, put, uploadFile, uploadUrl, type Attachment, type Decision, type KeyNeed, type Models, type Team as TeamT, type TeamTask } from "../api"
+import { api, post, put, uploadUrl, type Attachment, type Decision, type KeyNeed, type Models, type Team as TeamT, type TeamTask } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
 import { useScrollToEnd } from "../hooks/useScrollToEnd"
 import { Empty, ErrorNote, JobLog, ago } from "../ui/bits"
 import { FileLinks, Markdown } from "../ui/Markdown"
 import { ModelPicker } from "../ui/ModelPicker"
+import { useAttachments } from "../hooks/useAttachments"
+import { PendingChips } from "../ui/AttachmentChips"
 import type { RepoProps } from "./RepoView"
 
 const columns: { title: string; statuses: TeamTask["status"][] }[] = [
@@ -81,29 +83,6 @@ function Files({ files, onRemove }: { files: Attachment[]; onRemove?: (id: strin
     </div>
   )
 }
-function useAttachments() {
-  const [files, setFiles] = useState<Attachment[]>([])
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const add = async (list: FileList | File[]) => {
-    const picked = [...list]
-    if (!picked.length) return
-    setBusy(true)
-    setError(null)
-    try {
-      for (const f of picked) {
-        const a = await uploadFile(f)
-        setFiles((prev) => [...prev, a])
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  return { files, busy, error, add, remove: (id: string) => setFiles((f) => f.filter((x) => x.id !== id)), clear: () => setFiles([]) }
-}
-
 function Paperclip({ busy, onFiles }: { busy: boolean; onFiles: (f: File[]) => void }) {
   return <span className="absolute top-1 right-1"><AttachButton onFiles={onFiles} disabled={busy} label={busy ? "Uploading…" : "Attach files"} /></span>
 }
@@ -115,8 +94,8 @@ function LeadChat({ repoId, team, reload }: { repoId: number; team: TeamT; reloa
   const chat = team.chat ?? []
   const typing = team.leadTyping || chat.at(-1)?.by === "owner"
   const box = useScrollToEnd<HTMLDivElement>(`${chat.length}-${typing}`)
-  const ready = Boolean(text.trim()) || att.files.length > 0
-  const send = () => act(async () => { await post(`/api/repos/${repoId}/team/chat`, { text, files: att.files.map((f) => f.id) }); setText(""); att.clear() })
+  const ready = Boolean(text.trim()) || att.ids.length > 0
+  const send = () => act(async () => { await post(`/api/repos/${repoId}/team/chat`, { text, files: att.ids }); setText(""); att.clear() })
   return (
     <Card title="Talk to the lead" action={typing ? <span className="text-xs text-flame">the lead is replying…</span> : undefined}>
       <div
@@ -140,15 +119,15 @@ function LeadChat({ repoId, team, reload }: { repoId: number; team: TeamT; reloa
             ))
           )}
         </div>
-        {att.files.length > 0 && <Files files={att.files} onRemove={att.remove} />}
+        {att.items.length > 0 && <div className="flex flex-wrap gap-2"><PendingChips att={att} /></div>}
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (ready && !att.busy) void send() }}>
           <div className="relative min-w-0 flex-1">
             <Input aria-label="Message the lead" placeholder="Ask, or say what to add or change" value={text} onChange={(e) => setText(e.target.value)} onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void att.add(e.clipboardData.files) } }} style={{ paddingRight: 44 }} />
-            <Paperclip busy={att.busy} onFiles={att.add} />
+            <Paperclip busy={att.busy} onFiles={(f) => void att.add(f)} />
           </div>
           <Button type="submit" size="sm" variant="secondary" disabled={!ready || att.busy}>Send</Button>
         </form>
-        <ErrorNote error={error ?? att.error} />
+        <ErrorNote error={error} />
       </div>
     </Card>
   )
@@ -222,8 +201,8 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
   const [dragging, setDragging] = useState(false)
   const { error, act } = useAct(reload)
   const att = useAttachments()
-  const send = (answer: string, ask = false) => act(async () => { await post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer, ask, files: att.files.map((f) => f.id) }); setText(""); att.clear() })
-  const ready = Boolean(text.trim()) || att.files.length > 0
+  const send = (answer: string, ask = false) => act(async () => { await post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer, ask, files: att.ids }); setText(""); att.clear() })
+  const ready = Boolean(text.trim()) || att.ids.length > 0
   const waiting = d.thread?.at(-1)?.by === "owner"
   return (
     <div
@@ -244,7 +223,7 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
           {d.options.map((o) => <Button key={o} size="sm" variant="secondary" onClick={() => void send(o)}>{o}</Button>)}
         </div>
       )}
-      {att.files.length > 0 && <Files files={att.files} onRemove={att.remove} />}
+      {att.items.length > 0 && <div className="flex flex-wrap gap-2"><PendingChips att={att} /></div>}
       <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (ready) void send(text) }}>
         <div className="relative min-w-48 flex-1">
           <Input
@@ -255,12 +234,12 @@ function DecisionCard({ repoId, d, reload }: { repoId: number; d: Decision; relo
             onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void att.add(e.clipboardData.files) } }}
             style={{ paddingRight: 44 }}
           />
-          <Paperclip busy={att.busy} onFiles={att.add} />
+          <Paperclip busy={att.busy} onFiles={(f) => void att.add(f)} />
         </div>
         <Button type="submit" size="sm" variant="secondary" disabled={!ready || att.busy}>Answer</Button>
         <Button size="sm" variant="ghost" disabled={!ready || att.busy} onClick={() => void send(text, true)}>Ask the lead</Button>
       </form>
-      <ErrorNote error={error ?? att.error} />
+      <ErrorNote error={error} />
     </div>
   )
 }

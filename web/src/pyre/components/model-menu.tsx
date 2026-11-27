@@ -22,7 +22,7 @@ export function ModelMenu({ value, onChange, models, defaultLabel, allowDefault 
   const chosen = models.find((m) => m.ref === value)
   const runtimeOf = (ref: string) => (ref.startsWith("opencode:") ? "opencode" : "claude")
   const shown = value === "" && allowDefault
-    ? { runtime: defaultLabel ? RUNTIME[runtimeOf(defaultLabel)] : "", name: "Default model" }
+    ? { runtime: "", name: "Default model" }
     : chosen
       ? { runtime: RUNTIME[chosen.runtime], name: chosen.label }
       : { runtime: RUNTIME[runtimeOf(value)], name: value ? `${value.replace(/^\w+:/, "")} (not on this machine)` : "Pick a model" }
@@ -30,7 +30,7 @@ export function ModelMenu({ value, onChange, models, defaultLabel, allowDefault 
     .map((rt) => ({
       label: GROUP[rt],
       options: [
-        ...(rt === "claude" && allowDefault ? [{ value: "", label: "Default model", note: defaultLabel ? `From App settings: ${defaultLabel.replace(/^\w+:/, "")}` : "From App settings" }] : []),
+        ...(rt === "claude" && allowDefault ? [{ value: "", label: "Default model", note: defaultLabel ? `From App settings: ${defaultLabel}` : "From App settings" }] : []),
         ...models.filter((m) => m.runtime === rt).map((m) => ({ value: m.ref, label: m.label, tag: m.free ? "free" : undefined })),
       ],
     }))

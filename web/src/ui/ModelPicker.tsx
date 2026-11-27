@@ -7,11 +7,19 @@ export function useModels() {
   return usePoll(() => api<ModelOption[]>("/api/models"), 0, "models")
 }
 
+const cleanLabel = (label: string) => {
+  const short = label.replace(/^(Claude Code|OpenCode)\s*·\s*/, "")
+  return short === "default model" ? "Claude's own default" : short
+}
+
 export function ModelPicker({ label, value, onChange, hint, allowDefault = true, footer }: { label?: string; value: string; onChange: (ref: string) => void; hint?: string; allowDefault?: boolean; footer?: ReactNode }) {
   const id = useId()
   const models = useModels()
   const settings = usePoll(() => (allowDefault ? api<AppSettings>("/api/settings") : Promise.resolve(null)), 0, `settings-${allowDefault}`)
-  const menu = <ModelMenu value={value} onChange={onChange} models={models.data ?? []} allowDefault={allowDefault} defaultLabel={settings.data?.model || undefined} label={label ?? "Model"} footer={footer} />
+  const list = (models.data ?? []).map((m) => ({ ...m, label: cleanLabel(m.label) }))
+  const fallback = settings.data?.model
+  const defaultLabel = fallback ? list.find((m) => m.ref === fallback)?.label ?? fallback.replace(/^\w+:/, "") : undefined
+  const menu = <ModelMenu value={value} onChange={onChange} models={list} allowDefault={allowDefault} defaultLabel={defaultLabel} label={label ?? "Model"} footer={footer} />
   if (!label) return menu
   const help = hint ?? (!models.data ? "Reading the models this machine offers…" : undefined)
   return (

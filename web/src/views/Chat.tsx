@@ -1,18 +1,17 @@
 import { useState } from "react"
-import { ActionCard, Button, ChatMessage, ChatThread, ChipSelect, Composer, ErrorNote, Glyph, type BadgeTone, type GlyphState } from "../pyre"
+import { ActionCard, AttachButton, Button, ChatMessage, ChatThread, Composer, ErrorNote, Glyph, type BadgeTone, type GlyphState } from "../pyre"
 import { api, post, put, type Chat, type ChatCard } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
 import { useScrollToEnd } from "../hooks/useScrollToEnd"
-import { useModels } from "../ui/ModelPicker"
+import { useAttachments } from "../hooks/useAttachments"
+import { PendingChips, SentChips } from "../ui/AttachmentChips"
+import { ModelPicker } from "../ui/ModelPicker"
 import { Markdown } from "../ui/Markdown"
 
 export const ORCHESTRATOR = "Orchestrator"
 
-function useModelOptions() {
-  const models = useModels()
-  return [{ value: "", label: "Default model" }, ...(models.data ?? []).map((m) => ({ value: m.ref, label: m.label }))]
-}
+const SWITCH_NOTE = "Switching keeps the chat. The next reply uses the new model."
 
 const ideaTag: Record<string, { label: string; tone: BadgeTone }> = {
   idea: { label: "Not planned", tone: "neutral" },
@@ -60,7 +59,7 @@ function Card({ card, act }: { card: ChatCard; act: (card: ChatCard, action: str
 
 function Thread({ id }: { id: string }) {
   const chat = usePoll(() => api<Chat>(`/api/chats/${encodeURIComponent(id)}`), 2000, `chat-${id}`)
-  const options = useModelOptions()
+  const att = useAttachments()
   const [text, setText] = useState("")
   const [error, setError] = useState<string | null>(null)
   const c = chat.data
@@ -74,11 +73,14 @@ function Thread({ id }: { id: string }) {
       setError(e instanceof Error ? e.message : String(e))
     }
   }
+  const ready = (Boolean(text.trim()) || att.ids.length > 0) && !att.busy
   const send = () => {
-    if (!text.trim()) return
+    if (!ready) return
     const t = text
+    const files = att.ids
     setText("")
-    void run(() => post(`/api/chats/${encodeURIComponent(id)}/messages`, { text: t }))
+    att.clear()
+    void run(() => post(`/api/chats/${encodeURIComponent(id)}/messages`, { text: t, files }))
   }
   const act = (card: ChatCard, action: string) => void run(() => post(`/api/chats/${encodeURIComponent(id)}/act`, { repo: card.repoId, idea: card.idea, action }))
   if (chat.error && !c) return <ErrorNote error={chat.error} />
@@ -89,7 +91,10 @@ function Thread({ id }: { id: string }) {
         <ChatThread label={`Chat with the ${ORCHESTRATOR}`}>
           {(c?.messages ?? []).map((m, i) =>
             m.by === "owner" ? (
-              <ChatMessage key={i} from="you">{m.text}</ChatMessage>
+              <div key={i} className="grid justify-items-end gap-2">
+                {m.text && <ChatMessage from="you">{m.text}</ChatMessage>}
+                <SentChips files={m.files ?? []} />
+              </div>
             ) : m.by === "forge" ? (
               <div key={i} className="grid gap-2.5">
                 <p className="text-muted">{m.text}</p>
@@ -117,25 +122,29 @@ function Thread({ id }: { id: string }) {
         value={text}
         onChange={(e) => setText(e.target.value)}
         onSubmit={send}
-        tools={c && <ChipSelect label="Model" value={c.model} options={options} onChange={(model) => void run(() => put(`/api/chats/${encodeURIComponent(id)}`, { model }))} />}
-        action={<Button size="sm" lit={Boolean(text.trim())} disabled={!text.trim()} onClick={send}>Send</Button>}
+        onFiles={(f) => void att.add(f)}
+        busy={att.busy}
+        files={<PendingChips att={att} />}
+        tools={<><AttachButton onFiles={(f) => void att.add(f)} />{c && <ModelPicker value={c.model} onChange={(model) => void run(() => put(`/api/chats/${encodeURIComponent(id)}`, { model }))} footer={SWITCH_NOTE} />}</>}
+        action={<Button size="sm" lit={ready} disabled={!ready} onClick={send}>Send</Button>}
       />
     </div>
   )
 }
 
 function NewChat({ inboxCount, working }: { inboxCount: number; working: number }) {
-  const options = useModelOptions()
+  const att = useAttachments()
   const [text, setText] = useState("")
   const [model, setModel] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const ready = (Boolean(text.trim()) || att.ids.length > 0) && !att.busy && !busy
   const send = async () => {
-    if (!text.trim() || busy) return
+    if (!ready) return
     setBusy(true)
     setError(null)
     try {
-      const res = await post<{ id: string }>("/api/chats", { text, model })
+      const res = await post<{ id: string }>("/api/chats", { text, model, files: att.ids })
       location.hash = href.chat(res.id)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -151,8 +160,11 @@ function NewChat({ inboxCount, working }: { inboxCount: number; working: number 
         value={text}
         onChange={(e) => setText(e.target.value)}
         onSubmit={() => void send()}
-        tools={<ChipSelect label="Model" value={model} options={options} onChange={setModel} />}
-        action={<Button size="sm" lit={Boolean(text.trim()) && !busy} disabled={!text.trim() || busy} onClick={() => void send()}>Send</Button>}
+        onFiles={(f) => void att.add(f)}
+        busy={att.busy}
+        files={<PendingChips att={att} />}
+        tools={<><AttachButton onFiles={(f) => void att.add(f)} /><ModelPicker value={model} onChange={setModel} /></>}
+        action={<Button size="sm" lit={ready} disabled={!ready} onClick={() => void send()}>Send</Button>}
       />
       <ErrorNote error={error} />
       <div className="flex flex-wrap gap-x-6 gap-y-2 text-muted">
