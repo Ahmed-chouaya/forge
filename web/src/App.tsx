@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Button, Dialog, FireMark, Input, Switch, Textarea, cn } from "./pyre"
+import { AppShell, Button, Dialog, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
 import { api, post, type Job, type Models, type Repo } from "./api"
 import { ModelPicker } from "./ui/ModelPicker"
 import { usePoll } from "./hooks/usePoll"
@@ -117,46 +117,32 @@ export function App() {
   const schedules = usePoll(() => api<Parameters<typeof inboxItems>[2]>("/api/schedules"), 15000, "schedules")
   const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? [], schedules.data ?? []).length
   if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
-  const navLink = (active: boolean) =>
-    cn(
-      "flex h-9 items-center justify-between gap-2 border-l-2 px-3 text-[13px] transition-colors duration-150",
-      "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame",
-      active ? "border-flame bg-surface-2 text-ink" : "border-transparent text-muted hover:bg-surface hover:text-ink",
-    )
   const running = (root: string) => (jobs.data ?? []).some((j) => j.repo === root && j.status === "running")
+  const repoGlyph = (r: Repo) => (running(r.root) || r.team?.running ? "building" : !r.stats?.lastRun ? "idle" : r.stats.lastRun.ok ? "done" : "stuck")
+
+  const sidebar = (
+    <>
+      <SidebarSection label="Main">
+        <SidebarLink href={href.inbox} active={route.page === "inbox"} trailing={inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Inbox</SidebarLink>
+        <SidebarLink href={href.settings} active={route.page === "settings"}>App settings</SidebarLink>
+        <SidebarLink href={href.pyre} active={route.page === "pyre"}>Design system</SidebarLink>
+      </SidebarSection>
+      <SidebarSection label="Repositories" className="min-h-0 overflow-y-auto">
+        {(repos.data ?? []).map((r) => (
+          <SidebarLink key={r.root} href={href.repo(r.id)} active={route.page === "repo" && route.repo === r.id} glyph={r.exists ? repoGlyph(r) : "stuck"} trailing={!r.exists && <span className="text-label text-danger">missing</span>}>{r.name}</SidebarLink>
+        ))}
+      </SidebarSection>
+      <div className="mx-3 grid gap-1">
+        <Button variant="ghost" size="sm" onClick={() => setCreating(true)}>New project</Button>
+        <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>Add repository</Button>
+      </div>
+      <ErrorNote error={repos.error && "The forge app is not reachable. Is forge-app running?"} />
+    </>
+  )
 
   return (
-    <div className="grid min-h-screen grid-cols-1 md:grid-cols-[248px_1fr]">
-      <aside className="flex flex-col gap-6 border-b border-line bg-bg px-3 py-5 md:sticky md:top-0 md:h-screen md:border-r md:border-b-0">
-        <a href="#/" className="flex items-center gap-2 px-3 font-display text-base text-ink uppercase focus-visible:outline-2 focus-visible:outline-flame">
-          <FireMark size={18} />Forge
-        </a>
-        <nav className="grid gap-px" aria-label="Main">
-          <a href={href.inbox} className={navLink(route.page === "inbox")}>
-            Inbox
-            {inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-[11px] text-flame tabular-nums">{inboxCount}</span>}
-          </a>
-          <a href={href.settings} className={navLink(route.page === "settings")}>App settings</a>
-          <a href={href.pyre} className={navLink(route.page === "pyre")}>Design system</a>
-        </nav>
-        <div className="grid min-h-0 gap-2">
-          <span className="px-3 text-[11px] text-muted uppercase">Repositories</span>
-          <nav className="grid gap-px overflow-y-auto" aria-label="Repositories">
-            {(repos.data ?? []).map((r) => (
-              <a key={r.root} href={href.repo(r.id)} className={navLink(route.page === "repo" && route.repo === r.id)} title={r.root}>
-                <span className="truncate">{r.name}</span>
-                {!r.exists ? <span className="text-[11px] text-danger">missing</span> : running(r.root) || r.team?.running ? <FireMark size={10} /> : r.stats?.lastRun ? <span className={cn("size-2 shrink-0", r.stats.lastRun.ok ? "bg-success" : "bg-danger")} aria-label={r.stats.lastRun.ok ? "last run passed" : "last run failed"} /> : null}
-              </a>
-            ))}
-          </nav>
-          <div className="mx-3 grid gap-1">
-            <Button variant="ghost" size="sm" onClick={() => setCreating(true)}>New project</Button>
-            <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>Add repository</Button>
-          </div>
-        </div>
-        <ErrorNote error={repos.error && "The forge app is not reachable. Is forge-app running?"} />
-      </aside>
-      <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">
+    <>
+    <AppShell sidebar={sidebar}>
         {route.page === "repo" && repos.data?.[route.repo] ? (
           <RepoView key={route.repo} repo={repos.data[route.repo]!} route={route} jobs={(jobs.data ?? []).filter((j) => j.repo === repos.data![route.repo]!.root)} reload={() => { void repos.reload(); void jobs.reload() }} />
         ) : route.page === "repo" && repos.data ? (
@@ -170,9 +156,9 @@ export function App() {
         ) : (
           <Home repos={repos.data} onAdd={() => setAdding(true)} onNew={() => setCreating(true)} />
         )}
-      </main>
+    </AppShell>
       <NewProject open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); void repos.reload(); location.hash = href.repo(id, "team") }} />
       <AddRepo open={adding} onClose={() => setAdding(false)} onAdded={(id) => { setAdding(false); void repos.reload(); location.hash = href.repo(id) }} />
-    </div>
+    </>
   )
 }

@@ -192,6 +192,15 @@
         },
         {
           "expectVisible": "role=slider[name='Verifier effort']"
+        },
+        {
+          "expectVisible": "ol[aria-label='Team pipeline']"
+        },
+        {
+          "expectVisible": "a[aria-label='Show 40 done tasks']"
+        },
+        {
+          "expectVisible": "role=log[name='Chat with the lead']"
         }
       ]
     }

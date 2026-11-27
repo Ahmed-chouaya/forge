@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { Badge, Banner, Bracket, Button, Card, Checkbox, Collapsible, Composer, EmptyState, FireMark, FireProgress, Flare, Glyph, Input, Kbd, Level, Meter, PageHeader, Select, Switch, Tabs, glyphLabel, useFlare, type GlyphState } from "../pyre"
+import { ActionCard, Badge, Banner, Board, Bracket, Button, Card, ChatMessage, ChatThread, Checkbox, Collapsible, Composer, EmptyState, FireMark, FireProgress, Flare, Glyph, Input, Kbd, Level, List, ListRow, Meter, PageHeader, Pipeline, Select, SplitView, Switch, Table, Tabs, TaskCard, Td, Tr, glyphLabel, useFlare, type GlyphState } from "../pyre"
 
 const STATES: GlyphState[] = ["thinking", "reading", "building", "verifying", "researching", "waiting", "stuck", "done", "idle", "idea"]
 
@@ -121,6 +121,55 @@ export function PyreGallery() {
         </Collapsible>
         <EmptyState action={<Button variant="secondary">Start a project</Button>}>No repositories yet. Start a project from a brief, or add a folder you already have.</EmptyState>
       </div>
+
+      <h2 className="font-display text-head uppercase">Layout parts</h2>
+
+      <Pipeline
+        label="Team pipeline"
+        stages={[
+          { name: "Lead", glyph: "thinking", lines: ["Re-planning T57"] },
+          { name: "Workers 2/2", glyph: "building", lines: ["T48 editing inbox.tsx", "T55 reading google.ts"] },
+          { name: "Verifier", glyph: "stuck", lines: ["T54 on phone width", "T26 and T27 rejected 3 times"], warn: true },
+          { name: "Gate", glyph: "idle", lines: ["Nothing waiting"] },
+          { name: "main", glyph: "done", lines: ["40 merged", "Last one 6 min ago"] },
+        ]}
+      />
+
+      <Board
+        done={{ count: 40, href: "#/pyre" }}
+        columns={[
+          { title: "To do", count: 2, children: <><TaskCard href="#/pyre" id="T55" tag="try 2 of 3" title="Google sign-in button on sign-in and sign-up" /><TaskCard href="#/pyre" id="T57" title="Hold-to-talk voice capture" note="Starts after T56" /></> },
+          { title: "Building", count: 1, children: <TaskCard href="#/pyre" id="T48" glyph="building" title="Complete and reschedule items from Inbox and Today" note="Editing app/(tabs)/inbox.tsx" /> },
+          { title: "Checking", count: 1, children: <TaskCard href="#/pyre" id="T54" glyph="verifying" tag="try 3 of 3" title="Schedule shows the day plan and unplaced tasks" note="Verifier on desktop and phone" noteTone="flame" /> },
+          { title: "Stuck", tone: "danger", count: 1, children: <TaskCard href="#/pyre" id="T26" glyph="stuck" tag="3 of 3 used" tagTone="danger" title="Capture sheet posts text and offers Undo" note="Covers the tab bar on phones" noteTone="danger" selected /> },
+        ]}
+      />
+
+      <SplitView
+        detailLabel="Selected run"
+        main={
+          <Table label="Runs" columns={[{ label: "Result" }, { label: "Kind" }, { label: "Summary" }, { label: "When", className: "max-md:hidden" }]}>
+            <Tr onOpen={() => {}}><Td><Badge tone="success">pass</Badge></Td><Td>check</Td><Td>No new lint violations</Td><Td className="text-muted max-md:hidden">15 h ago</Td></Tr>
+            <Tr onOpen={() => {}}><Td><Badge tone="danger">fail</Badge></Td><Td>verify</Td><Td>176 passed, 2 failed</Td><Td className="text-muted max-md:hidden">17 h ago</Td></Tr>
+          </Table>
+        }
+        detail={<><b className="text-title font-bold">verify, 17 h ago</b><p className="text-muted">Details open beside the list, never far below it.</p></>}
+      />
+
+      <List label="Needs you">
+        <ListRow glyph="waiting" title="Systms asks: re-check T26 and T27 on a device build?" meta="Blocks T27. The lead asked 4 minutes ago." actions={<><Button variant="ghost" size="sm">Open</Button><Button size="sm">Answer</Button></>} />
+        <ListRow glyph="waiting" title="Systms needs 3 keys" meta="GOOGLE_WEB_CLIENT_SECRET, CALENDAR_TOKEN_KEY, CALENDAR_PROVIDER" actions={<Button variant="secondary" size="sm">Enter keys</Button>} />
+      </List>
+
+      <ChatThread label="Chat with the lead">
+        <ChatMessage from="you">New idea for Systms: captures should work offline and sync later.</ChatMessage>
+        <ChatMessage from="agent" author="Lead" glyph="done">
+          <p>It touches the capture sheet, where T26 is stuck, so it waits in the backlog.</p>
+          <ActionCard tone="spark" glyph="idea" eyebrow="Added to the Systms backlog" title="B14 Offline capture with sync later" tag="Not planned" actions={<><Button variant="secondary" size="sm">Plan it</Button><Button variant="secondary" size="sm">Research first</Button><Button variant="ghost" size="sm">Leave in backlog</Button></>}>
+            <p className="text-muted">Touches the capture sheet and the inbox API. No code changes until you choose.</p>
+          </ActionCard>
+        </ChatMessage>
+      </ChatThread>
 
       <footer className="flex flex-wrap items-center gap-5 border-t border-line pt-4 text-label text-muted">
         <span className="flex items-center gap-2"><FireMark size={14} /> Forge mark</span>

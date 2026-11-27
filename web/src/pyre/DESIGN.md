@@ -122,6 +122,16 @@ Silkscreen is uppercase-only in practice. Never set paragraphs in it.
 | `Collapsible` | `summary`, `count`, `defaultOpen` | Native `<details>` for long or secondary content. |
 | `Flare` + `useFlare` | `trigger` | Flares spark, cools to ember, settles to a line after a success. |
 | `Kbd` | | A key hint. |
+| `AppShell` | `sidebar`, `footer`, `brand` | Sticky sidebar on desktop; on phones a top bar with a Menu button that closes after navigation. |
+| `SidebarSection` / `SidebarLink` | `label` / `href`, `active`, `glyph`, `trailing` | Sidebar groups and links, with an optional agent glyph. |
+| `KeyHints` | | Bottom bar of `Kbd` hints. Hidden on phones. |
+| `SplitView` | `main`, `detail`, `detailLabel` | Details beside a list on wide screens, below it on narrow ones. |
+| `Pipeline` | `stages` (`name`, `glyph`, `lines`, `warn`) | Left-to-right flow of work. A `warn` stage gets a red edge. Scrolls inside itself on narrow screens. |
+| `Board` / `TaskCard` | `columns`, `done` / `id`, `glyph`, `tag`, `title`, `note`, `selected`, `href` | Columns of task cards; Done collapses into one narrow strip. |
+| `Table` / `Tr` / `Td` | `columns`, `label` / `onOpen` | Dense rows. A row with `onOpen` opens on click, Enter or Space. |
+| `List` / `ListRow` | `label` / `glyph`, `title`, `meta`, `actions`, `href` | Rows of things that need you, each with its actions. |
+| `ActionCard` | `glyph`, `eyebrow`, `title`, `tag`, `tone`, `actions` | A result the person acts on, inside a chat or a list. |
+| `ChatThread` / `ChatMessage` | `label` / `from`, `author`, `glyph` | A conversation; your messages sit right, the agent's left. |
 | `FireCanvas` | `mode` (`molten` · `flame`), `lit`, `igniteOnHover`, `reach` | Low-level. Fills its positioned parent; the parent receives the pointer events. |
 | `startFire(canvas, options)` | Same options | Framework-free engine for non-React code. Returns `{ setLit, stop }`. |
 

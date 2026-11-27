@@ -1,0 +1,207 @@
+import { useState, type KeyboardEvent, type ReactNode } from "react"
+import { Glyph, type GlyphState } from "./glyph"
+import { Badge, type BadgeTone } from "./badge"
+import { FireMark } from "./fire-mark"
+import { cn } from "../cn"
+
+export function AppShell({ brand = "Forge", sidebar, children, footer }: { brand?: string; sidebar: ReactNode; children: ReactNode; footer?: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="grid min-h-screen grid-cols-1 content-start md:grid-cols-[248px_minmax(0,1fr)]">
+      <div className="flex h-12 items-center justify-between border-b border-line px-4 md:hidden">
+        <span className="flex items-center gap-2 font-display uppercase"><FireMark size={16} />{brand}</span>
+        <button type="button" aria-expanded={open} aria-controls="pyre-sidebar" onClick={() => setOpen((o) => !o)} className="h-8 border border-line-strong bg-surface-2 px-3 font-display text-label uppercase focus-visible:outline-2 focus-visible:outline-flame">
+          {open ? "Close" : "Menu"}
+        </button>
+      </div>
+      <aside id="pyre-sidebar" onClick={(e) => { if ((e.target as HTMLElement).closest("a,button")) setOpen(false) }} className={cn("flex-col gap-6 border-b border-line px-3 py-5 md:sticky md:top-0 md:flex md:h-screen md:border-r md:border-b-0", open ? "flex" : "hidden")}>
+        <a href="#/" className="hidden items-center gap-2 px-3 font-display text-title uppercase focus-visible:outline-2 focus-visible:outline-flame md:flex"><FireMark size={18} />{brand}</a>
+        {sidebar}
+      </aside>
+      <div className="flex min-w-0 flex-col">
+        <main className="min-w-0 flex-1 px-4 py-6 md:px-8 md:py-8">{children}</main>
+        {footer}
+      </div>
+    </div>
+  )
+}
+
+export function SidebarSection({ label, children, className }: { label?: string; children: ReactNode; className?: string }) {
+  return (
+    <nav aria-label={label} className={cn("grid gap-px", className)}>
+      {label && <span className="px-3 pb-1.5 text-label text-muted uppercase">{label}</span>}
+      {children}
+    </nav>
+  )
+}
+
+export function SidebarLink({ href, active, glyph, trailing, children }: { href: string; active?: boolean; glyph?: GlyphState; trailing?: ReactNode; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "flex h-9 items-center gap-2.5 border-l-2 px-3 transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame",
+        active ? "border-flame bg-surface-2 text-ink" : "border-transparent text-muted hover:bg-surface hover:text-ink",
+      )}
+    >
+      {glyph && <Glyph state={glyph} />}
+      <span className="min-w-0 grow truncate">{children}</span>
+      {trailing}
+    </a>
+  )
+}
+
+export function KeyHints({ children }: { children: ReactNode }) {
+  return <div className="hidden h-8 items-center gap-5 overflow-hidden border-t border-line bg-surface px-4 text-label whitespace-nowrap text-muted md:flex">{children}</div>
+}
+
+export function SplitView({ main, detail, detailLabel }: { main: ReactNode; detail?: ReactNode; detailLabel: string }) {
+  return (
+    <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div className="min-w-0">{main}</div>
+      {detail && <aside aria-label={detailLabel} className="grid min-w-0 content-start gap-4 border border-line bg-surface p-4 xl:sticky xl:top-8 xl:max-h-[calc(100vh-4rem)] xl:overflow-auto">{detail}</aside>}
+    </div>
+  )
+}
+
+export type Stage = { name: string; glyph: GlyphState; lines: ReactNode[]; warn?: boolean }
+
+export function Pipeline({ stages, label = "Pipeline" }: { stages: Stage[]; label?: string }) {
+  return (
+    <ol aria-label={label} className="grid auto-cols-[minmax(150px,1fr)] grid-flow-col overflow-x-auto border border-line">
+      {stages.map((s, i) => (
+        <li
+          key={s.name}
+          className={cn(
+            "relative grid min-w-0 content-start gap-1.5 px-3.5 py-3",
+            i < stages.length - 1 && "border-r border-line",
+            s.warn && "bg-danger/5 shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-danger)_55%,transparent)]",
+          )}
+        >
+          <span className="flex items-center justify-between gap-2"><b className="font-bold">{s.name}</b><Glyph state={s.glyph} /></span>
+          {s.lines.map((l, j) => <span key={j} className={cn("truncate text-label", s.warn ? "text-danger" : "text-muted")}>{l}</span>)}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+export function TaskCard({ id, glyph, tag, tagTone, title, note, noteTone, selected, href }: { id: string; glyph?: GlyphState; tag?: string; tagTone?: BadgeTone; title: string; note?: string; noteTone?: "muted" | "flame" | "danger" | "spark"; selected?: boolean; href: string }) {
+  const tones = { muted: "text-muted", flame: "text-flame", danger: "text-danger", spark: "text-spark" }
+  return (
+    <a
+      href={href}
+      aria-current={selected ? "true" : undefined}
+      className={cn(
+        "grid gap-1.5 border p-3 transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame",
+        selected ? "border-flame bg-surface-2" : glyph === "stuck" ? "border-danger/50 bg-surface hover:bg-surface-2" : "border-line bg-surface hover:bg-surface-2",
+      )}
+    >
+      <span className="flex items-center justify-between gap-2 text-label text-muted">
+        <span className="flex items-center gap-1.5">{glyph && <Glyph state={glyph} />}{id}</span>
+        {tag && <Badge tone={tagTone}>{tag}</Badge>}
+      </span>
+      <span className="leading-snug [overflow-wrap:anywhere]">{title}</span>
+      {note && <span className={cn("text-label", tones[noteTone ?? "muted"])}>{note}</span>}
+    </a>
+  )
+}
+
+export type BoardColumn = { title: string; tone?: "danger"; children: ReactNode; count: number }
+
+export function Board({ columns, done }: { columns: BoardColumn[]; done?: { count: number; href: string } }) {
+  return (
+    <section aria-label="Board" className="grid auto-cols-[minmax(180px,1fr)] grid-flow-col gap-3 overflow-x-auto">
+      {columns.map((c) => (
+        <div key={c.title} className="grid min-w-0 content-start gap-2">
+          <h3 className="flex h-8 items-center justify-between border-b border-line text-label uppercase"><span className={c.tone === "danger" ? "text-danger" : "text-muted"}>{c.title}</span><span className="text-muted tabular-nums">{c.count}</span></h3>
+          {c.children}
+        </div>
+      ))}
+      {done && (
+        <a href={done.href} aria-label={`Show ${done.count} done tasks`} className="grid w-14 content-start justify-items-center gap-2.5 border border-dashed border-line-strong py-3 text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-flame">
+          <Glyph state="done" />
+          <b className="text-success">{done.count}</b>
+          <span className="text-label [writing-mode:vertical-rl]">Done</span>
+        </a>
+      )}
+    </section>
+  )
+}
+
+export function Table({ columns, children, label }: { columns: { label: string; className?: string }[]; children: ReactNode; label: string }) {
+  return (
+    <div className="min-w-0 overflow-x-auto border border-line bg-surface">
+      <table aria-label={label} className="w-full border-collapse">
+        <thead><tr>{columns.map((c) => <th key={c.label} scope="col" className={cn("h-9 border-b border-line px-3 text-left text-label font-normal text-muted uppercase", c.className)}>{c.label}</th>)}</tr></thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  )
+}
+
+export function Tr({ onOpen, children }: { onOpen?: () => void; children: ReactNode }) {
+  const key = (e: KeyboardEvent) => { if (onOpen && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onOpen() } }
+  return (
+    <tr tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={key} className={cn("[&:last-child>td]:border-b-0", onOpen && "cursor-pointer transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame")}>
+      {children}
+    </tr>
+  )
+}
+
+export function Td({ children, className }: { children: ReactNode; className?: string }) {
+  return <td className={cn("border-b border-line px-3 py-2.5 align-middle", className)}>{children}</td>
+}
+
+export function ListRow({ glyph, title, meta, actions, href }: { glyph?: GlyphState; title: ReactNode; meta?: ReactNode; actions?: ReactNode; href?: string }) {
+  const body = (
+    <span className="grid min-w-0 gap-0.5">
+      <span className="truncate text-title">{title}</span>
+      {meta && <span className="truncate text-muted">{meta}</span>}
+    </span>
+  )
+  return (
+    <li className="grid grid-cols-[16px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-2 border-b border-line px-4 py-3.5 last:border-b-0 sm:grid-cols-[16px_minmax(0,1fr)_auto]">
+      <span>{glyph && <Glyph state={glyph} />}</span>
+      {href ? <a href={href} className="min-w-0 hover:text-flame focus-visible:outline-2 focus-visible:outline-flame">{body}</a> : body}
+      {actions && <span className="col-start-2 flex flex-wrap gap-2 sm:col-start-3">{actions}</span>}
+    </li>
+  )
+}
+
+export function List({ label, children }: { label: string; children: ReactNode }) {
+  return <ul aria-label={label} className="border border-line bg-surface">{children}</ul>
+}
+
+export function ActionCard({ glyph, eyebrow, title, tag, tagTone, tone = "plain", children, actions }: { glyph?: GlyphState; eyebrow?: string; title: string; tag?: string; tagTone?: BadgeTone; tone?: "plain" | "spark" | "ember"; children?: ReactNode; actions?: ReactNode }) {
+  const tones = { plain: "border-line", spark: "border-line-strong shadow-[inset_3px_0_0_var(--color-spark)]", ember: "border-ember bg-ember/5" }
+  return (
+    <section aria-label={title} className={cn("grid max-w-160 gap-2.5 border bg-surface px-4 py-3.5", tones[tone])}>
+      <div className="flex items-center gap-2.5">
+        {glyph && <Glyph state={glyph} size="lg" />}
+        <div className="grid min-w-0 grow">
+          {eyebrow && <span className="text-label text-spark">{eyebrow}</span>}
+          <b className="text-title font-bold">{title}</b>
+        </div>
+        {tag && <Badge tone={tagTone}>{tag}</Badge>}
+      </div>
+      {children}
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+    </section>
+  )
+}
+
+export function ChatMessage({ from, author, glyph, children }: { from: "you" | "agent"; author?: string; glyph?: GlyphState; children: ReactNode }) {
+  if (from === "you") return <div className="max-w-[80%] justify-self-end border border-line-strong bg-surface-2 px-3.5 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{children}</div>
+  return (
+    <div className="grid gap-2.5">
+      <span className="flex items-center gap-2 text-label text-spark">{glyph && <Glyph state={glyph} />}{author}</span>
+      <div className="grid gap-2.5 [overflow-wrap:anywhere]">{children}</div>
+    </div>
+  )
+}
+
+export function ChatThread({ children, label }: { children: ReactNode; label: string }) {
+  return <div role="log" aria-label={label} className="grid max-w-180 gap-5">{children}</div>
+}
