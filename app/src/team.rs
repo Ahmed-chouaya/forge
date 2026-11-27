@@ -299,6 +299,15 @@ pub struct Team {
     pub chat: Vec<Said>,
     #[serde(default)]
     pub chat_job: Option<String>,
+    /// Lines ever added to the chat (old lines are trimmed; numbers are not).
+    #[serde(default)]
+    pub chat_total: u64,
+    /// The number of the last chat line a finished lead reply covered. None in teams saved before this field.
+    #[serde(default)]
+    pub chat_answered: Option<u64>,
+    /// The number of the last chat line the running lead reply covers.
+    #[serde(default)]
+    pub chat_turn: u64,
     /// Keys and settings the team asked the owner for (names only; values live in the env files).
     #[serde(default)]
     pub keys: Vec<crate::keys::KeyRequest>,
@@ -393,20 +402,61 @@ fn file_for(repo: &str) -> PathBuf {
 }
 
 pub fn load(repo: &str) -> Option<Team> {
-    read_json(&file_for(repo)).ok().and_then(|v| serde_json::from_value(v).ok())
+    let mut team: Team = read_json(&file_for(repo)).ok().and_then(|v| serde_json::from_value(v).ok())?;
+    if team.chat_answered.is_none() {
+        // Teams saved before the chat counters existed: every line so far counts as answered.
+        team.chat_total = team.chat.len() as u64;
+        team.chat_answered = Some(team.chat_total);
+        team.chat_turn = team.chat_total;
+    }
+    Some(team)
 }
 
 fn save(team: &Team) -> Result<()> {
     write_json(&file_for(&team.repo), &serde_json::to_value(team)?)
 }
 
-/// Load, change and save a team under one lock.
+/// Load, change and save a team under one lock. The file is written only when something changed.
 pub fn with_team<T>(repo: &str, f: impl FnOnce(&mut Team) -> Result<T>) -> Result<T> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut team) = load(repo) else { bail!("this repository has no team yet") };
+    let before = serde_json::to_string(&team)?;
     let out = f(&mut team)?;
-    save(&team)?;
+    if serde_json::to_string(&team)? != before {
+        save(&team)?;
+    }
     Ok(out)
+}
+
+/// Starts or pauses a team. Shared by the owner's button and the orchestrator so both behave the same.
+pub fn set_running(t: &mut Team, running: bool, by: &str) {
+    if running && !t.running {
+        t.idle_plans = 0;
+        if t.done {
+            t.done = false;
+            t.replan = true;
+        }
+    }
+    t.running = running;
+    if running {
+        t.paused_reason = None;
+    }
+    t.event(if running { format!("{by} started the team") } else { format!("{by} paused the team (running agents finish their current step)") }, None);
+}
+
+/// Adds a line to the lead chat. Every line gets a number that never changes, even when old lines are trimmed.
+pub fn push_chat(team: &mut Team, said: Said) {
+    team.chat.push(said);
+    team.chat_total += 1;
+    let cut = team.chat.len().saturating_sub(200);
+    team.chat.drain(0..cut);
+}
+
+/// An owner line arrived after the last answered lead reply.
+pub fn chat_due(team: &Team) -> bool {
+    let answered = team.chat_answered.unwrap_or(team.chat_total);
+    let first = team.chat_total.saturating_sub(team.chat.len() as u64);
+    team.chat.iter().enumerate().any(|(i, m)| m.by == "owner" && first + i as u64 + 1 > answered)
 }
 
 pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<Team> {
@@ -422,7 +472,7 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
             bail!("unknown model {m}");
         }
     }
-    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![], health: vec![], health_seen: Default::default() };
+    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, chat_total: 0, chat_answered: Some(0), chat_turn: 0, keys: vec![], health: vec![], health_seen: Default::default() };
     std::fs::create_dir_all(dir())?;
     save(&team)?;
     Ok(team)
@@ -918,7 +968,12 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         let id = format!("T{}", team.next_task as usize - new.len() + i);
         let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
         let deps: Vec<String> = strs(&t["deps"]).into_iter().filter_map(|d| keys.iter().find(|(k, _)| *k == d).map(|(_, id)| id.clone()).or_else(|| known.contains(&d).then_some(d))).filter(|d| *d != id).collect();
-        let kind = if t["kind"] == "setup" { "setup" } else { "agent" };
+        // Only a repository with no checks yet may get a setup task (the one kind allowed to define checks).
+        let setup_allowed = !has_checks(&team.repo);
+        let kind = if t["kind"] == "setup" && setup_allowed { "setup" } else { "agent" };
+        if t["kind"] == "setup" && !setup_allowed {
+            team.event(format!("setup refused for {id}: this repository already has checks"), Some(job));
+        }
         for old in strs(&t["replaces"]) {
             if let Some(o) = team.tasks.iter_mut().find(|x| x.id == old && matches!(x.status, TaskStatus::Todo | TaskStatus::Blocked | TaskStatus::Cancelled)) {
                 o.status = TaskStatus::Cancelled;
@@ -1110,9 +1165,7 @@ pub fn owner_chat(team: &mut Team, text: &str, files: Vec<Attachment>) -> Result
     if text.trim().is_empty() && files.is_empty() {
         bail!("write something to the lead");
     }
-    team.chat.push(Said { by: "owner".into(), text: text.trim().into(), at: now_secs(), files });
-    let cut = team.chat.len().saturating_sub(200);
-    team.chat.drain(0..cut);
+    push_chat(team, Said { by: "owner".into(), text: text.trim().into(), at: now_secs(), files });
     Ok(())
 }
 
@@ -1171,14 +1224,19 @@ Made by the owner (never contradict these; if one must change, say so and ask):
 }
 
 fn start_chat(jobs: &SharedJobs, team: &mut Team) {
-    if team.chat_job.is_some() || !team.chat.last().is_some_and(|m| m.by == "owner") {
+    if team.chat_job.is_some() || !chat_due(team) {
         return;
     }
+    team.chat_turn = team.chat_total;
     let prompt = chat_prompt(team);
     let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, ..Default::default() };
     match jobs.start_agent(&team.repo.clone(), "lead-reply", "Lead talks with the owner", None, None, spec, move |_| prompt) {
         Ok(id) => team.chat_job = Some(id),
-        Err(e) => team.chat.push(Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs(), files: vec![] }),
+        Err(e) => {
+            // Mark it answered first, so a start failure does not retry every pass.
+            team.chat_answered = Some(team.chat_total);
+            push_chat(team, Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs(), files: vec![] });
+        }
     }
 }
 
@@ -1205,9 +1263,10 @@ fn collect_chat(jobs: &SharedJobs, team: &mut Team) {
         return;
     }
     team.chat_job = None;
+    team.chat_answered = Some(team.chat_turn);
     if job.status != Status::Ok {
         let why = runtime_error(&job).unwrap_or_else(|| "the run failed".into());
-        team.chat.push(Said { by: "lead".into(), text: format!("(I could not answer this time: {why}. Write again, or switch the lead's model in Team settings.)"), at: now_secs(), files: vec![] });
+        push_chat(team, Said { by: "lead".into(), text: format!("(I could not answer this time: {why}. Write again, or switch the lead's model in Team settings.)"), at: now_secs(), files: vec![] });
         return;
     }
     let full = Jobs::summary_of(&job).unwrap_or_default();
@@ -1252,7 +1311,7 @@ fn collect_chat(jobs: &SharedJobs, team: &mut Team) {
     if text.is_empty() {
         text = "(done)".into();
     }
-    team.chat.push(Said { by: "lead".into(), text, at: now_secs(), files: vec![] });
+    push_chat(team, Said { by: "lead".into(), text, at: now_secs(), files: vec![] });
 }
 
 /// Removes worktrees and branches that only finished or cancelled tasks used (replaced and cancelled work, leftovers
@@ -1831,13 +1890,42 @@ fn recover() {
     }
 }
 
+/// One pass of a team. A panic is logged instead of silently ending the loop for every team.
+fn step_safely(jobs: &SharedJobs, repo: &str) -> Vec<Merge> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| with_team(repo, |team| Ok(step(jobs, team))))) {
+        Ok(merges) => merges.unwrap_or_default(),
+        Err(p) => {
+            let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown".into());
+            eprintln!("team loop: a pass for {repo} panicked: {why}");
+            // Pause the team so a pass that panics every time cannot keep starting agents; log it once.
+            let _ = with_team(repo, |team| {
+                let note = format!("forge hit an internal error on this team and paused it: {why}");
+                if team.events.last().is_none_or(|e| e.text != note) {
+                    team.event(note, None);
+                }
+                if team.running {
+                    team.running = false;
+                    team.paused_reason = Some(format!("internal error: {why}"));
+                }
+                Ok(())
+            });
+            vec![]
+        }
+    }
+}
+
+/// The repository's forge.json defines at least one check.
+fn has_checks(repo: &str) -> bool {
+    read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["checks"].as_array().map(|a| !a.is_empty())).unwrap_or(false)
+}
+
 pub fn spawn_loop(jobs: SharedJobs) {
     recover();
     tokio::spawn(async move {
         loop {
             for repo in all_running() {
                 let j = jobs.clone();
-                let merges = with_team(&repo, |team| Ok(step(&j, team))).unwrap_or_default();
+                let merges = step_safely(&j, &repo);
                 for m in merges {
                     let (j, r) = (jobs.clone(), repo.clone());
                     let _ = tokio::task::spawn_blocking(move || merge(&j, &r, m)).await;
@@ -1847,7 +1935,7 @@ pub fn spawn_loop(jobs: SharedJobs) {
             for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
                 if let Some(repo) = read_json(&e.path()).ok().filter(|v| v["running"] != true).and_then(|v| v["repo"].as_str().map(String::from)) {
                     let j = jobs.clone();
-                    let merges = with_team(&repo, |team| Ok(step(&j, team))).unwrap_or_default();
+                    let merges = step_safely(&j, &repo);
                     for m in merges {
                         let (j, r) = (jobs.clone(), repo.clone());
                         let _ = tokio::task::spawn_blocking(move || merge(&j, &r, m)).await;
@@ -1928,7 +2016,7 @@ mod tests {
     fn reads_plans_and_verdicts_from_weak_models() {
         let text = "Report...\n```forge-plan\n{\"report\":\"r\",\"tasks\":[{\"key\":\"setup\",\"title\":\"Scaffold\",\"kind\":\"setup\"},{\"key\":\"b\",\"title\":\"Board\",\"deps\":[\"setup\",\"T99\"]}],\"done\":false}\n```\nThanks";
         let plan = parse_plan(text).unwrap();
-        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![], health: vec![], health_seen: Default::default() };
+        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, chat_total: 0, chat_answered: Some(0), chat_turn: 0, keys: vec![], health: vec![], health_seen: Default::default() };
         assert_eq!(apply_plan(&mut team, &plan, "j"), 2);
         assert_eq!(team.tasks[0].kind, "setup");
         assert_eq!(team.tasks[1].deps, vec!["T1"], "keys become task ids; unknown ids are dropped");
@@ -2068,11 +2156,101 @@ mod tests {
     }
 
     fn review_team() -> Team {
-        Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![], health: vec![], health_seen: Default::default() }
+        Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, chat_total: 0, chat_answered: Some(0), chat_turn: 0, keys: vec![], health: vec![], health_seen: Default::default() }
     }
 
     fn job(id: &str, kind: &str, text: &str, worktree: Option<&str>) -> Job {
         serde_json::from_value(json!({ "id": id, "repo": "/r", "kind": kind, "title": "t", "status": "ok", "started": 0, "ended": 1, "resultOk": true, "result": text, "messages": [text], "worktree": worktree, "baseBranch": "main" })).unwrap()
+    }
+
+    #[test]
+    fn starting_a_team_behaves_the_same_from_every_caller() {
+        let mut t = review_team();
+        t.running = false;
+        t.done = true;
+        t.idle_plans = 3;
+        t.paused_reason = Some("idle".into());
+        set_running(&mut t, true, "the orchestrator");
+        assert!(t.running && !t.done && t.replan && t.idle_plans == 0 && t.paused_reason.is_none(), "a finished team starts again with a re-plan");
+        t.idle_plans = 2;
+        set_running(&mut t, true, "the owner");
+        assert_eq!(t.idle_plans, 2, "starting a running team changes nothing else");
+        set_running(&mut t, false, "the owner");
+        assert!(!t.running && t.events.last().unwrap().text.contains("paused"));
+    }
+
+    #[test]
+    fn lead_chat_answers_lines_written_during_a_reply() {
+        let mut t = review_team();
+        let said = |by: &str| Said { by: by.into(), text: "x".into(), at: 0, files: vec![] };
+        assert!(!chat_due(&t));
+        owner_chat(&mut t, "first", vec![]).unwrap();
+        assert!(chat_due(&t));
+        t.chat_turn = t.chat_total; // a reply starts, covering line 1
+        owner_chat(&mut t, "second", vec![]).unwrap();
+        t.chat_answered = Some(t.chat_turn); // the reply ends
+        push_chat(&mut t, said("lead"));
+        assert!(chat_due(&t), "the second line still needs an answer");
+        t.chat_answered = Some(t.chat_total);
+        assert!(!chat_due(&t));
+        // Numbers survive trimming to 200 lines.
+        for _ in 0..250 {
+            push_chat(&mut t, said("lead"));
+        }
+        assert_eq!(t.chat.len(), 200);
+        owner_chat(&mut t, "third", vec![]).unwrap();
+        assert!(chat_due(&t));
+    }
+
+    #[test]
+    fn a_lead_reply_running_during_the_upgrade_is_not_answered_twice() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let mut old = serde_json::to_value(review_team()).unwrap();
+        for k in ["chatTotal", "chatAnswered", "chatTurn", "chat_total", "chat_answered", "chat_turn"] {
+            old.as_object_mut().unwrap().remove(k);
+        }
+        old["chat"] = json!([{ "by": "owner", "text": "add search", "at": 0 }]);
+        old["chatJob"] = json!("1-lead-reply");
+        write_json(&file_for("/r"), &old).unwrap();
+        let mut t = load("/r").unwrap();
+        t.chat_answered = Some(t.chat_turn); // the running reply ends
+        push_chat(&mut t, Said { by: "lead".into(), text: "done".into(), at: 1, files: vec![] });
+        assert!(!chat_due(&t), "the owner's line was answered by the reply that was running");
+    }
+
+    #[test]
+    fn saving_only_when_something_changed() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        create("/tmp/forge-save-test", "A brief long enough to pass the length check.", Models::default(), false).unwrap();
+        let path = file_for("/tmp/forge-save-test");
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        with_team("/tmp/forge-save-test", |_| Ok(())).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before, "an unchanged team is not rewritten");
+        with_team("/tmp/forge-save-test", |t| {
+            t.brief.push('!');
+            Ok(())
+        })
+        .unwrap();
+        assert_ne!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn setup_tasks_only_where_there_are_no_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().to_string_lossy().to_string();
+        let mut t = review_team();
+        t.repo = repo.clone();
+        apply_plan(&mut t, &json!({ "tasks": [{ "key": "s", "title": "Scaffold", "kind": "setup" }] }), "j");
+        assert_eq!(t.tasks.last().unwrap().kind, "setup", "no forge.json: setup allowed");
+        std::fs::write(dir.path().join("forge.json"), r#"{"checks":[{"name":"lint","command":"true","format":"exit"}]}"#).unwrap();
+        apply_plan(&mut t, &json!({ "tasks": [{ "key": "s2", "title": "Rewrite checks", "kind": "setup" }] }), "j");
+        assert_eq!(t.tasks.last().unwrap().kind, "agent", "checks exist: setup refused");
+        assert!(t.events.iter().any(|e| e.text.contains("setup refused")));
     }
 
     fn verifying_task(tier: &str) -> Task {

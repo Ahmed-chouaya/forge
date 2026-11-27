@@ -13,7 +13,8 @@ export default {
       command: {
         executable: 'cargo',
         args: ['run', '--release', '--quiet', '--manifest-path', 'app/Cargo.toml', '--', '--port', '{port}'],
-        env: { FORGE_HOME: new URL('.e2e/forge-home', import.meta.url).pathname },
+        // FORGE_TEST_RUNTIME enables the scripted test agent (models named fake:<script>, test/e2e/fake/*.json).
+        env: { FORGE_HOME: new URL('.e2e/forge-home', import.meta.url).pathname, FORGE_TEST_RUNTIME: '1' },
         startupTimeout: 600_000,
         log: '.e2e/logs/app.log',
       },

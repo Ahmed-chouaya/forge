@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_METHOD, loadConfig, readJson, registerRepo, writeJson, type Check, type ForgeConfig } from "./config.ts";
+import { DEFAULT_METHOD, loadConfig, readJson, registerRepo, upgradeConfig, writeJson, type Check, type ForgeConfig } from "./config.ts";
 import { writeBaseline } from "./check.ts";
 import { discover } from "./features.ts";
 import { applyPreset } from "./presets.ts";
@@ -98,7 +98,7 @@ export function init(root: string, opts: { preset?: string; installDeps: boolean
   if (existsSync(join(root, "forge.json"))) {
     const raw = readJson<Record<string, unknown>>(join(root, "forge.json"));
     if (raw.version !== 2) {
-      writeJson(join(root, "forge.json"), loadConfig(root));
+      writeJson(join(root, "forge.json"), upgradeConfig(raw));
       log.push("forge.json: upgraded to version 2 (your checks, rules and settings kept)");
     } else log.push("forge.json: exists, kept");
   } else {

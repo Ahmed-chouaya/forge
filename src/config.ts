@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { parseEnv } from "node:util";
 
@@ -135,7 +135,17 @@ export function writeJson(file: string, value: unknown): void {
 export function loadConfig(root: string): ForgeConfig {
   const file = join(root, "forge.json");
   if (!existsSync(file)) throw new Error(`no forge.json in ${root}: run \`forge init\` first`);
-  return withPortOverride(upgradeConfig(readJson<Record<string, unknown>>(file)), process.env.FORGE_DEV_PORT);
+  const config = withOwnerSettings(upgradeConfig(readJson<Record<string, unknown>>(file)), root, process.env.FORGE_OWNER_ROOT, process.env.FORGE_TASK_KIND);
+  return withPortOverride(config, process.env.FORGE_DEV_PORT);
+}
+
+export function withOwnerSettings(config: ForgeConfig, root: string, ownerRoot: string | undefined, taskKind: string | undefined): ForgeConfig {
+  if (!ownerRoot || resolve(ownerRoot) === resolve(root)) return config;
+  const file = join(ownerRoot, "forge.json");
+  if (!existsSync(file)) return config;
+  const owner = upgradeConfig(readJson<Record<string, unknown>>(file));
+  if (taskKind === "setup" && !owner.checks.length) return config;
+  return { ...config, checks: owner.checks, verifiers: owner.verifiers, method: owner.method };
 }
 
 export function withPortOverride(config: ForgeConfig, port: string | undefined): ForgeConfig {

@@ -47,6 +47,21 @@ pub struct Thread {
     pub messages: Vec<Message>,
     #[serde(default)]
     pub job: Option<String>,
+    /// How many messages the last finished turn covered; later owner messages are unanswered. None in threads written
+    /// before this field existed (treated as fully answered, so an upgrade starts no turns).
+    #[serde(default)]
+    pub answered_upto: Option<usize>,
+    /// How many messages the running turn's prompt covered.
+    #[serde(default)]
+    pub turn_upto: usize,
+}
+
+impl Thread {
+    /// An owner message arrived after the last answered turn.
+    pub fn due(&self) -> bool {
+        let from = self.answered_upto.unwrap_or(self.messages.len()).min(self.messages.len());
+        self.messages[from..].iter().any(|m| m.by == "owner")
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -98,7 +113,13 @@ pub fn workdir() -> PathBuf {
 }
 
 pub fn load_thread(id: &str) -> Option<Thread> {
-    read_json(&thread_file(id)).ok().and_then(|v| serde_json::from_value(v).ok())
+    let mut t: Thread = read_json(&thread_file(id)).ok().and_then(|v| serde_json::from_value(v).ok())?;
+    if t.answered_upto.is_none() {
+        // Written before these fields existed: everything so far, including a reply still running, counts as covered.
+        t.answered_upto = Some(t.messages.len());
+        t.turn_upto = t.messages.len();
+    }
+    Some(t)
 }
 
 fn save_thread(t: &Thread) -> Result<()> {
@@ -145,7 +166,7 @@ pub fn create_thread(text: &str, model: &str, files: Vec<Attachment>) -> Result<
         bail!("write something first");
     }
     let id = format!("c{}{}", now_secs(), &crate::auth::random_hex(3));
-    let t = Thread { id: id.clone(), title: title_from(text), model: model.into(), created: now_secs(), messages: vec![Message { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, cards: vec![] }], job: None };
+    let t = Thread { id: id.clone(), title: title_from(text), model: model.into(), created: now_secs(), messages: vec![Message { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, cards: vec![] }], job: None, answered_upto: Some(0), turn_upto: 0 };
     let _g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     save_thread(&t)?;
     Ok(t)
@@ -250,11 +271,7 @@ fn tell_lead(repo: &str, text: &str) -> Result<()> {
 
 fn set_team_running(repo: &str, running: bool) -> Result<()> {
     team::with_team(repo, |t| {
-        t.running = running;
-        if running {
-            t.paused_reason = None;
-        }
-        t.event(if running { "the orchestrator started the team for the owner" } else { "the orchestrator paused the team for the owner" }, None);
+        team::set_running(t, running, "the orchestrator");
         Ok(())
     })
 }
@@ -362,12 +379,17 @@ pub fn prompt(t: &Thread) -> String {
 }
 
 fn start_reply(jobs: &SharedJobs, t: &mut Thread) {
+    t.turn_upto = t.messages.len();
     let p = prompt(t);
     let spec = AgentSpec { model: t.model.clone(), read_only: true, full: true, in_place: true, ..Default::default() };
     let work = workdir().to_string_lossy().to_string();
     match jobs.start_agent(&work, "orchestrator", "Orchestrator replies", None, None, spec, move |_| p) {
         Ok(id) => t.job = Some(id),
-        Err(e) => t.messages.push(Message { by: "forge".into(), text: format!("The orchestrator could not start: {e:#}"), at: now_secs(), files: vec![], cards: vec![] }),
+        Err(e) => {
+            // Mark it answered first, so a start failure does not retry every pass.
+            t.answered_upto = Some(t.messages.len());
+            t.messages.push(Message { by: "forge".into(), text: format!("The orchestrator could not start: {e:#}"), at: now_secs(), files: vec![], cards: vec![] });
+        }
     }
 }
 
@@ -380,6 +402,7 @@ fn collect_reply(jobs: &SharedJobs, t: &mut Thread) {
         return;
     }
     t.job = None;
+    t.answered_upto = Some(t.turn_upto.min(t.messages.len()));
     if job.status != Status::Ok {
         let why = job.lines.iter().rev().find(|l| !l.trim().is_empty()).cloned().unwrap_or_else(|| "the run failed".into());
         t.messages.push(Message { by: "forge".into(), text: format!("The orchestrator could not answer: {why}. Write again, or pick another model."), at: now_secs(), files: vec![], cards: vec![] });
@@ -437,14 +460,14 @@ pub fn spawn_loop(jobs: SharedJobs) {
     tokio::spawn(async move {
         loop {
             for t in threads() {
-                let busy = t.job.is_some();
-                let waiting = t.messages.last().is_some_and(|m| m.by == "owner");
-                if busy || waiting {
+                if t.job.is_some() || t.due() {
                     let j = jobs.clone();
                     let _ = with_thread(&t.id, |t| {
                         if t.job.is_some() {
                             collect_reply(&j, t);
-                        } else if t.messages.last().is_some_and(|m| m.by == "owner") {
+                        }
+                        // Messages written while a reply ran are answered by the next turn.
+                        if t.job.is_none() && t.due() {
                             start_reply(&j, t);
                         }
                         Ok(())
@@ -469,7 +492,7 @@ pub fn view(jobs: &SharedJobs, t: &Thread) -> Value {
         }
     }
     let live = t.job.as_deref().and_then(|j| jobs.job(j));
-    v["busy"] = json!(live.as_ref().is_some_and(|j| j.status == Status::Running) || t.messages.last().is_some_and(|m| m.by == "owner"));
+    v["busy"] = json!(live.as_ref().is_some_and(|j| j.status == Status::Running) || t.due());
     v["last"] = json!(live.and_then(|j| j.lines.last().cloned()));
     v
 }
@@ -482,6 +505,38 @@ mod tests {
     fn titles_are_short_first_lines() {
         assert_eq!(title_from("\n  Offline capture for Systms\nmore"), "Offline capture for Systms");
         assert!(title_from(&"x".repeat(80)).ends_with('…'));
+    }
+
+    #[test]
+    fn owner_messages_after_the_last_turn_are_due() {
+        let msg = |by: &str| Message { by: by.into(), text: "x".into(), at: 0, files: vec![], cards: vec![] };
+        let mut t = Thread { id: "c1".into(), title: "t".into(), model: String::new(), created: 0, messages: vec![msg("owner")], job: None, answered_upto: Some(0), turn_upto: 0 };
+        assert!(t.due());
+        // A turn covered message 1; the owner wrote message 2 while it ran; the reply is appended after it.
+        t.turn_upto = 1;
+        t.messages.push(msg("owner"));
+        t.answered_upto = Some(t.turn_upto);
+        t.messages.push(msg("orchestrator"));
+        assert!(t.due(), "the second message still needs an answer");
+        t.answered_upto = Some(t.messages.len());
+        assert!(!t.due());
+        // Threads from before the field existed count as answered.
+        t.answered_upto = None;
+        assert!(!t.due());
+    }
+
+    #[test]
+    fn a_reply_running_during_the_upgrade_is_not_answered_twice() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let old = json!({ "id": "c1", "title": "t", "created": 0, "job": "1-orchestrator", "messages": [{ "by": "owner", "text": "hi", "at": 0 }] });
+        write_json(&thread_file("c1"), &old).unwrap();
+        let mut t = load_thread("c1").unwrap();
+        // The running reply ends the way collect_reply ends it.
+        t.answered_upto = Some(t.turn_upto.min(t.messages.len()));
+        t.messages.push(Message { by: "orchestrator".into(), text: "hello".into(), at: 1, files: vec![], cards: vec![] });
+        assert!(!t.due(), "the owner's message was answered by the reply that was running");
     }
 
     #[test]

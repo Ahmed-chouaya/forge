@@ -68,7 +68,8 @@ export function protectionProblems(root: string, base: string, changed: string[]
   const baseConfig = atBase(root, base, "forge.json");
   if (baseConfig && existsSync(join(root, "forge.json"))) {
     const before = upgradeConfig(JSON.parse(baseConfig));
-    if (JSON.stringify(before.method) !== JSON.stringify(config.method)) problems.push("you changed the method in forge.json. Only the owner can loosen it, in the forge app.");
+    const checkoutOwn = upgradeConfig(readJson<Record<string, unknown>>(join(root, "forge.json")));
+    if (JSON.stringify(before.method) !== JSON.stringify(checkoutOwn.method)) problems.push("you changed the method in forge.json. Only the owner can loosen it, in the forge app.");
   }
 
   const baseBaseline = atBase(root, base, ".forge/baseline.json");

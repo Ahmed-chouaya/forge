@@ -1,0 +1,56 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { upgradeConfig, withOwnerSettings } from "../src/config.ts";
+import { protectionProblems } from "../src/gate.ts";
+
+const dir = (name: string) => mkdtempSync(join(tmpdir(), `forge-${name}-`));
+const lint = { name: "lint", command: "true", format: "exit" as const };
+const tests = { name: "tests", command: "true", format: "exit" as const };
+
+test("a task is checked against the owner's live checks, verifiers and method", () => {
+  const owner = dir("owner");
+  const task = dir("task");
+  writeFileSync(join(owner, "forge.json"), JSON.stringify({ version: 2, checks: [lint, tests], verifiers: [{ name: "browser", kind: "browser" }], method: { protect: ["db/**"] } }));
+  const committed = upgradeConfig({ version: 2, checks: [lint], verifiers: [], dev: { command: "npm run dev", url: "http://localhost:3000" } });
+  const merged = withOwnerSettings(committed, task, owner, "agent");
+  assert.deepEqual(merged.checks.map((c) => c.name), ["lint", "tests"], "the check the owner added in the app runs");
+  assert.equal(merged.verifiers.length, 1);
+  assert.deepEqual(merged.method.protect, ["db/**"]);
+  assert.equal(merged.dev?.url, "http://localhost:3000", "everything else still comes from the task's checkout");
+  assert.equal(withOwnerSettings(committed, owner, owner, "agent"), committed, "in the main checkout itself nothing changes");
+  assert.equal(withOwnerSettings(committed, task, undefined, "agent"), committed, "outside forge (no FORGE_OWNER_ROOT) nothing changes");
+});
+
+test("a setup task on a repository without checks keeps the checks it is defining", () => {
+  const owner = dir("owner");
+  writeFileSync(join(owner, "forge.json"), JSON.stringify({ version: 2, checks: [], verifiers: [] }));
+  const own = upgradeConfig({ version: 2, checks: [lint], verifiers: [] });
+  assert.deepEqual(withOwnerSettings(own, dir("task"), owner, "setup").checks.map((c) => c.name), ["lint"]);
+  assert.deepEqual(withOwnerSettings(own, dir("task"), owner, "agent").checks, [], "any other task uses the owner's (empty) list");
+});
+
+test("the owner's uncommitted method change is not blamed on the agent", () => {
+  const repo = dir("repo");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
+  git("init", "-q");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  const file = { version: 2, checks: [lint], verifiers: [], method: { gate: true } };
+  writeFileSync(join(repo, "forge.json"), JSON.stringify(file));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").toString().trim();
+  writeFileSync(join(repo, "app.ts"), "export const x = 1;\n");
+  // The owner loosened protection in the app (live, uncommitted); the task's own forge.json is unchanged.
+  const ownerConfig = upgradeConfig({ ...file, method: { gate: true, protect: [] , requireEvidence: false } });
+  const problems = protectionProblems(repo, base, ["app.ts"], ownerConfig, false);
+  assert.ok(!problems.some((p) => p.includes("changed the method")), problems.join("\n"));
+  // The agent editing forge.json's method is still caught.
+  writeFileSync(join(repo, "forge.json"), JSON.stringify({ ...file, method: { gate: false } }));
+  const caught = protectionProblems(repo, base, ["forge.json", "app.ts"], ownerConfig, false);
+  assert.ok(caught.some((p) => p.includes("changed the method")));
+});

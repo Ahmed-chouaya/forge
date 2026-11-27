@@ -20,7 +20,7 @@ pub struct Spec<'a> {
 /// Splits "runtime:model"; anything without a known runtime prefix is a Claude model name (older settings).
 pub fn split(model_ref: &str) -> (&str, &str) {
     match model_ref.split_once(':') {
-        Some((rt @ ("claude" | "opencode"), m)) => (rt, m),
+        Some((rt @ ("claude" | "opencode" | "fake"), m)) => (rt, m),
         _ => ("claude", model_ref),
     }
 }
@@ -36,11 +36,26 @@ pub fn resolve(model_ref: &str) -> String {
 
 pub fn valid(model_ref: &str) -> bool {
     let (rt, m) = split(model_ref);
-    (rt == "claude" || rt == "opencode") && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_./#@".contains(c))
+    let known = rt == "claude" || rt == "opencode" || (rt == "fake" && test_runtime() && !m.contains('/') && !m.contains(".."));
+    known && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_./#@".contains(c))
+}
+
+/// The scripted test agent is accepted only in the throwaway forge e2e tests start (FORGE_TEST_RUNTIME=1).
+pub fn test_runtime() -> bool {
+    std::env::var("FORGE_TEST_RUNTIME").is_ok_and(|v| v == "1")
+}
+
+fn fake_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test/e2e")
 }
 
 pub fn command(spec: &Spec) -> (String, Vec<String>) {
     let (rt, model) = split(spec.model);
+    if rt == "fake" {
+        let dir = fake_dir();
+        let script = dir.join("fake").join(format!("{model}.json"));
+        return ("node".into(), vec![dir.join("fake-agent.mjs").to_string_lossy().into_owned(), script.to_string_lossy().into_owned()]);
+    }
     if rt == "opencode" {
         let mut args: Vec<String> = vec!["run".into(), "--standalone".into(), "--format".into(), "json".into(), "--auto".into(), "--title".into(), spec.title.chars().take(80).collect()];
         if !model.is_empty() {
@@ -163,6 +178,13 @@ pub fn models() -> Value {
     }
     for m in cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default() {
         list.push(json!({ "ref": format!("opencode:{m}"), "runtime": "opencode", "label": format!("OpenCode · {m}"), "free": m.ends_with("-free") }));
+    }
+    if test_runtime() {
+        let mut names: Vec<String> = std::fs::read_dir(fake_dir().join("fake")).into_iter().flatten().flatten().filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned())).collect();
+        names.sort();
+        for m in names {
+            list.push(json!({ "ref": format!("fake:{m}"), "runtime": "fake", "label": format!("Test agent · {m}") }));
+        }
     }
     json!(list)
 }

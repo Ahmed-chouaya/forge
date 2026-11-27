@@ -32,7 +32,7 @@ const HELP = `forge: a quality environment for AI coding agents
 function defaultBase(root: string): string {
   if (process.env.FORGE_BASE) return process.env.FORGE_BASE;
   try {
-    return execFileSync("git", ["rev-parse", "--abbrev-ref", "origin/HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    return execFileSync("git", ["rev-parse", "--abbrev-ref", "origin/HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return "main";
   }

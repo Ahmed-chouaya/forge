@@ -760,18 +760,7 @@ async fn update_team(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>
             t.max_agents = n;
         }
         if let Some(r) = p.running {
-            if r && !t.running {
-                t.idle_plans = 0;
-                if t.done {
-                    t.done = false;
-                    t.replan = true;
-                }
-            }
-            t.running = r;
-            if r {
-                t.paused_reason = None;
-            }
-            t.events.push(team::Note { at: store::now_secs(), text: if r { "the owner started the team".into() } else { "the owner paused the team (running agents finish their current step)".into() }, job: None });
+            team::set_running(t, r, "the owner");
         }
         Ok(())
     })?;
@@ -849,7 +838,7 @@ fn attachments(ids: &[String]) -> Result<Vec<team::Attachment>, ApiError> {
 }
 
 async fn list_threads() -> ApiResult {
-    let list: Vec<Value> = orchestrator::threads().iter().map(|t| json!({ "id": t.id, "title": t.title, "updated": t.messages.last().map(|m| m.at).unwrap_or(t.created), "busy": t.job.is_some() || t.messages.last().is_some_and(|m| m.by == "owner") })).collect();
+    let list: Vec<Value> = orchestrator::threads().iter().map(|t| json!({ "id": t.id, "title": t.title, "updated": t.messages.last().map(|m| m.at).unwrap_or(t.created), "busy": t.job.is_some() || t.due() })).collect();
     Ok(Json(json!(list)))
 }
 

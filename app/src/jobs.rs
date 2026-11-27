@@ -807,6 +807,8 @@ impl Tail {
 pub fn agent_env_for(repo: &str, ws: &Workspace, kind: &str) -> Vec<(String, String)> {
     let mut env = vec![
         ("FORGE_RUNS_ROOT".to_string(), repo.to_string()),
+        // The gate and verify read the owner's live forge.json (checks, verifiers, method) from the main checkout.
+        ("FORGE_OWNER_ROOT".into(), repo.to_string()),
         ("FORGE_GATE_INJECTED".into(), "1".into()),
         ("FORGE_TASK_KIND".into(), if kind == "rule" || kind == "setup" { kind.into() } else { "agent".into() }),
         ("GIT_CONFIG_COUNT".into(), "2".into()),
