@@ -49,7 +49,7 @@ function useDrop(onFiles: (files: File[]) => void) {
   }
 }
 
-export function ModelFields({ models, onChange }: { models: Models; onChange: (m: Models) => void }) {
+function ModelFields({ models, onChange }: { models: Models; onChange: (m: Models) => void }) {
   return (
     <div className="grid gap-4 sm:grid-cols-3">
       <ModelPicker label="Lead" value={models.lead} onChange={(lead) => onChange({ ...models, lead })} hint="Plans, reports to you, asks only real decisions." />
@@ -145,13 +145,16 @@ function LeadChat({ repoId, team, lit, reload }: { repoId: number; team: TeamT; 
   const chat = team.chat ?? []
   const typing = team.leadTyping || chat.at(-1)?.by === "owner"
   const box = useScrollToEnd<HTMLDivElement>(`${chat.length}-${typing}`)
-  const ready = (Boolean(text.trim()) || att.ids.length > 0) && !att.busy
+  const [sending, setSending] = useState(false)
+  const ready = (Boolean(text.trim()) || att.ids.length > 0) && !att.busy && !sending
   const send = () => {
     if (!ready) return
-    const body = { text, files: att.ids }
-    setText("")
-    att.clear()
-    void act(() => post(`/api/repos/${repoId}/team/chat`, body))
+    setSending(true)
+    void act(async () => {
+      await post(`/api/repos/${repoId}/team/chat`, { text, files: att.ids })
+      setText("")
+      att.clear()
+    }).finally(() => setSending(false))
   }
   const setLead = (lead: string) => void act(async () => {
     const fresh = await api<{ team: TeamT | null }>(`/api/repos/${repoId}/team`)

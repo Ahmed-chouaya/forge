@@ -14,7 +14,9 @@ const OLD_TABS: Record<string, { tab: string; item?: string; keepItem: boolean }
 }
 
 function parts(hash: string) {
-  return hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent)
+  return hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => {
+    try { return decodeURIComponent(p) } catch { return p }
+  })
 }
 
 export function parseRoute(hash: string): Route {

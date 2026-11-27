@@ -25,24 +25,52 @@ const METHOD_TEXT: { key: keyof Omit<Method, "protect">; name: string; help: str
   { key: "protectConfig", name: "Protection", help: "Agents cannot change rules, checks, the method, recorded debt or protected paths.", off: "Agents could weaken the checks that judge them." },
 ]
 
+type Loosen = { title: string; text: string; confirm: string; go: () => void }
+
+function LoosenDialog({ ask, onClose }: { ask: Loosen | null; onClose: () => void }) {
+  return (
+    <Dialog open={ask !== null} onClose={onClose} title="Loosen the method?">
+      {ask && (
+        <div className="grid gap-4">
+          <p className="text-title">{ask.title}</p>
+          <p className="text-muted">{ask.text}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="ghost" onClick={onClose}>Keep it</Button>
+            <Button variant="secondary" className="border-danger/60 text-danger" onClick={() => { ask.go(); onClose() }}>{ask.confirm}</Button>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
 function MethodCard({ repoId, repoName }: { repoId: number; repoName: string }) {
   const url = `/api/repos/${repoId}/method`
   const method = usePoll(() => api<Method>(url), 0, `method-${repoId}`)
   const { run, note } = useSaveQueue()
   const [local, setLocal] = useState<Partial<Method>>({})
   const [protect, setProtect] = useState<string | null>(null)
-  const [asking, setAsking] = useState<(typeof METHOD_TEXT)[number] | null>(null)
+  const [ask, setAsk] = useState<Loosen | null>(null)
   if (!method.data) return <ErrorNote error={method.error} />
   const m = { ...method.data, ...local }
-  const failed = () => { setLocal({}); setProtect(null); void method.reload() }
+  const drop = (field: keyof Method) => setLocal((l) => { const r = { ...l }; delete r[field]; return r })
   const save = (field: keyof Method, value: Method[keyof Method]) => {
     setLocal((l) => ({ ...l, [field]: value }))
     void run(field, async () => {
       const latest = await api<Method>(url)
       await put(url, { ...latest, [field]: value })
-    }, failed)
+      await method.reload()
+      drop(field)
+    }, () => { drop(field); if (field === "protect") setProtect(null); void method.reload() })
   }
-  const flip = (t: (typeof METHOD_TEXT)[number], on: boolean) => (on ? save(t.key, true) : setAsking(t))
+  const flip = (t: (typeof METHOD_TEXT)[number], on: boolean) => (on ? save(t.key, true) : setAsk({ title: `Turn off the ${t.name.toLowerCase()} for ${repoName}?`, text: `${t.off} Every agent task will show that the ${t.name.toLowerCase()} is off.`, confirm: `Turn off the ${t.name.toLowerCase()}`, go: () => save(t.key, false) }))
+  const saveProtect = () => {
+    if (protect === null) return
+    const next = toLines(protect)
+    const gone = (method.data?.protect ?? []).filter((g) => !next.includes(g))
+    if (!gone.length) return save("protect", next)
+    setAsk({ title: `Stop protecting ${gone.join(", ")}?`, text: "Agents will be able to change these paths.", confirm: "Stop protecting them", go: () => save("protect", next) })
+  }
   const loosened = METHOD_TEXT.filter((t) => !m[t.key])
   return (
     <Card flush title="The method" action={<Badge tone={loosened.length ? "danger" : "success"}>{loosened.length ? `${loosened.length} loosened` : "strict"}</Badge>}>
@@ -52,20 +80,9 @@ function MethodCard({ repoId, repoName }: { repoId: number; repoName: string }) 
         </SettingRow>
       ))}
       <SettingRow name="Protected paths" help="Agents may not touch them at all. One glob per line; saves when you leave the field." aside={note("protect")}>
-        <Textarea label="Protected paths" rows={3} value={protect ?? (m.protect ?? []).join("\n")} onChange={(e) => setProtect(e.target.value)} onBlur={() => { if (protect !== null) save("protect", toLines(protect)) }} placeholder="src/billing/**" />
+        <Textarea label="Protected paths" rows={3} value={protect ?? (m.protect ?? []).join("\n")} onChange={(e) => setProtect(e.target.value)} onBlur={saveProtect} placeholder="src/billing/**" />
       </SettingRow>
-      <Dialog open={asking !== null} onClose={() => setAsking(null)} title="Loosen the method?">
-        {asking && (
-          <div className="grid gap-4">
-            <p className="text-title">Turn off the {asking.name.toLowerCase()} for {repoName}?</p>
-            <p className="text-muted">{asking.off} Every agent task will show that the {asking.name.toLowerCase()} is off.</p>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="ghost" onClick={() => setAsking(null)}>Keep it on</Button>
-              <Button variant="secondary" className="border-danger/60 text-danger" onClick={() => { save(asking.key, false); setAsking(null) }}>Turn off the {asking.name.toLowerCase()}</Button>
-            </div>
-          </div>
-        )}
-      </Dialog>
+      <LoosenDialog ask={ask} onClose={() => { setAsk(null); setProtect(null) }} />
     </Card>
   )
 }
@@ -169,19 +186,20 @@ function TeamCard({ repoId }: { repoId: number }) {
   if (!team) return null
   const t = { ...team, ...local }
   const url = `/api/repos/${repoId}/team`
-  const failed = () => { setLocal({}); void data.reload() }
-  const done = () => { setLocal({}); void data.reload() }
+  const drop = (field: keyof typeof local) => setLocal((l) => { const r = { ...l }; delete r[field]; return r })
+  const failed = (field: keyof typeof local) => () => { drop(field); void data.reload() }
+  const done = async (field: keyof typeof local) => { await data.reload(); drop(field) }
   const setRole = (role: keyof Models, ref: string) => {
     setLocal((l) => ({ ...l, models: { ...t.models, [role]: ref } }))
     void run(`model-${role}`, async () => {
       const fresh = await api<{ team: Team | null }>(url)
       await put(url, { models: { ...(fresh.team?.models ?? t.models), [role]: ref } })
-      done()
-    }, failed)
+      await done("models")
+    }, failed("models"))
   }
   const patch = (field: "maxAgents" | "autoMerge", value: number | boolean) => {
     setLocal((l) => ({ ...l, [field]: value }))
-    void run(field, async () => { await put(url, { [field]: value }); done() }, failed)
+    void run(field, async () => { await put(url, { [field]: value }); await done(field) }, failed(field))
   }
   const saveBrief = async () => {
     setBriefError(null)
@@ -234,15 +252,38 @@ export function RepoSettings({ repo, reload }: RepoProps) {
   const c = draft ?? config.data
   latest.current = c
   const gaps = c ? missing(c) : {}
+  const [ask, setAsk] = useState<Loosen | null>(null)
   const persist = (key: keyof ForgeConfig) => {
-    const value = latest.current?.[key]
-    if ((key === "checks" || key === "verifiers") && latest.current && Object.keys(missing(latest.current)).some((k) => k.startsWith(key === "checks" ? "check:" : "verifier:"))) return
+    const cur = latest.current
+    if (!cur) return
+    const holes = missing(cur)
+    const value = key === "checks" ? cur.checks.filter((_, i) => !holes[`check:${i}`]) : key === "verifiers" ? cur.verifiers.filter((_, i) => !holes[`verifier:${i}`]) : cur[key]
     void run(key, async () => {
       const fresh = await api<ForgeConfig>(url)
       await put(url, { ...fresh, [key]: value })
-    }, () => { setDraft(null); void config.reload() })
+    }, () => {
+      setDraft((d) => (d && config.data ? { ...d, [key]: config.data[key] } : d))
+      void config.reload()
+    })
+  }
+  const loosening = (key: keyof ForgeConfig, next: ForgeConfig): Omit<Loosen, "go"> | null => {
+    const saved = config.data
+    if (!saved) return null
+    if (key === "checks") {
+      const gone = saved.checks.filter((s) => !next.checks.some((n) => n.name === s.name))
+      if (gone.length) return { title: `Remove the ${gone.map((g) => g.name).join(", ")} check?`, text: "Agents will no longer have to pass it.", confirm: "Remove the check" }
+      const unratcheted = next.checks.filter((n) => n.format !== "exit" && n.ratchet === false && saved.checks.some((s) => s.name === n.name && s.ratchet !== false))
+      if (unratcheted.length) return { title: `Turn off the ratchet for ${unratcheted.map((u) => u.name).join(", ")}?`, text: "Every finding will fail instead of only new ones, or the recorded debt stops protecting you. Agents will see the change.", confirm: "Turn off the ratchet" }
+    }
+    if (key === "verifiers") {
+      const gone = saved.verifiers.filter((s) => !next.verifiers.some((n) => n.name === s.name))
+      if (gone.length) return { title: `Remove the ${gone.map((g) => g.name).join(", ")} verifier?`, text: "Agents will no longer have to prove their work with it.", confirm: "Remove the verifier" }
+    }
+    return null
   }
   const edit = (key: keyof ForgeConfig, next: ForgeConfig, now: boolean) => {
+    const risk = now ? loosening(key, next) : null
+    if (risk) return setAsk({ ...risk, go: () => { setDraft(next); latest.current = next; persist(key) } })
     setDraft(next)
     latest.current = next
     if (now) persist(key)
@@ -270,7 +311,8 @@ export function RepoSettings({ repo, reload }: RepoProps) {
 
   return (
     <div className="grid max-w-5xl gap-6">
-      <p className="text-muted">Every setting saves when you change it. Text saves when you leave the field.</p>
+      <p className="text-muted">Every setting saves when you change it. Text saves when you leave the field. Anything that loosens what agents must pass asks first.</p>
+      <LoosenDialog ask={ask} onClose={() => setAsk(null)} />
       {repo.stats?.initialized && <MethodCard repoId={repo.id} repoName={repo.name} />}
       {repo.team && <TeamCard repoId={repo.id} />}
       {legacy && (

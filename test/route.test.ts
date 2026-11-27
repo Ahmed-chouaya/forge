@@ -19,4 +19,5 @@ test("new routes stay as they are", () => {
   assert.equal(canonicalHash("#/r/0"), null);
   assert.deepEqual(parseRoute("#/c/x"), { page: "chat", id: "x" });
   assert.deepEqual(parseRoute("#/nowhere"), { page: "home" });
+  assert.deepEqual(parseRoute("#/c/%E0"), { page: "chat", id: "%E0" });
 });

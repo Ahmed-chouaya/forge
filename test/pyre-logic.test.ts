@@ -20,18 +20,21 @@ test("stepIndex places stored amounts on the steps", () => {
   assert.equal(stepIndex(12, budget), 2.2);
   assert.equal(stepIndex(500, budget), 5);
   assert.equal(stepIndex(1, budget), 0);
+  assert.equal(stepIndex(Number.NaN, budget), 0);
 });
 
 test("the save queue runs saves one at a time, in order, and a failure does not stop the next", async () => {
   const order: string[] = [];
   const results: [string, string | null][] = [];
   const run = createSaveQueue((f, e) => results.push([f, e]));
+  const failed: string[] = [];
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   void run("a", async () => { await wait(20); order.push("a"); });
-  void run("b", async () => { order.push("b"); throw new Error("refused"); });
+  void run("b", async () => { order.push("b"); throw new Error("refused"); }, () => failed.push("b"));
   await run("c", async () => { order.push("c"); });
   assert.deepEqual(order, ["a", "b", "c"]);
   assert.deepEqual(results, [["a", null], ["b", "refused"], ["c", null]]);
+  assert.deepEqual(failed, ["b"]);
 });
 
 test("checkFile matches the server's attachment rules", () => {

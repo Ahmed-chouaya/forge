@@ -73,14 +73,16 @@ function Thread({ id }: { id: string }) {
       setError(e instanceof Error ? e.message : String(e))
     }
   }
-  const ready = (Boolean(text.trim()) || att.ids.length > 0) && !att.busy
+  const [sending, setSending] = useState(false)
+  const ready = (Boolean(text.trim()) || att.ids.length > 0) && !att.busy && !sending
   const send = () => {
     if (!ready) return
-    const t = text
-    const files = att.ids
-    setText("")
-    att.clear()
-    void run(() => post(`/api/chats/${encodeURIComponent(id)}/messages`, { text: t, files }))
+    setSending(true)
+    void run(async () => {
+      await post(`/api/chats/${encodeURIComponent(id)}/messages`, { text, files: att.ids })
+      setText("")
+      att.clear()
+    }).finally(() => setSending(false))
   }
   const act = (card: ChatCard, action: string) => void run(() => post(`/api/chats/${encodeURIComponent(id)}/act`, { repo: card.repoId, idea: card.idea, action }))
   if (chat.error && !c) return <ErrorNote error={chat.error} />

@@ -157,9 +157,21 @@ pub fn uploads_dir() -> PathBuf {
     forge_home().join("app").join("uploads")
 }
 
+/// Keeps safe characters only and at most 80 of them, keeping the extension so long names stay attachable.
+fn safe_upload_name(name: &str) -> String {
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect::<String>().trim_start_matches('.').to_string();
+    if safe.len() <= 80 {
+        return safe;
+    }
+    match safe.rsplit_once('.') {
+        Some((stem, ext)) if ext.len() < 10 => format!("{}.{ext}", &stem[..79 - ext.len()]),
+        _ => safe[..80].to_string(),
+    }
+}
+
 /// Stores an uploaded file under a random id; nothing about the name reaches the filesystem except safe characters.
 pub fn save_upload(name: &str, bytes: &[u8]) -> Result<Attachment> {
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect::<String>().trim_start_matches('.').chars().take(80).collect();
+    let safe = safe_upload_name(name);
     let mime = attachment_mime(&safe).ok_or_else(|| anyhow::anyhow!("attach images (png, jpg, gif, webp), PDFs or text files"))?;
     if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
         bail!("files must be under 15 MB");
@@ -1582,6 +1594,15 @@ pub fn view(jobs: &SharedJobs, team: &Team) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_upload_names_keep_their_extension() {
+        let long = format!("{}.png", "a".repeat(120));
+        let safe = super::safe_upload_name(&long);
+        assert_eq!(safe.len(), 80);
+        assert!(safe.ends_with(".png"));
+        assert_eq!(super::safe_upload_name("shot 1.png"), "shot-1.png");
+    }
+
     use super::*;
 
     #[test]

@@ -25,7 +25,10 @@ export function Composer({ label, onSubmit, tools, action, files, onFiles, busy,
   const paste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     onPaste?.(e)
     const pasted = [...e.clipboardData.files]
-    if (onFiles && pasted.length) { e.preventDefault(); onFiles(pasted) }
+    if (onFiles && pasted.length) {
+      if (!e.clipboardData.getData("text")) e.preventDefault()
+      onFiles(pasted)
+    }
   }
   const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files")
   const dropHandlers = onFiles ? {

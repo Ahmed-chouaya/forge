@@ -20,12 +20,8 @@ type Note = { error: string | null; at: number }
 export function useSaveQueue() {
   const [notes, setNotes] = useState<Record<string, Note>>({})
   const [now, setNow] = useState(0)
-  const failures = useRef<Record<string, (() => void) | undefined>>({})
   const queue = useRef<ReturnType<typeof createSaveQueue> | null>(null)
-  queue.current ??= createSaveQueue((field, error) => {
-    setNotes((n) => ({ ...n, [field]: { error, at: Date.now() } }))
-    if (error) failures.current[field]?.()
-  })
+  queue.current ??= createSaveQueue((field, error) => setNotes((n) => ({ ...n, [field]: { error, at: Date.now() } })))
   const hasFresh = Object.values(notes).some((n) => !n.error && Date.now() - n.at < 2000)
   useEffect(() => {
     if (!hasFresh) return
@@ -33,9 +29,8 @@ export function useSaveQueue() {
     return () => clearTimeout(t)
   }, [hasFresh, notes])
   const run = useCallback((field: string, task: () => Promise<unknown>, onError?: () => void) => {
-    failures.current[field] = onError
     setNotes((n) => { const rest = { ...n }; delete rest[field]; return rest })
-    return queue.current!(field, task)
+    return queue.current!(field, task, onError)
   }, [])
   const note = (field: string): ReactNode => {
     const n = notes[field]

@@ -59,12 +59,15 @@ export function AppSettings() {
   const [local, setLocal] = useState<Partial<Settings>>({})
   const [minutes, setMinutes] = useState<string | null>(null)
   const s = settings.data ? { ...settings.data, ...local } : null
+  const drop = (key: keyof Settings) => setLocal((l) => { const r = { ...l }; delete r[key]; return r })
   const save = <K extends keyof Settings>(key: K, value: Settings[K]) => {
     setLocal((l) => ({ ...l, [key]: value }))
     void run(key, async () => {
       const fresh = await api<Settings>("/api/settings")
       await put("/api/settings", { ...fresh, [key]: value })
-    }, () => { setLocal({}); setMinutes(null); void settings.reload() })
+      await settings.reload()
+      drop(key)
+    }, () => { drop(key); setMinutes(null); void settings.reload() })
   }
   const tool = (ok: boolean | undefined, name: string) => <Badge tone={ok ? "success" : "danger"}>{name} {ok ? "found" : "missing"}</Badge>
   const exact = (text: string): ReactNode => <span className="text-ink">{text}</span>
@@ -112,7 +115,7 @@ export function AppSettings() {
               )
             })}
             <SettingRow name="Time limit per task" help="0 means no limit: an agent that keeps making progress may keep working. Saves when you leave the field." aside={note("maxTaskMinutes")}>
-              <Input label="Minutes" type="number" min={0} max={1440} step={5} className="max-w-40" value={minutes ?? String(s.maxTaskMinutes)} onChange={(e) => setMinutes(e.target.value)} onBlur={() => { if (minutes !== null) { save("maxTaskMinutes", Number(minutes)); setMinutes(null) } }} />
+              <Input label="Minutes" type="number" min={0} max={1440} step={5} className="max-w-40" value={minutes ?? String(s.maxTaskMinutes)} onChange={(e) => setMinutes(e.target.value)} onBlur={() => { if (minutes !== null && minutes.trim() !== "" && Number.isFinite(Number(minutes))) save("maxTaskMinutes", Number(minutes)); setMinutes(null) }} />
             </SettingRow>
           </Card>
           <p className="text-label text-muted">When forge stops a team's agent, the team sends it back to the same session to commit what works and finish; that counts as one attempt.</p>

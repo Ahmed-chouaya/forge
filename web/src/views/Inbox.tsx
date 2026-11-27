@@ -44,7 +44,7 @@ const go = (link: string) => () => { location.hash = link }
 function TeamRows({ repo, lit }: { repo: Repo; lit: boolean }) {
   const data = usePoll(() => api<{ team: Team | null }>(`/api/repos/${repo.id}/team`), 5000, `inbox-team-${repo.id}`)
   const team = data.data?.team
-  if (!team) return null
+  if (!team) return data.error ? <ListRow glyph="stuck" href={href.repo(repo.id, "team")} title={`${repo.name} team needs you`} meta={`Could not load the details: ${data.error}`} /> : null
   const link = href.repo(repo.id, "team")
   const open = team.decisions.filter((d) => !d.answer)
   const keys = (team.keys ?? []).filter((k) => !k.isSet)
@@ -95,6 +95,7 @@ export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs:
               <>
                 <Button size="sm" variant="ghost" onClick={go(it.link)}>Review</Button>
                 <Button size="sm" lit={main} variant={main ? "primary" : "secondary"} onClick={() => void act(it.job!, "approve")}>{it.job.worktree ? "Merge" : "Approve"}</Button>
+                {!it.job.worktree && <Button size="sm" variant="ghost" onClick={() => void act(it.job!, "dismiss")}>Dismiss</Button>}
               </>
             ) : it.kind === "failed" && it.job ? (
               <>

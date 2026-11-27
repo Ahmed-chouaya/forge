@@ -295,7 +295,7 @@ export function Runs({ repo, jobs, reload, item }: RepoProps) {
   }
 
   const close = () => { location.hash = href.repo(repo.id, "runs") }
-  const selectedJob = tasks.find((j) => j.id === item)
+  const selectedJob = jobs.find((j) => j.id === item && (j.kind === "agent" || j.kind === "rule"))
   const all = runs.data ?? []
   const shown = all.filter((r) => (filter === "all" || (filter === "checks" ? r.kind === "check" : r.kind === "verify")) && (branch === "all" || (branch === "main" ? r.branch === s.branch : r.branch.startsWith("forge/"))))
   const waitingReview = tasks.filter((t) => t.status !== "running" && !t.review).length

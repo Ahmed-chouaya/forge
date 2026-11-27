@@ -41,7 +41,8 @@ export function Menu({ open, onClose, anchorRef, label, groups, value, onChange,
     if (!open) return
     const r = anchorRef.current?.getBoundingClientRect()
     setAbove(!!r && window.innerHeight - r.bottom < 320 && r.top > window.innerHeight - r.bottom)
-    setActive(Math.max(0, enabled.findIndex((o) => o.value === value)))
+    setQuery("")
+    setActive(Math.max(0, groups.flatMap((g) => g.options).filter((o) => !o.disabled).findIndex((o) => o.value === value)))
     ;(filter ? field.current : list.current)?.focus()
   }, [open])
 
@@ -67,7 +68,7 @@ export function Menu({ open, onClose, anchorRef, label, groups, value, onChange,
     if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => (a + 1) % Math.max(1, n)) }
     else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => (a - 1 + n) % Math.max(1, n)) }
     else if (e.key === "Home") { e.preventDefault(); setActive(0) }
-    else if (e.key === "End") { e.preventDefault(); setActive(n - 1) }
+    else if (e.key === "End") { e.preventDefault(); setActive(Math.max(0, n - 1)) }
     else if (e.key === "Enter") { e.preventDefault(); pick(current) }
     else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); close() }
   }
