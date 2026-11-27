@@ -770,7 +770,7 @@ fn task_text(team: &Team, t: &Task) -> String {
 }
 
 fn verifier_prompt(team: &Team, t: &Task, worker: &Job) -> String {
-    let base = worker.base_branch.clone().unwrap_or_else(|| "main".into());
+    let base = base_ref(worker);
     format!(
         "You are the independent verifier on an autonomous team. A worker says it finished the task below on branch {branch}, in the git worktree {dir} (your working directory; stay in it). Do not trust its summary: check the work yourself.\n\n{task}\n\nThe worker's summary:\n{summary}\n\nWhat to do (read-only: do not edit, commit or fix anything):\n1. Read the change: `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`.\n2. Run `forge check` and `forge verify --changed`, and the project's tests if it has them. Open the evidence (screenshots, logs) forge saves.\n3. Check every acceptance criterion against the running app or tests, not against the code alone.\n{look}\n\nEnd with the problems as a bullet list (what is wrong and how to fix it; empty if none), then a final line that is exactly `VERDICT: PASS` or `VERDICT: FAIL`. Fail only when an acceptance criterion is not met or something is broken or contradictory. Approximate guidance (\"roughly 300 lines\", \"about\") is not a hard limit, and taste or small nits are not failures: list them as notes and pass.",
         branch = worker.branch.clone().unwrap_or_default(),
@@ -819,8 +819,8 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
     let text = task_text(team, &t);
     let (prompt_fn, title): (Box<dyn FnOnce(&crate::jobs::Workspace) -> String + Send>, String) = match (resume, &t.feedback) {
         (Some(p), Some(fb)) => {
-            let base = p.base_branch.clone().unwrap_or_else(|| "main".into());
-            let msg = format!("Your work on {} was not accepted:\n\n{fb}\n\nFix it in this worktree. If {base} moved on or the merge conflicted, run `git merge {base}` and resolve the conflicts. Then run forge check and forge verify --changed again, commit on your branch, and end with a short summary.", t.id);
+            let base = base_ref(p);
+            let msg = format!("Your work on {} was not accepted:\n\n{fb}\n\nFix it in this worktree. If {base} moved on or the merge conflicted, run `git fetch origin && git merge {base}` and resolve the conflicts. Then run forge check and forge verify --changed again, commit on your branch, and end with a short summary.", t.id);
             (Box::new(move |_| msg), format!("{} attempt {}: {}", t.id, t.attempts + 1, t.title))
         }
         _ => {
@@ -1060,25 +1060,40 @@ fn session_lost(job: &Job) -> bool {
     job.status == Status::Failed && job.lines.iter().rev().take(8).any(|l| l.contains("No conversation found") || l.contains("--resume requires") || l.to_lowercase().contains("session not found"))
 }
 
+/// The ref a worker's branch is compared with: in an own clone, the main repository's branch as last fetched
+/// (refreshed by `refresh_base`), spelled in full so a tag the worker made cannot stand in for it; in an old git
+/// worktree, the shared branch itself.
+fn base_ref(w: &Job) -> String {
+    let base = w.base_branch.clone().unwrap_or_else(|| "main".into());
+    if w.worktree.as_deref().is_some_and(|wt| Path::new(wt).join(".git").is_dir()) { format!("refs/remotes/origin/{base}") } else { base }
+}
+
+/// Fetches the main repository's base branch into a worker's clone (fenced: the clone's config is the agent's).
+fn refresh_base(w: &Job) -> Option<String> {
+    let (wt, base) = (w.worktree.as_deref()?, w.base_branch.as_deref()?);
+    let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+    if Path::new(wt).join(".git").is_dir() {
+        crate::jobs::git_task_text(Path::new(wt), Path::new(&w.repo), &["fetch", "--quiet", "--no-tags", &w.repo, &refspec])?;
+    }
+    Some(base_ref(w))
+}
+
 /// Merges the base branch into a finished worker's branch, so the verifier judges (and forge later merges) the work
 /// on top of everything else that landed meanwhile. On a conflict nothing changes and the conflicting files come back.
 fn update_branch(w: &Job) -> std::result::Result<(), String> {
-    let (Some(wt), Some(base)) = (w.worktree.as_deref(), w.base_branch.as_deref()) else { return Ok(()) };
-    let dir = Path::new(wt);
-    let behind = crate::store::git(dir, &["rev-list", "--count", &format!("HEAD..{base}")]).is_some_and(|n| n != "0");
-    if !behind || !crate::store::git(dir, &["status", "--porcelain"]).is_some_and(|s| s.is_empty()) {
+    // No base to catch up with (detached HEAD, a renamed branch): verify as it is; forge's merge still checks the result.
+    let (Some(wt), Some(base)) = (w.worktree.as_deref(), refresh_base(w)) else { return Ok(()) };
+    let (dir, repo) = (Path::new(wt), Path::new(&w.repo));
+    let git = |args: &[&str]| crate::jobs::git_task_text(dir, repo, args);
+    let behind = git(&["rev-list", "--count", &format!("HEAD..{base}")]).is_some_and(|n| n != "0");
+    if !behind || !git(&["status", "--porcelain"]).is_some_and(|s| s.is_empty()) {
         return Ok(());
     }
-    let mut cmd = std::process::Command::new("git");
-    if crate::store::git(dir, &["config", "user.email"]).is_none_or(|e| e.is_empty()) {
-        cmd.args(["-c", "user.name=forge", "-c", "user.email=forge@localhost"]);
-    }
-    let out = cmd.args(["merge", "--no-edit", base]).current_dir(dir).output();
-    if out.is_ok_and(|o| o.status.success()) {
+    if crate::jobs::git_task(dir, repo, &["merge", "--no-edit", &base]).is_some_and(|o| o.status.success()) {
         return Ok(());
     }
-    let files = crate::store::git(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().collect::<Vec<_>>().join(", ");
-    let _ = std::process::Command::new("git").args(["merge", "--abort"]).current_dir(dir).status();
+    let files = git(&["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().collect::<Vec<_>>().join(", ");
+    let _ = git(&["merge", "--abort"]);
     Err(if files.is_empty() { "unknown files".into() } else { files })
 }
 
@@ -1093,10 +1108,10 @@ fn worker_runs(t: &Task) -> u32 {
 
 /// The worker's branch holds nothing its base branch does not already have (another task landed the same work).
 fn nothing_to_merge(w: &Job) -> bool {
-    let (Some(wt), Some(base)) = (w.worktree.as_deref(), w.base_branch.as_deref()) else { return false };
-    let dir = Path::new(wt);
-    let clean = crate::store::git(dir, &["status", "--porcelain"]).is_some_and(|s| s.is_empty());
-    clean && std::process::Command::new("git").args(["diff", "--quiet", base, "HEAD"]).current_dir(dir).status().is_ok_and(|s| s.success())
+    let (Some(wt), Some(base)) = (w.worktree.as_deref(), refresh_base(w)) else { return false };
+    let (dir, repo) = (Path::new(wt), Path::new(&w.repo));
+    let clean = crate::jobs::git_task_text(dir, repo, &["status", "--porcelain"]).is_some_and(|s| s.is_empty());
+    clean && crate::jobs::git_task(dir, repo, &["diff", "--quiet", &base, "HEAD"]).is_some_and(|o| o.status.success())
 }
 
 fn reply_prompt(team: &Team, d: &Decision) -> String {
@@ -1527,16 +1542,20 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                     } else if w.status == Status::Ok {
                         match update_branch(&w) {
                             Ok(()) => {
-                                let tier = w.worktree.as_deref().map(|dir| crate::temper::tier(&team.repo, dir, w.base_branch.as_deref().unwrap_or("main")));
+                                // The commit the verifier and Sparks check; forge merges only this exact commit.
+                                let head = w.worktree.as_deref().and_then(|wt| crate::jobs::fetch_task(Path::new(&team.repo), Path::new(wt), &w.id).ok());
+                                jobs.set_verified(&w.id, head.clone());
+                                // Measured in the main repository, under the owner's config, on the exact commit.
+                                let tier = head.map(|sha| crate::temper::tier(&team.repo, w.base_branch.as_deref().unwrap_or("main"), &sha));
                                 let task = team.task_mut(&tid).unwrap();
                                 task.status = TaskStatus::Verifying;
                                 task.tier = tier;
                             }
                             Err(files) => {
-                                let base = w.base_branch.clone().unwrap_or_else(|| "main".into());
+                                let base = base_ref(&w);
                                 let task = team.task_mut(&tid).unwrap();
                                 task.status = TaskStatus::Todo;
-                                task.feedback = Some(format!("Other work merged into {base} while you worked, and it conflicts with your branch in: {files}. Run `git merge {base}`, resolve the conflicts keeping both changes, run forge check and forge verify --changed again, and commit. This does not count as a failed try."));
+                                task.feedback = Some(format!("Other work merged into {base} while you worked, and it conflicts with your branch in: {files}. Run `git fetch origin && git merge {base}`, resolve the conflicts keeping both changes, run forge check and forge verify --changed again, and commit. This does not count as a failed try."));
                                 team.event(format!("{tid} conflicts with newer work on {base} ({files}); it goes back to its worker before verification"), Some(&w.id));
                             }
                         }
@@ -1764,14 +1783,18 @@ fn step_round(jobs: &SharedJobs, team: &mut Team, tid: &str, merges: &mut Vec<Me
         round.sparks[i] = run;
     }
     let worker = t.worker_job.as_deref().and_then(|j| jobs.job(j));
-    let base = worker.as_ref().and_then(|w| w.base_branch.clone()).unwrap_or_else(|| "main".into());
+    let base = worker.as_ref().map(base_ref).unwrap_or_else(|| "main".into());
     if round.judge.is_none() && round.sparks.iter().all(|r| r.done.is_some()) {
         let Some(dir) = worker.as_ref().and_then(|w| w.worktree.clone()) else {
             return review_blocked(team, tid, "the work to review is gone (its worktree was removed)", "");
         };
         let all: Vec<Value> = round.sparks.iter().flat_map(|r| r.done.clone().unwrap_or_default()).collect();
         let (blocking, minor): (Vec<Value>, Vec<Value>) = all.iter().cloned().partition(crate::temper::blocking);
-        let kept: Vec<Value> = blocking.iter().filter(|f| crate::temper::quote_kept(Path::new(&dir), &base, f)).cloned().collect();
+        let (git_dir, range) = match worker.as_ref().and_then(|w| w.verified_sha.clone()) {
+            Some(sha) => (PathBuf::from(&team.repo), format!("{}...{sha}", worker.as_ref().and_then(|w| w.base_branch.clone()).unwrap_or_else(|| "main".into()))),
+            None => (PathBuf::from(&dir), format!("{base}...HEAD")),
+        };
+        let kept: Vec<Value> = blocking.iter().filter(|f| crate::temper::quote_kept(Path::new(&dir), &git_dir, &range, f)).cloned().collect();
         round.found = all.len();
         round.unproven = blocking.len() - kept.len();
         round.minor = minor;
@@ -1836,7 +1859,7 @@ fn start_review_run(jobs: &SharedJobs, team: &mut Team, tid: &str, which: Option
     let prev = run.resume.as_deref().and_then(|j| jobs.job(j));
     let resume = prev.filter(|p| (if p.runtime.is_empty() { "claude" } else { p.runtime.as_str() }) == runtime).and_then(|p| p.session_id.clone());
     let dir = worker.worktree.clone().unwrap_or_default();
-    let base = worker.base_branch.clone().unwrap_or_else(|| "main".into());
+    let base = base_ref(&worker);
     let earlier = t.verdicts.iter().rev().find(|v| v.by == "sparks" && !v.pass).map(|v| v.notes.clone());
     let (prompt, title) = match which {
         Some(_) if resume.is_some() => (crate::temper::RESUME_SPARK.to_string(), format!("Spark ({}) {tid}: {}", run.lens, t.title)),
@@ -1870,6 +1893,13 @@ fn merge(jobs: &SharedJobs, repo: &str, m: Merge) {
                 task.verdicts.push(Verdict { at: now_secs(), by: "gate".into(), pass: true, notes: msg.clone(), job: Some(m.job.clone()), attempt });
                 team.merged_since_lead += 1;
                 team.event(format!("{} merged: {msg}", m.task), Some(&m.job));
+            }
+            // The owner merged it from the job's page while this merge waited its turn.
+            Err(_) if jobs.job(&m.job).and_then(|j| j.review).is_some_and(|r| r.starts_with("merged")) => {
+                let task = team.task_mut(&m.task).unwrap();
+                task.status = TaskStatus::Done;
+                task.finished = Some(now_secs());
+                team.event(format!("{} merged by the owner", m.task), Some(&m.job));
             }
             Err(e) => reject(team, &m.task, "gate", format!("{e:#}"), Some(m.job.clone())),
         }
@@ -1919,27 +1949,39 @@ fn has_checks(repo: &str) -> bool {
     read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["checks"].as_array().map(|a| !a.is_empty())).unwrap_or(false)
 }
 
+/// Repositories whose merges are running: forge verifies each merge itself (minutes), so a repository's merges run in
+/// the background one after another, its board waits, and other teams keep moving.
+static MERGING: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+fn step_and_merge(jobs: &SharedJobs, repo: &str) {
+    if MERGING.lock().unwrap().contains(repo) {
+        return;
+    }
+    let merges = step_safely(jobs, repo);
+    if merges.is_empty() {
+        return;
+    }
+    MERGING.lock().unwrap().insert(repo.to_string());
+    let (j, r) = (jobs.clone(), repo.to_string());
+    tokio::task::spawn_blocking(move || {
+        for m in merges {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| merge(&j, &r, m)));
+        }
+        MERGING.lock().unwrap().remove(&r);
+    });
+}
+
 pub fn spawn_loop(jobs: SharedJobs) {
     recover();
     tokio::spawn(async move {
         loop {
             for repo in all_running() {
-                let j = jobs.clone();
-                let merges = step_safely(&j, &repo);
-                for m in merges {
-                    let (j, r) = (jobs.clone(), repo.clone());
-                    let _ = tokio::task::spawn_blocking(move || merge(&j, &r, m)).await;
-                }
+                step_and_merge(&jobs, &repo);
             }
             // Teams that were paused still need their finished jobs read, so the board stays true.
             for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
                 if let Some(repo) = read_json(&e.path()).ok().filter(|v| v["running"] != true).and_then(|v| v["repo"].as_str().map(String::from)) {
-                    let j = jobs.clone();
-                    let merges = step_safely(&j, &repo);
-                    for m in merges {
-                        let (j, r) = (jobs.clone(), repo.clone());
-                        let _ = tokio::task::spawn_blocking(move || merge(&j, &r, m)).await;
-                    }
+                    step_and_merge(&jobs, &repo);
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(4)).await;
@@ -1986,7 +2028,14 @@ mod tests {
 
     #[test]
     fn branches_catch_up_with_main_before_verification() {
-        let dir = tempfile::tempdir().unwrap();
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        // Other tests point FORGE_HOME at folders they delete; fenced git reads forge's settings from there.
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // In $HOME: the fence gives agents (and fenced git) an empty /tmp.
+        let base = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = tempfile::tempdir_in(base).unwrap();
         let root = dir.path().join("repo");
         let git = |d: &Path, a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(d).output().unwrap().status.success(), "git {a:?}");
         std::fs::create_dir(&root).unwrap();
@@ -1998,14 +2047,19 @@ mod tests {
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-qm", "init"]);
         let wt = dir.path().join("wt");
-        git(&root, &["worktree", "add", "-q", "-b", "task", wt.to_str().unwrap()]);
+        git(dir.path(), &["clone", "-q", "--shared", root.to_str().unwrap(), "wt"]);
+        git(&wt, &["checkout", "-q", "-b", "task"]);
         std::fs::write(wt.join("a.txt"), "worker\n").unwrap();
-        git(&wt, &["commit", "-qam", "worker"]);
+        git(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "worker"]);
         std::fs::write(root.join("b.txt"), "other task\n").unwrap();
         git(&root, &["commit", "-qam", "other"]);
         let job: Job = serde_json::from_value(json!({ "id": "j", "repo": root, "kind": "agent", "title": "t", "status": "ok", "started": 0, "ended": null, "worktree": wt, "baseBranch": "main" })).unwrap();
+        assert_eq!(base_ref(&job), "refs/remotes/origin/main", "an own clone compares with the main repository's branch");
+        // A tag named like the base cannot make forge think the branch is up to date.
+        git(&wt, &["tag", "origin/main", "HEAD"]);
         assert!(update_branch(&job).is_ok(), "a clean merge brings the branch up to date");
         assert_eq!(std::fs::read_to_string(wt.join("b.txt")).unwrap(), "other task\n");
+        assert!(!nothing_to_merge(&job));
         std::fs::write(root.join("a.txt"), "main\n").unwrap();
         git(&root, &["commit", "-qam", "conflicting"]);
         assert_eq!(update_branch(&job).unwrap_err(), "a.txt", "a conflict names the files and leaves the branch as it was");

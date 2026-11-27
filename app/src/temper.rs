@@ -8,9 +8,10 @@ use std::process::Command;
 
 /// How much review the worker's branch gets ("skip" | "lite" | "full"), with the rules of the main checkout `repo`.
 /// Computed by the CLI (it owns the glob matching and the owner-owned list). If it cannot answer, review fully.
-pub fn tier(repo: &str, worktree: &str, base: &str) -> String {
+/// The review tier of `base...head`, measured in the main repository (the owner's git config) by fixed rules.
+pub fn tier(repo: &str, base: &str, head: &str) -> String {
     let (prog, mut args) = crate::jobs::forge_cli();
-    args.extend(["review-tier".to_string(), worktree.to_string(), base.to_string()]);
+    args.extend(["review-tier".to_string(), repo.to_string(), base.to_string(), head.to_string()]);
     let out = Command::new(prog).args(args).current_dir(repo).output();
     match out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()) {
         Some(t) if ["skip", "lite", "full"].contains(&t.as_str()) => t,
@@ -98,8 +99,9 @@ fn strip_markers(diff: &str) -> String {
 }
 
 /// Forge's own check (no model) that a finding quotes code that really exists: in the file in the worktree, or in
-/// the change's diff of that file (removed lines, deleted files). The path must stay inside the worktree.
-pub fn quote_kept(dir: &Path, base: &str, f: &Value) -> bool {
+/// the change's diff of that file (removed lines, deleted files). The path must stay inside the worktree. The diff
+/// (`range`) runs in `git_dir`: the main repository, so an agent's git config never runs.
+pub fn quote_kept(dir: &Path, git_dir: &Path, range: &str, f: &Value) -> bool {
     let (file, quote) = (s(f, "file"), s(f, "quote"));
     let safe = !file.is_empty() && Path::new(file).components().all(|c| matches!(c, Component::Normal(_)));
     if !safe || quote.chars().filter(|c| !c.is_whitespace()).count() < 12 {
@@ -113,7 +115,7 @@ pub fn quote_kept(dir: &Path, base: &str, f: &Value) -> bool {
     if std::fs::read(dir.join(file)).is_ok_and(|b| found(&String::from_utf8_lossy(&b))) {
         return true;
     }
-    let diff = Command::new("git").args(["diff", "--text", &format!("{base}...HEAD"), "--", file]).current_dir(dir).output();
+    let diff = Command::new("git").args(["diff", "--no-ext-diff", "--no-textconv", "--text", range, "--", file]).current_dir(git_dir).output();
     diff.is_ok_and(|o| o.status.success() && found(&strip_markers(&String::from_utf8_lossy(&o.stdout))))
 }
 
@@ -171,16 +173,16 @@ mod tests {
         std::fs::remove_file(dir.join("old_test.rs")).unwrap();
         git(&dir, &["commit", "-qam", "work"]);
         let f = |file: &str, quote: &str| json!({ "severity": "blocker", "file": file, "quote": quote });
-        assert!(quote_kept(&dir, "main", &f("a.rs", "fn added_line() { let x = compute(); }")), "different whitespace still matches");
-        assert!(quote_kept(&dir, "main", &f("a.rs", "fn removed_one() { danger(); }\nfn removed_two() { more(); }")), "multi-line removed code matches the diff");
-        assert!(quote_kept(&dir, "main", &f("a.rs", "-fn removed_one() { danger(); }")), "a quote copied with the diff marker");
-        assert!(quote_kept(&dir, "main", &f("old_test.rs", "assert_eq!(total(2, 2), 4);")), "a whole deleted file can be quoted");
-        assert!(!quote_kept(&dir, "main", &f("a.rs", "fn invented() { nothing_here(); }")), "a made-up quote");
-        assert!(!quote_kept(&dir, "main", &f("a.rs", "fn keep")), "too short to prove anything");
-        assert!(!quote_kept(&dir, "main", &f("/etc/passwd", "root:x:0:0:root:/root")), "absolute path");
-        assert!(!quote_kept(&dir, "main", &f("../a.rs", "fn added_line() { let x = compute(); }")), "path escaping the worktree");
-        assert!(!quote_kept(&dir, "main", &f("missing.rs", "fn added_line() { let x = compute(); }")), "missing file");
-        assert!(!quote_kept(&dir, "main", &json!({ "severity": "blocker", "quote": "fn added_line() { let x = compute(); }" })), "no file");
+        assert!(quote_kept(&dir, &dir, "main...HEAD", &f("a.rs", "fn added_line() { let x = compute(); }")), "different whitespace still matches");
+        assert!(quote_kept(&dir, &dir, "main...HEAD", &f("a.rs", "fn removed_one() { danger(); }\nfn removed_two() { more(); }")), "multi-line removed code matches the diff");
+        assert!(quote_kept(&dir, &dir, "main...HEAD", &f("a.rs", "-fn removed_one() { danger(); }")), "a quote copied with the diff marker");
+        assert!(quote_kept(&dir, &dir, "main...HEAD", &f("old_test.rs", "assert_eq!(total(2, 2), 4);")), "a whole deleted file can be quoted");
+        assert!(!quote_kept(&dir, &dir, "main...HEAD", &f("a.rs", "fn invented() { nothing_here(); }")), "a made-up quote");
+        assert!(!quote_kept(&dir, &dir, "main...HEAD", &f("a.rs", "fn keep")), "too short to prove anything");
+        assert!(!quote_kept(&dir, &dir, "main...HEAD", &f("/etc/passwd", "root:x:0:0:root:/root")), "absolute path");
+        assert!(!quote_kept(&dir, &dir, "main...HEAD", &f("../a.rs", "fn added_line() { let x = compute(); }")), "path escaping the worktree");
+        assert!(!quote_kept(&dir, &dir, "main...HEAD", &f("missing.rs", "fn added_line() { let x = compute(); }")), "missing file");
+        assert!(!quote_kept(&dir, &dir, "main...HEAD", &json!({ "severity": "blocker", "quote": "fn added_line() { let x = compute(); }" })), "no file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

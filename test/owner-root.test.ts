@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { upgradeConfig, withOwnerSettings } from "../src/config.ts";
-import { protectionProblems } from "../src/gate.ts";
+import { gate, protectionProblems } from "../src/gate.ts";
 
 const dir = (name: string) => mkdtempSync(join(tmpdir(), `forge-${name}-`));
 const lint = { name: "lint", command: "true", format: "exit" as const };
@@ -69,4 +69,38 @@ test("an agent changing the worktree hooks in forge.json is stopped by the gate"
   writeFileSync(join(repo, "forge.json"), JSON.stringify({ ...file, worktree: { setup: "npm ci", fence: false } }));
   const problems = protectionProblems(repo, base, ["forge.json"], upgradeConfig(file), true);
   assert.ok(problems.some((p) => p.includes("changed worktree")), problems.join("\n"));
+});
+
+test("in forge's merge checkout the gate counts only a verify run of that exact commit", () => {
+  const repo = dir("repo");
+  const runs = dir("runs");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" }).toString().trim();
+  git("init", "-q");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  writeFileSync(join(repo, "forge.json"), JSON.stringify({ version: 2, checks: [], verifiers: [], method: { gate: true, requireVerification: true, protectConfig: false, ratchet: false } }));
+  writeFileSync(join(repo, "features.json"), JSON.stringify({ features: [{ id: "home", paths: ["app.ts"] }] }));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "app.ts"), "export const x = 1;\n");
+  git("add", ".");
+  git("commit", "-qm", "work");
+  git("checkout", "-q", "--detach");
+  const sha = git("rev-parse", "--short", "HEAD");
+  const later = new Date(Date.now() + 60_000).toISOString();
+  const run = (s: string) => JSON.stringify({ id: s, kind: "verify", at: later, branch: "HEAD", sha: s, ok: true, ms: 1, results: [{ id: "home", ok: true }] }) + "\n";
+  mkdirSync(join(runs, ".forge", "runs"), { recursive: true });
+  writeFileSync(join(runs, ".forge", "runs", "runs.jsonl"), run("0000000"));
+  const env = { FORGE_RUNS_ROOT: process.env.FORGE_RUNS_ROOT, FORGE_TASK_CHECKOUT: process.env.FORGE_TASK_CHECKOUT };
+  process.env.FORGE_RUNS_ROOT = runs;
+  process.env.FORGE_TASK_CHECKOUT = "1";
+  try {
+    assert.ok(gate(repo, base, {}, "merge").block, "a detached run of another commit does not count");
+    writeFileSync(join(runs, ".forge", "runs", "runs.jsonl"), run(sha));
+    const after = gate(repo, base, {}, "merge");
+    assert.ok(!after.block, after.reason);
+  } finally {
+    for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
 });

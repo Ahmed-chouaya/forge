@@ -27,8 +27,8 @@ export function tierOf(numstat: string, protect: string[], sparks: boolean): Tie
   return code.length > MAX_FILES || code.reduce((n, r) => n + r.lines, 0) > MAX_LINES ? "full" : "lite";
 }
 
-export function reviewTier(mainCheckout: string, worktree: string, base: string): Tier {
+export function reviewTier(mainCheckout: string, worktree: string, base: string, head = "HEAD"): Tier {
   const config = loadConfig(mainCheckout);
-  const numstat = execFileSync("git", ["-C", worktree, "diff", "--numstat", "--no-renames", "--text", `${base}...HEAD`], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const numstat = execFileSync("git", ["-C", worktree, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "--no-renames", "--text", `${base}...${head}`], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return tierOf(numstat, config.method.protect ?? [], config.method.sparks !== false);
 }

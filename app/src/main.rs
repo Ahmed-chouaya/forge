@@ -489,9 +489,8 @@ async fn review_job(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>
     }
 }
 
-fn commits(dir: &Path, range: &str) -> Vec<Value> {
-    git(dir, &["log", "-30", "--format=%h\x1f%s\x1f%cr\x1f%an", range])
-        .unwrap_or_default()
+fn commits(log: Option<String>) -> Vec<Value> {
+    log.unwrap_or_default()
         .lines()
         .filter_map(|l| {
             let p: Vec<&str> = l.split('\x1f').collect();
@@ -502,22 +501,31 @@ fn commits(dir: &Path, range: &str) -> Vec<Value> {
 
 async fn job_diff(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<String>) -> ApiResult {
     let job = jobs.job(&id).ok_or(ApiError(StatusCode::NOT_FOUND, "unknown job".into()))?;
-    let Some(wt) = job.worktree.as_deref().filter(|w| Path::new(w).is_dir()) else {
+    if !job.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()) {
         return Ok(Json(json!({ "isolated": job.worktree.is_some(), "exists": false })));
-    };
-    let wt = Path::new(wt);
-    let since_fork = job.base_branch.as_deref().and_then(|b| git(wt, &["merge-base", b, "HEAD"]));
+    }
+    // Fenced git takes a moment per call: keep it off the async workers.
+    let diff = tokio::task::spawn_blocking(move || task_diff(&job)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(diff))
+}
+
+fn task_diff(job: &crate::jobs::Job) -> Value {
+    let wt = Path::new(job.worktree.as_deref().unwrap_or_default());
+    // The checkout is the agent's: its git config could run commands, so git runs fenced there.
+    let git = |args: &[&str]| crate::jobs::git_task_text(wt, Path::new(&job.repo), args);
+    let clone = wt.join(".git").is_dir();
+    let since_fork = job.base_branch.as_deref().and_then(|b| git(&["merge-base", &if clone { format!("refs/remotes/origin/{b}") } else { b.to_string() }, "HEAD"]));
     let base = since_fork.or_else(|| job.base.clone()).unwrap_or_else(|| "HEAD".into());
-    Ok(Json(json!({
+    json!({
         "isolated": true,
         "exists": true,
         "branch": job.branch,
         "baseBranch": job.base_branch,
-        "committed": git(wt, &["diff", "--stat", &format!("{base}..HEAD")]).unwrap_or_default(),
-        "uncommitted": git(wt, &["diff", "--stat", "HEAD"]).unwrap_or_default(),
-        "untracked": git(wt, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default().lines().count(),
-        "commits": commits(wt, &format!("{base}..HEAD")).into_iter().filter(|c| !c["subject"].as_str().unwrap_or("").starts_with("Merge ")).collect::<Vec<_>>(),
-    })))
+        "committed": git(&["diff", "--no-ext-diff", "--stat", &format!("{base}..HEAD")]).unwrap_or_default(),
+        "uncommitted": git(&["diff", "--no-ext-diff", "--stat", "HEAD"]).unwrap_or_default(),
+        "untracked": git(&["ls-files", "--others", "--exclude-standard"]).unwrap_or_default().lines().count(),
+        "commits": commits(git(&["log", "-30", "--format=%h\x1f%s\x1f%cr\x1f%an", &format!("{base}..HEAD")])).into_iter().filter(|c| !c["subject"].as_str().unwrap_or("").starts_with("Merge ")).collect::<Vec<_>>(),
+    })
 }
 
 async fn diff_api(UrlPath(id): UrlPath<usize>) -> ApiResult {

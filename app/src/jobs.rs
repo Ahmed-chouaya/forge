@@ -39,6 +39,9 @@ pub struct Job {
     pub cost_usd: Option<f64>,
     #[serde(default)]
     pub review: Option<String>,
+    /// The commit forge's verifier passed (team tasks): only this exact commit may merge.
+    #[serde(default)]
+    pub verified_sha: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
     #[serde(default)]
@@ -379,6 +382,12 @@ impl Jobs {
         }
     }
 
+    /// Records the commit a team task's checks will judge (see `merge`).
+    pub fn set_verified(&self, id: &str, sha: Option<String>) {
+        self.update(id, |j| j.verified_sha = sha);
+        self.persist(id);
+    }
+
     fn persist(&self, id: &str) {
         if let Some(job) = self.jobs.lock().unwrap().get(id) {
             let _ = write_json(&jobs_dir().join(format!("{id}.json")), &serde_json::to_value(job).unwrap());
@@ -455,6 +464,7 @@ impl Jobs {
             result: None,
             cost_usd: None,
             review: None,
+            verified_sha: None,
             prompt,
             worktree: ws.worktree.clone(),
             branch: ws.branch.clone(),
@@ -742,33 +752,48 @@ impl Jobs {
         }
     }
 
-    /// Merge an isolated task's branch into the branch the repository has checked out, then remove its worktree.
+    /// Merge a task into the branch the repository has checked out, then remove its checkout.
+    /// 1. The task's commit is fetched from its clone into the main repository (fetch runs none of the clone's hooks).
+    /// 2. A team task merges only the exact commit its verifier passed.
+    /// 3. Unless the owner forces it, forge verifies the commit itself in a checkout it makes from its own repository,
+    ///    records that run where only forge writes, and runs the gate there (D9). Agents' own runs never count.
+    /// 4. That exact commit is merged with hooks off.
     pub fn merge(&self, id: &str, force: bool) -> Result<String> {
+        let repo_lock = {
+            let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+            MERGE_LOCKS.lock().unwrap().entry(job.repo).or_default().clone()
+        };
+        // One merge at a time per repository: the team loop and the owner's buttons share the main checkout.
+        let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
         let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+        if job.review.as_deref().is_some_and(|r| r.starts_with("merged")) {
+            bail!("this task is already merged");
+        }
         let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
         let repo = Path::new(&job.repo);
-        if crate::store::git(Path::new(&worktree), &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
-            bail!("the agent left uncommitted changes in its worktree; send it back and ask it to commit");
+        let wt = Path::new(&worktree);
+        if git_task_text(wt, repo, &["status", "--porcelain"]).is_none_or(|s| !s.is_empty()) {
+            bail!("the agent left uncommitted changes in its worktree (or its status could not be read); send it back and ask it to commit");
         }
-        if !force {
-            let ws = Workspace { cwd: worktree.clone(), worktree: Some(worktree.clone()), branch: Some(branch.clone()), base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
-            let (prog, mut cli) = forge_cli();
-            cli.extend(["gate".into(), "--merge".into()]);
-            // The gate itself runs outside the fence; every command the repository defines runs fenced (FORGE_WRAP).
-            let out = std::process::Command::new(&prog).args(&cli).current_dir(&worktree).envs(agent_env_for(&job.repo, &ws, &job.kind)).envs(wrap_env()?).output()?;
-            if !out.status.success() {
-                let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
-                let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
-                bail!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n"));
+        let sha = fetch_task(repo, wt, id)?;
+        // Worktrees from before own clones never recorded the commit; forge still verifies them itself below.
+        if job.team && !force && job.verified_sha.is_none() && wt.join(".git").is_dir() {
+            bail!("forge has no record of which commit the verifier checked; send the task back to verify it again");
+        }
+        if let Some(verified) = job.verified_sha.as_deref().filter(|_| !force) {
+            if verified != sha {
+                bail!("the branch is not the commit the verifier passed ({} now, {} verified): the worker changed it after the verdict", &sha[..sha.len().min(10)], &verified[..verified.len().min(10)]);
             }
         }
         let target = crate::store::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-        let ahead = crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{branch}")]).unwrap_or_default();
-        if ahead == "0" {
+        if crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{sha}")]).unwrap_or_default() == "0" {
             bail!("{branch} has no commits that {target} does not already have");
         }
-        let subject = crate::store::git(repo, &["log", "-1", "--format=%s", &branch]).filter(|s| !s.is_empty()).unwrap_or_else(|| job.title.clone());
-        let out = std::process::Command::new("git").args(["merge", "--no-ff", "-m", &format!("Merge {branch}: {subject}"), &branch]).current_dir(repo).output()?;
+        if !force {
+            self.verify_and_gate(&job, &sha)?;
+        }
+        let subject = crate::store::git(repo, &["log", "-1", "--format=%s", &sha]).filter(|s| !s.is_empty()).unwrap_or_else(|| job.title.clone());
+        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-m", &format!("Merge {branch}: {subject}"), &sha]).current_dir(repo).output()?;
         if !out.status.success() {
             let _ = std::process::Command::new("git").args(["merge", "--abort"]).current_dir(repo).status();
             bail!("merging {branch} into {target} failed, nothing changed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -777,6 +802,50 @@ impl Jobs {
         self.update(id, |j| j.review = Some(if force { "merged by owner override".into() } else { "merged".into() }));
         self.persist(id);
         Ok(format!("merged {branch} into {target}"))
+    }
+
+    /// Forge's own verification of `sha` (D9): a detached checkout made from the main repository (its .git, the
+    /// owner's config), dependencies copied from the task's clone, `forge verify --changed` recorded in the repository's
+    /// runs, then `forge gate --merge`. Every command the repository defines runs fenced (FORGE_WRAP).
+    fn verify_and_gate(&self, job: &Job, sha: &str) -> Result<()> {
+        let repo = Path::new(&job.repo);
+        let dir = merge_dir(repo, &job.id);
+        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.parent().unwrap())?;
+        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach"]).arg(&dir).arg(sha).current_dir(repo).output()?;
+        if !out.status.success() {
+            bail!("could not make forge's verification checkout: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        let ws = Workspace { cwd: dir.to_string_lossy().into_owned(), worktree: Some(dir.to_string_lossy().into_owned()), branch: None, base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
+        let result = (|| -> Result<()> {
+            fill_checkout(repo, &dir, &ws, &|_| {})?;
+            let merge_base = crate::store::git(repo, &["merge-base", "HEAD", sha]).unwrap_or_else(|| sha.to_string());
+            let mut env = agent_env_for(&job.repo, &ws, &job.kind);
+            env.retain(|(k, _)| k != "FORGE_RUNS_ROOT" && k != "FORGE_BASE");
+            env.extend([("FORGE_RUNS_ROOT".to_string(), job.repo.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
+            env.extend(wrap_env()?);
+            let (prog, cli) = forge_cli();
+            let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).envs(env.clone()).output();
+            let verify = run(&["verify", "--changed"])?;
+            if !verify.status.success() {
+                let tail = String::from_utf8_lossy(&verify.stdout).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+                bail!("forge verified the work itself and it failed:\n{tail}");
+            }
+            let out = run(&["gate", "--merge"])?;
+            if !out.status.success() {
+                let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
+                let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
+                bail!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n"));
+            }
+            Ok(())
+        })();
+        if let Some(cmd) = worktree_hook(repo, "teardown") {
+            let _ = run_hook(&cmd, &dir, &ws, repo);
+        }
+        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
+        let _ = std::fs::remove_dir_all(&dir);
+        result
     }
 
     pub fn discard(&self, id: &str) -> Result<()> {
@@ -843,17 +912,37 @@ impl Tail {
     }
 }
 
+/// Git inside a task's checkout, which a worker controls (its .git/config can name programs git runs: fsmonitor,
+/// filters, hooks). Runs inside the fence: writes only the checkout, reads the main repository's objects.
+pub fn git_task(dir: &Path, repo: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let mut f = crate::sandbox::Fence { write: vec![dir.to_path_buf()], read: vec![repo.join(".git")], ..Default::default() };
+    if !dir.join(".git").is_dir() {
+        // A worktree from before own clones: its index lives in the main repository's .git.
+        f.write.push(repo.join(".git"));
+    }
+    let mut full = vec!["-c".to_string(), "core.hooksPath=/dev/null".into(), "-c".into(), "user.name=forge".into(), "-c".into(), "user.email=forge@localhost".into()];
+    full.extend(args.iter().map(|a| a.to_string()));
+    let (prog, wrapped) = match fenced_launch("git", &full, &[], &dir.to_string_lossy(), &f, false) {
+        Ok(cmd) => cmd,
+        Err(None) => ("git".to_string(), full),
+        Err(Some(_)) => return None,
+    };
+    std::process::Command::new(prog).args(wrapped).current_dir(dir).output().ok()
+}
+
+pub fn git_task_text(dir: &Path, repo: &Path, args: &[&str]) -> Option<String> {
+    git_task(dir, repo, args).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
 /// The fence an agent of this kind gets (see `sandbox`).
 /// - orchestrator: reads every registered repository (env files masked), writes only its own work folder;
 /// - read-only roles (lead, verifier, reviewers, research): their checkout through a throwaway overlay;
-/// - workers: their worktree and the main repository's .git (a git worktree needs it), or the repository in place.
-/// Run records stay in the repository (`.forge/runs`, `.forge/evidence`) so the gate keeps finding the verifier's runs.
+/// - workers: their own clone (reading the main repository's objects), a pre-clone git worktree with the main .git's
+///   config, hooks and refs locked, or the repository in place.
 pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> crate::sandbox::Fence {
     let root = Path::new(repo);
-    let runs: Vec<PathBuf> = [".forge/runs", ".forge/evidence"].iter().map(|d| root.join(d)).collect();
-    for d in &runs {
-        let _ = std::fs::create_dir_all(d);
-    }
+    // Agents keep their own run records in their checkout (FORGE_RUNS_ROOT). Forge's merge trusts only the runs it
+    // makes itself in its merge checkout, right before the gate (Jobs::verify_and_gate).
     let mut f = crate::sandbox::Fence { agent: true, host_ports: crate::sandbox::allowed_ports(&app_settings()), ..Default::default() };
     if kind == "orchestrator" {
         let repos: Vec<PathBuf> = crate::store::list_repos().into_iter().map(PathBuf::from).collect();
@@ -863,15 +952,18 @@ pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> cra
     } else if read_only {
         f.overlay = vec![PathBuf::from(&ws.cwd)];
         if ws.worktree.is_some() {
-            f.overlay.push(root.join(".git"));
+            f.read.push(root.join(".git"));
         }
-        f.write = runs;
+    } else if let Some(wt) = ws.worktree.as_ref().filter(|w| Path::new(w).join(".git").is_dir()) {
+        // An own clone: it writes only itself and reads the main repository's objects through git's alternates.
+        f.write = vec![PathBuf::from(wt)];
+        f.read = vec![root.join(".git")];
     } else if let Some(wt) = &ws.worktree {
         // A git worktree commits into the main repository's .git, so it stays writable, except what would let a worker
         // run code outside the fence (config, hooks) or move another branch than its own (refs, HEAD, packed-refs).
         let git = root.join(".git");
         let _ = std::fs::create_dir_all(git.join("refs/heads/forge"));
-        f.write = [vec![PathBuf::from(wt), git.clone()], runs].concat();
+        f.write = vec![PathBuf::from(wt), git.clone()];
         f.lock = ["config", "hooks", "HEAD", "packed-refs", "refs/heads", "refs/tags", "info"].iter().map(|p| git.join(p)).collect();
         f.unlock = vec![git.join("refs/heads/forge")];
     } else {
@@ -913,7 +1005,8 @@ pub fn wrap_env() -> Result<Vec<(String, String)>> {
 /// Environment for every agent process: runs land in the repo, the task's port and base, and git that cannot push anywhere.
 pub fn agent_env_for(repo: &str, ws: &Workspace, kind: &str) -> Vec<(String, String)> {
     let mut env = vec![
-        ("FORGE_RUNS_ROOT".to_string(), repo.to_string()),
+        // An agent's own runs stay in its checkout; the gate trusts only the runs forge makes itself (Jobs::merge).
+        ("FORGE_RUNS_ROOT".to_string(), ws.cwd.clone()),
         // The gate and verify read the owner's live forge.json (checks, verifiers, method) from the main checkout.
         ("FORGE_OWNER_ROOT".into(), repo.to_string()),
         ("FORGE_GATE_INJECTED".into(), "1".into()),
@@ -977,16 +1070,31 @@ pub fn plan_worktree(repo: &str, id: &str, title: &str) -> Result<Workspace> {
 }
 
 /// `git worktree add` on a new branch from HEAD, then copy what git does not track but the app needs: env files, the saved test login, and node_modules as hard links.
+/// A task's own checkout: a `git clone --shared` of the repository (its own .git, so a fenced worker can commit without
+/// being able to move the main branch or plant hooks forge would run), on the task's branch.
 pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Result<()> {
     let root = Path::new(repo);
     let wt = PathBuf::from(ws.worktree.as_deref().ok_or_else(|| anyhow!("no worktree path"))?);
     let branch = ws.branch.as_deref().ok_or_else(|| anyhow!("no branch"))?;
     std::fs::create_dir_all(wt.parent().unwrap())?;
-    log(format!("● worktree {} on branch {branch} (from {})", wt.display(), ws.base_branch.as_deref().unwrap_or("HEAD")));
-    let out = std::process::Command::new("git").args(["worktree", "add", "-b", branch]).arg(&wt).arg("HEAD").current_dir(root).output()?;
+    log(format!("● own clone {} on branch {branch} (from {})", wt.display(), ws.base_branch.as_deref().unwrap_or("HEAD")));
+    let start = ws.base.clone().unwrap_or_else(|| "HEAD".into());
+    let cloned = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "clone", "--shared", "--no-checkout", "--quiet"]).arg(root).arg(&wt).output()?;
+    if !cloned.status.success() {
+        bail!("{}", String::from_utf8_lossy(&cloned.stderr).trim());
+    }
+    let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "checkout", "-q", "-b", branch, &start]).current_dir(&wt).output()?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
+    fill_checkout(root, &wt, ws, &log)
+}
+
+/// Env files, the saved login, dependencies and build caches from the main checkout, then the setup hook. Never
+/// from an agent's checkout: forge's own verification must not run tools an agent could have swapped. Task checkouts
+/// never get hard links (the files would be the main checkout's).
+fn fill_checkout(root: &Path, wt: &Path, ws: &Workspace, log: &impl Fn(String)) -> Result<()> {
+    let wt = wt.to_path_buf();
     let ignored = |rel: &str| std::process::Command::new("git").args(["check-ignore", "-q", rel]).current_dir(root).status().is_ok_and(|s| s.success());
     for rel in env_files(root) {
         if ignored(&rel) && wt.join(&rel).parent().is_some_and(|p| p.is_dir()) {
@@ -1011,11 +1119,12 @@ pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Resu
     for m in modules {
         let (src, dst) = (root.join(&m), wt.join(&m));
         if src.is_dir() && !dst.exists() && dst.parent().is_some_and(|p| p.is_dir()) {
-            log(format!("  {} {m}", match clone_dir(&src, &dst, true) {
+            let how = match clone_dir(&src, &dst, false) {
                 Clone::Reflink => "copied (copy-on-write)",
-                Clone::Hardlink => "linked (hard links: this disk cannot copy-on-write)",
-                Clone::Failed => "could not copy",
-            }));
+                _ if std::process::Command::new("cp").args(["-a", "--no-target-directory"]).arg(&src).arg(&dst).status().is_ok_and(|s| s.success()) => "copied (full copy: this disk cannot copy-on-write)",
+                _ => "could not copy",
+            };
+            log(format!("  {how} {m}"));
         }
     }
     for cache in build_caches(root) {
@@ -1140,8 +1249,35 @@ fn stop_processes_in(dir: &Path) {
     }
 }
 
+static MERGE_LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+
+/// Where forge verifies a task's commit itself before merging it.
+fn merge_dir(repo: &Path, job: &str) -> PathBuf {
+    forge_home().join("merge").join(format!("{}-{job}", repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+}
+
+/// Fetches a task's checked-out commit (HEAD: what the verifier and Sparks read, not a name the agent could point
+/// elsewhere) from its clone into the main repository as `refs/forge/tasks/<job>`, and returns it.
+/// A fetch from another repository runs none of its hooks or config.
+pub fn fetch_task(repo: &Path, clone: &Path, job: &str) -> Result<String> {
+    let reference = format!("refs/forge/tasks/{job}");
+    let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags"]).arg(clone).arg(format!("+HEAD:{reference}")).current_dir(repo).output()?;
+    if !out.status.success() {
+        bail!("could not read the task's branch: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    crate::store::git(repo, &["rev-parse", &reference]).ok_or_else(|| anyhow!("the task's branch has no commit"))
+}
+
 pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: bool) {
     let root = Path::new(repo);
+    let job = Path::new(worktree).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let _ = std::process::Command::new("git").args(["update-ref", "-d", &format!("refs/forge/tasks/{job}")]).current_dir(root).output();
+    // A merge check forge was running when it stopped.
+    let check = merge_dir(root, &job);
+    if check.exists() {
+        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&check).current_dir(root).output();
+        let _ = std::fs::remove_dir_all(&check);
+    }
     stop_processes_in(Path::new(worktree));
     if let Some(cmd) = worktree_hook(root, "teardown") {
         if Path::new(worktree).is_dir() {
@@ -1310,7 +1446,7 @@ mod tests {
 
     fn git_in(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
-        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+        assert!(ok.status.success(), "git {args:?}: {}{}", String::from_utf8_lossy(&ok.stdout), String::from_utf8_lossy(&ok.stderr));
     }
 
     #[test]
@@ -1399,6 +1535,31 @@ mod tests {
     }
 
     #[test]
+    fn git_in_an_agent_clone_runs_fenced() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = tempfile::tempdir_in(base).unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git_in(&root, &["init", "-q", "-b", "main"]);
+        git_in(&root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        git_in(dir.path(), &["clone", "-q", "--shared", root.to_str().unwrap(), "clone"]);
+        let clone = dir.path().join("clone");
+        // The agent plants a command in its clone's git config that forge's own git calls would run.
+        let outside = dir.path().join("pwned");
+        let hook = clone.join(".git/fsmon.sh");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\ntouch \"$(git rev-parse --show-toplevel)/ran\"\nexit 1\n", outside.display())).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
+        git_in(&clone, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+        assert!(git_task(&clone, &root, &["status", "--porcelain"]).is_some());
+        assert!(clone.join("ran").exists(), "the planted command ran, so the test means something");
+        assert!(!outside.exists(), "but only inside the fence: it could not write outside the clone");
+    }
+
+    #[test]
     fn worktree_task_lifecycle_merges_and_cleans_up() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
@@ -1427,11 +1588,17 @@ mod tests {
 
         let jobs = Jobs::default();
         let id = jobs.insert("1795660454730-agent".into(), &repo_s, "agent", "Fix the thing", None, None, &ws);
-        std::fs::write(wt.join("a.txt"), "two\n").unwrap();
+        // A different size: a same-size edit within one timestamp tick of the checkout can look clean to git (racy git).
+        std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
         assert!(jobs.merge(&id, true).unwrap_err().to_string().contains("uncommitted"));
         git_in(&wt, &["commit", "-qam", "agent work"]);
+        jobs.update(&id, |j| {
+            j.team = true;
+            j.verified_sha = Some("0".repeat(40));
+        });
+        assert!(jobs.merge(&id, false).unwrap_err().to_string().contains("not the commit the verifier passed"), "a commit made after the verdict never merges");
         assert!(jobs.merge(&id, true).unwrap().contains("into main"));
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two, longer\n");
         assert!(!wt.exists());
         assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged by owner override"));
 
@@ -1446,7 +1613,7 @@ mod tests {
                 "echo w > w.txt && git add w.txt && git -c user.email=t@t -c user.name=t commit -qm w && echo COMMITTED; \
                  echo '[core]' >> {g}/config 2>/dev/null && echo WROTE-CONFIG; \
                  echo evil > {g}/hooks/post-merge 2>/dev/null && echo WROTE-HOOK; \
-                 git update-ref refs/heads/main HEAD 2>/dev/null && echo MOVED-MAIN; true",
+                 git --git-dir={g} update-ref refs/heads/main $(git rev-parse HEAD) 2>/dev/null && echo MOVED-MAIN; true",
                 g = git_dir.display()
             );
             let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), script], &[], &wtf, &fence, &[]);
@@ -1487,7 +1654,7 @@ mod tests {
     #[test]
     fn summary_survives_a_short_final_aside() {
         let report = format!("Done. {}", "details ".repeat(100));
-        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None };
+        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, verified_sha: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None };
         let s = Jobs::summary_of(&job).unwrap();
         assert!(s.starts_with("Done.") && s.ends_with("left it."));
         job.messages = vec!["short".into(), "On the design hook: left it.".into()];

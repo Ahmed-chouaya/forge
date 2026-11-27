@@ -114,10 +114,11 @@ export function gate(root: string, base: string, input: HookInput, mode: "hook" 
     const needed = loadFeatures(root).filter((f) => !f.skip && featureAffected(f, touched, config)).map((f) => f.id);
     if (needed.length) {
       const lastChange = existing.length ? Math.max(...existing.map((f) => statSync(join(root, f)).mtimeMs)) : 0;
-      const { branch } = gitInfo(root);
+      const { branch, sha } = gitInfo(root);
+      const sameWork = (r: { branch: string; sha: string }) => (process.env.FORGE_TASK_CHECKOUT ? r.sha === sha : r.branch === branch);
       const verified = new Set(
         readRuns(root)
-          .filter((r) => r.kind === "verify" && r.branch === branch && Date.parse(r.at) > lastChange)
+          .filter((r) => r.kind === "verify" && sameWork(r) && Date.parse(r.at) > lastChange)
           .flatMap((r) => (r.results as { id: string; ok: boolean }[]).filter((x) => x.ok).map((x) => x.id)),
       );
       const missing = needed.filter((id) => !verified.has(id));
