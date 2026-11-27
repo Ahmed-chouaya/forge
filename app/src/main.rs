@@ -1009,7 +1009,7 @@ async fn task_action(State(jobs): State<SharedJobs>, UrlPath((id, tid)): UrlPath
 async fn health() -> ApiResult {
     let (prog, args) = forge_cli();
     let has = |p: &str| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
-    Ok(Json(json!({ "forgeCli": format!("{prog} {}", args.join(" ")), "claude": has("claude"), "node": has("node"), "git": has("git") })))
+    Ok(Json(json!({ "forgeCli": format!("{prog} {}", args.join(" ")), "claude": has("claude"), "node": has("node"), "git": has("git"), "claudeWeek": jobs::claude_week().map(|u| json!({ "used": u.used, "resets": u.resets, "resetsText": jobs::local_time(u.resets) })) })))
 }
 
 async fn static_file(uri: Uri) -> Response {

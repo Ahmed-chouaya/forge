@@ -4,11 +4,11 @@ import { api, put, type AppSettings as Settings, type Health } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ModelPicker } from "../ui/ModelPicker"
 
-type NumberKey = "maxTaskUsd" | "dailyRepoUsd" | "stallMinutes" | "toolStallMinutes" | "maxTaskSteps"
+type NumberKey = "maxTaskUsd" | "dailyRepoUsd" | "stallMinutes" | "toolStallMinutes" | "maxTaskSteps" | "weeklyShare"
 
 const LIMITS: { key: NumberKey; name: string; help: string; steps: number[]; show: (n: number) => string }[] = [
-  { key: "maxTaskUsd", name: "Per task", help: "Claude Code stops the agent here. OpenCode reports cost but cannot be capped.", steps: [2, 5, 10, 20, 30, 40], show: (n) => `$${n}` },
-  { key: "dailyRepoUsd", name: "Per repository per day", help: "No new agents once a repository spent this today (UTC).", steps: [10, 20, 40, 80, 120, 200], show: (n) => `$${n}` },
+  { key: "maxTaskUsd", name: "Per task", help: "For pay-per-use billing: Claude Code stops the agent here. A Claude subscription uses the weekly share instead. OpenCode reports cost but cannot be capped.", steps: [2, 5, 10, 20, 30, 40], show: (n) => `$${n}` },
+  { key: "dailyRepoUsd", name: "Per repository per day", help: "For pay-per-use billing: no new agents once a repository spent this today (UTC). A Claude subscription uses the weekly share instead.", steps: [10, 20, 40, 80, 120, 200], show: (n) => `$${n}` },
   { key: "stallMinutes", name: "Stop a silent agent", help: "No output between steps for this long: the agent is stuck.", steps: [2, 5, 7.5, 10, 20, 30], show: (n) => `${n} min` },
   { key: "toolStallMinutes", name: "Silent inside a step", help: "The longer window while a command or model call runs, so tests and slow models survive.", steps: [5, 10, 15, 20, 30, 60], show: (n) => `${n} min` },
   { key: "maxTaskSteps", name: "Most tool calls per task", help: "Catches agents that loop. Works the same for every model.", steps: [50, 100, 150, 250, 500, 1000], show: (n) => String(n) },
@@ -71,6 +71,14 @@ export function AppSettings() {
   }
   const tool = (ok: boolean | undefined, name: string) => <Badge tone={ok ? "success" : "danger"}>{name} {ok ? "found" : "missing"}</Badge>
   const exact = (text: string): ReactNode => <span className="text-ink">{text}</span>
+  const week = health.data?.claudeWeek
+  const share: (typeof LIMITS)[number] = {
+    key: "weeklyShare",
+    name: "Weekly Claude share",
+    help: `When your Claude subscription's week is this full, forge starts no new agents until the week resets. Running agents finish their task and verifiers still check finished work; chats with the orchestrator and the lead still work. Your own Claude Code use counts too. ${week ? `This week: ${Math.round(week.used * 100)}% used, resets ${week.resetsText}.` : "Not reported yet: the next Claude Code agent run reports it. Until then the dollar limits apply."}${s && s.weeklyShare >= 100 ? " No limit: the dollar caps are off too, so only the limits below stop an agent." : ""}`,
+    steps: [10, 25, 40, 50, 60, 75, 90, 100],
+    show: (n) => (n >= 100 ? "no limit" : `${n}%`),
+  }
 
   return (
     <div className="grid max-w-5xl gap-6">
@@ -105,7 +113,7 @@ export function AppSettings() {
             </SettingRow>
           </Card>
           <Card flush title="Budgets and limits">
-            {LIMITS.map((l) => {
+            {[share, ...LIMITS].map((l) => {
               const value = s[l.key]
               const idx = stepIndex(value, l.steps)
               return (

@@ -692,9 +692,10 @@ fn start_lead(jobs: &SharedJobs, team: &mut Team) {
             team.lead_job = Some(id.clone());
             team.lead_runs += 1;
             team.replan = false;
+            team.report_requested = false;
             team.event("the lead is planning", Some(&id));
         }
-        Err(e) => team.pause(format!("could not start the lead: {e:#}"), None),
+        Err(e) => wait_or_pause(team, format!("could not start the lead: {e:#}"), &e),
     }
 }
 
@@ -733,7 +734,21 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
             task.fresh_session = false;
             team.event(format!("{tid} {}: {}", if resume.is_some() { "back to its worker" } else { "started" }, t.title), Some(&id));
         }
-        Err(e) => team.pause(format!("could not start a worker for {tid}: {e:#}"), None),
+        Err(e) => wait_or_pause(team, format!("could not start a worker for {tid}: {e:#}"), &e),
+    }
+}
+
+/// The weekly Claude share is used: the team keeps running and starts again by itself after the reset (noted once).
+/// Any other start failure pauses it.
+fn wait_or_pause(team: &mut Team, why: String, e: &anyhow::Error) {
+    let text = format!("{e:#}");
+    if !text.starts_with(crate::jobs::WEEKLY_WAIT) {
+        team.report_requested = false;
+        return team.pause(why, None);
+    }
+    let note = format!("waiting: {text}");
+    if !team.events.iter().rev().take(20).any(|n| n.text == note) {
+        team.event(note, None);
     }
 }
 
@@ -1214,7 +1229,9 @@ fn doctor(jobs: &SharedJobs, team: &mut Team) {
     for r in repaired {
         team.event(format!("Forge noticed: {r}"), None);
     }
-    if !team.running {
+    // Waiting for the weekly reset is not a problem for the lead to fix (either role waiting: tasks that cannot start
+    // would otherwise look stuck).
+    if !team.running || crate::jobs::weekly_wait(&team.model("worker")).is_some() || crate::jobs::weekly_wait(&team.model("lead")).is_some() {
         return;
     }
     // Problems for the lead.
@@ -1487,7 +1504,6 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
     if (wants_lead && slots > 0 && team.running) || owner_asked {
         team.lead_idle = idle && !replan_due && !owner_asked;
         team.replan_after = None;
-        team.report_requested = false;
         start_lead(jobs, team);
         slots = slots.saturating_sub(1);
     }
@@ -1656,6 +1672,15 @@ mod tests {
 
         let mut job: Job = serde_json::from_value(json!({ "id": "j1", "repo": "/r", "kind": "agent", "title": "t", "status": "failed", "started": 0, "ended": null, "resultOk": false, "result": "Free usage limit reached.", "model": "opencode:opencode/x-free" })).unwrap();
         assert!(runtime_error(&job).is_some());
+        wait_or_pause(&mut team, "could not start a worker".into(), &anyhow::anyhow!("{} (50%) is used; new agents wait until Tue 14:00", crate::jobs::WEEKLY_WAIT));
+        wait_or_pause(&mut team, "could not start the lead".into(), &anyhow::anyhow!("{} (50%) is used; new agents wait until Tue 14:00", crate::jobs::WEEKLY_WAIT));
+        assert!(team.running && team.paused_reason.is_none(), "waiting for the weekly reset does not pause the team");
+        assert_eq!(team.events.iter().filter(|e| e.text.starts_with("waiting:")).count(), 1, "noted once");
+        team.report_requested = true;
+        wait_or_pause(&mut team, "could not start the lead".into(), &anyhow::anyhow!("unknown model x"));
+        assert!(!team.running && !team.report_requested, "any other failure pauses and drops the report request, so it is not retried every tick");
+        team.running = true;
+        team.paused_reason = None;
         model_failed(&mut team, &job, "Free usage limit reached.");
         assert!(!team.running && team.paused_reason.as_deref().unwrap().contains("opencode/x-free stopped working: Free usage limit reached"));
         job.result = None;

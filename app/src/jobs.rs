@@ -128,7 +128,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250 });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250, "weeklyShare": 50 });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -163,6 +163,11 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
             }
         }
     }
+    if let Some(v) = value.get("weeklyShare") {
+        if !v.as_f64().is_some_and(|n| (1.0..=100.0).contains(&n)) {
+            bail!("the weekly Claude share must be between 1 and 100 percent");
+        }
+    }
     for key in ["maxTaskUsd", "dailyRepoUsd"] {
         if let Some(v) = value.get(key) {
             if !v.as_f64().is_some_and(|n| n > 0.0 && n <= 10_000.0) {
@@ -171,6 +176,78 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
         }
     }
     write_json(&forge_home().join("app/settings.json"), value)
+}
+
+/// The account's 7-day Claude Code usage, as the last agent run reported it (`rate_limit_event`; whole account, 0..1).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Usage {
+    pub used: f64,
+    pub resets: i64,
+    pub at: i64,
+}
+
+static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
+
+/// Starts every refusal for the weekly share, so team code can wait instead of pausing.
+pub const WEEKLY_WAIT: &str = "the weekly Claude share";
+
+fn usage_file() -> PathBuf {
+    forge_home().join("app/usage.json")
+}
+
+/// Keep the newer reading: a later window, or more use in the same one (replayed log lines after a restart are older).
+fn newer(old: Option<Usage>, new: Usage) -> bool {
+    old.is_none_or(|o| new.resets > o.resets || (new.resets == o.resets && new.used >= o.used))
+}
+
+fn load(u: &mut Option<Usage>) {
+    if u.is_none() {
+        *u = read_json(&usage_file()).ok().and_then(|v| serde_json::from_value(v).ok());
+    }
+}
+
+fn record_usage(new: Usage) {
+    let mut u = USAGE.lock().unwrap();
+    load(&mut u);
+    if newer(*u, new) {
+        *u = Some(new);
+        let _ = write_json(&usage_file(), &json!(new));
+    }
+}
+
+/// The last weekly reading, only while it is recent: an old one (billing changed, or Claude Code stopped reporting)
+/// must not switch off the dollar caps.
+pub fn claude_week() -> Option<Usage> {
+    let mut u = USAGE.lock().unwrap();
+    load(&mut u);
+    u.filter(|x| fresh(x, now_secs()))
+}
+
+fn fresh(u: &Usage, now: i64) -> bool {
+    u.at > now - 8 * 86_400
+}
+
+/// Past the reset the stored number is stale and counts as a new week; the next run reports the real one.
+fn share_used(u: &Usage, now: i64, share: f64) -> bool {
+    share < 100.0 && fresh(u, now) && now < u.resets && u.used * 100.0 >= share
+}
+
+/// Why a new agent on `model` must wait for the weekly window to reset, if it must (Claude Code only).
+pub fn weekly_wait(model: &str) -> Option<String> {
+    if crate::runtime::split(&crate::runtime::resolve(model)).0 != "claude" {
+        return None;
+    }
+    let share = app_settings()["weeklyShare"].as_f64().unwrap_or(50.0);
+    let u = claude_week()?;
+    share_used(&u, now_secs(), share).then(|| format!("{WEEKLY_WAIT} ({share}%) is used; new agents wait until {} (App settings → weekly share)", local_time(u.resets)))
+}
+
+/// "Tue 14:00" in this machine's time zone.
+pub fn local_time(ts: i64) -> String {
+    let t = ts + crate::sched::local_offset();
+    let day = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][t.div_euclid(86_400).rem_euclid(7) as usize];
+    let secs = t.rem_euclid(86_400);
+    format!("{day} {:02}:{:02}", secs / 3600, secs % 3600 / 60)
 }
 
 pub fn forge_cli() -> (String, Vec<String>) {
@@ -252,6 +329,13 @@ impl Jobs {
 
     pub fn spent_since(&self, repo: &str, since: i64) -> f64 {
         self.jobs.lock().unwrap().values().filter(|j| j.repo == repo && j.started >= since).filter_map(|j| j.cost_usd).sum()
+    }
+
+    /// Today's spend that counts toward the daily dollar cap: Claude runs on a subscription that reports its weekly
+    /// usage are limited by the weekly share instead, so they are left out.
+    fn billed_today(&self, repo: &str) -> f64 {
+        let weekly = claude_week().is_some();
+        self.jobs.lock().unwrap().values().filter(|j| j.repo == repo && j.started >= day_start() && !(weekly && (j.runtime == "claude" || j.runtime.is_empty()))).filter_map(|j| j.cost_usd).sum()
     }
 
     /// Agents working on a repository right now (any role).
@@ -380,15 +464,27 @@ impl Jobs {
     /// Agent jobs: prepare the workspace (a fresh worktree, the parent's, or the repository itself), then run the chosen runtime inside it.
     pub fn start_agent(self: &Arc<Self>, repo: &str, kind: &str, title: &str, prompt: Option<String>, parent: Option<&Job>, spec: AgentSpec, make_prompt: impl FnOnce(&Workspace) -> String + Send + 'static) -> Result<String> {
         let settings = app_settings();
-        let remaining = settings["dailyRepoUsd"].as_f64().unwrap_or(40.0) - self.spent_since(repo, day_start());
-        if remaining < 0.25 {
-            bail!("the daily agent budget for this repository is used up (${:.2} spent today; App settings → daily budget)", self.spent_since(repo, day_start()));
-        }
-        let budget = settings["maxTaskUsd"].as_f64().unwrap_or(10.0).min(remaining).min(spec.max_usd.unwrap_or(f64::MAX));
         let model = crate::runtime::resolve(&spec.model);
         if !crate::runtime::valid(&model) {
             bail!("unknown model {model}");
         }
+        // Verifiers finish work already built; the owner's own chats (orchestrator, lead replies) are the owner's choice.
+        if !["verify-agent", "orchestrator", "lead-reply"].contains(&kind) {
+            if let Some(why) = weekly_wait(&model) {
+                bail!("{why}");
+            }
+        }
+        // A Claude subscription that reports its weekly usage is limited by the weekly share, not by dollars.
+        let budget = if crate::runtime::split(&model).0 == "claude" && claude_week().is_some() {
+            spec.max_usd
+        } else {
+            let spent = self.billed_today(repo);
+            let remaining = settings["dailyRepoUsd"].as_f64().unwrap_or(40.0) - spent;
+            if remaining < 0.25 {
+                bail!("the daily agent budget for this repository is used up (${spent:.2} spent today; App settings → daily budget)");
+            }
+            Some(settings["maxTaskUsd"].as_f64().unwrap_or(10.0).min(remaining).min(spec.max_usd.unwrap_or(f64::MAX)))
+        };
         let instructions = read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["agent"]["instructions"].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
         let isolate = settings["isolation"] != "inplace" && !spec.in_place;
         let reuse = parent.filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
@@ -433,7 +529,7 @@ impl Jobs {
             }
             let (program, args) = crate::runtime::command(&crate::runtime::Spec { model: &model, prompt: &prompt, resume: spec.resume.as_deref(), title: &title_owned, read_only: spec.read_only, full: spec.full, budget_usd: budget });
             let st = app_settings();
-            let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", if runtime == "claude" { format!("budget ${budget:.2} · ") } else { String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
+            let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", match budget.filter(|_| runtime == "claude") { Some(b) => format!("budget ${b:.2} · "), None => String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
             me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
             if let Err(e) = me.spawn_process(&id, &ws, Launch { program, args, agent: true }, env) {
                 me.fail(&id, format!("{e:#}"));
@@ -471,6 +567,9 @@ impl Jobs {
         if agent {
             let opencode = self.job(id).is_some_and(|j| j.runtime == "opencode");
             let parsed = if opencode { crate::runtime::parse_opencode_line(&line) } else { parse_agent_line(&line) };
+            if let Some((used, resets)) = parsed.week {
+                record_usage(Usage { used, resets, at: now_secs() });
+            }
             self.update(id, |j| {
                 if let Some(c) = parsed.cost_add {
                     j.cost_usd = Some(j.cost_usd.unwrap_or(0.0) + c);
@@ -943,6 +1042,8 @@ pub struct AgentLine {
     pub tokens_add: u64,
     pub texts: Vec<String>,
     pub success: Option<bool>,
+    /// The account's 7-day usage (0..1) and when that window resets.
+    pub week: Option<(f64, i64)>,
 }
 
 fn short(value: &Value, max: usize) -> String {
@@ -1012,6 +1113,12 @@ pub fn parse_agent_line(line: &str) -> AgentLine {
                 if block["type"] == "tool_result" && block["is_error"] == true {
                     out.lines.push(format!("  ✗ {}", short(&block["content"], 300)));
                 }
+            }
+        }
+        Some("rate_limit_event") => {
+            let w = &v["rate_limit_info"]["unifiedWindows"]["seven_day"];
+            if let (Some(used), Some(resets)) = (w["utilization"].as_f64(), w["resetsAt"].as_i64()) {
+                out.week = Some((used, resets));
             }
         }
         Some("result") => {
@@ -1243,6 +1350,24 @@ mod tests {
         assert_eq!(done.cost, Some(0.42));
         assert_eq!(done.success, Some(true));
         assert_eq!(parse_agent_line(r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true}"#).success, Some(false));
+    }
+
+    #[test]
+    fn weekly_share() {
+        // The real line Claude Code 2.1.332 prints on a subscription account.
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1795794000,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.01,"resetsAt":1795794000,"status":"allowed"},"seven_day":{"utilization":0.45,"resetsAt":1796115600,"status":"allowed"}}},"session_id":"s"}"#;
+        assert_eq!(parse_agent_line(line).week, Some((0.45, 1796115600)));
+        assert_eq!(parse_agent_line(r#"{"type":"rate_limit_event","rate_limit_info":{}}"#).week, None);
+        let now = 1_000_000;
+        let u = |used, resets, at| Usage { used, resets, at };
+        assert!(!share_used(&u(0.49, now + 10, now), now, 50.0), "under the share");
+        assert!(share_used(&u(0.50, now + 10, now), now, 50.0), "at the share");
+        assert!(!share_used(&u(0.80, now - 1, now - 100), now, 50.0), "after the reset it is a new week");
+        assert!(!share_used(&u(1.0, now + 10, now), now, 100.0), "100% means never wait");
+        assert!(!share_used(&u(0.9, now + 10, now - 9 * 86_400), now, 50.0), "an old reading does not count");
+        assert!(newer(None, u(0.1, 5, 0)) && newer(Some(u(0.5, 5, 0)), u(0.6, 5, 0)) && newer(Some(u(0.9, 5, 0)), u(0.0, 6, 0)));
+        assert!(!newer(Some(u(0.6, 5, 0)), u(0.5, 5, 0)), "a replayed older line does not lower the reading");
+        assert_eq!(local_time(0 - crate::sched::local_offset()), "Thu 00:00");
         assert_eq!(parse_agent_line("plain text").lines, vec!["plain text"]);
     }
 }

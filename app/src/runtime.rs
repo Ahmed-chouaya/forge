@@ -13,7 +13,8 @@ pub struct Spec<'a> {
     pub read_only: bool,
     /// Every permission, as the owner chose for autonomous teams.
     pub full: bool,
-    pub budget_usd: f64,
+    /// None: no dollar cap (a Claude subscription limited by the weekly share).
+    pub budget_usd: Option<f64>,
 }
 
 /// Splits "runtime:model"; anything without a known runtime prefix is a Claude model name (older settings).
@@ -75,7 +76,9 @@ pub fn command(spec: &Spec) -> (String, Vec<String>) {
     if let Some(sid) = spec.resume {
         args.extend(["--resume".into(), sid.into()]);
     }
-    args.extend(["--max-budget-usd".into(), format!("{:.2}", spec.budget_usd)]);
+    if let Some(b) = spec.budget_usd {
+        args.extend(["--max-budget-usd".into(), format!("{b:.2}")]);
+    }
     ("claude".into(), args)
 }
 
@@ -170,7 +173,7 @@ mod tests {
 
     #[test]
     fn opencode_commands_and_events() {
-        let spec = Spec { model: "opencode:opencode/deepseek-v4.1-flash-free", prompt: "-starts with a dash", resume: Some("ses_1"), title: "t", read_only: true, full: true, budget_usd: 1.0 };
+        let spec = Spec { model: "opencode:opencode/deepseek-v4.1-flash-free", prompt: "-starts with a dash", resume: Some("ses_1"), title: "t", read_only: true, full: true, budget_usd: Some(1.0) };
         let (prog, args) = command(&spec);
         assert_eq!(prog, "opencode");
         assert!(args.windows(2).any(|w| w == ["--agent", "plan"]));
@@ -190,9 +193,11 @@ mod tests {
 
     #[test]
     fn claude_commands() {
-        let spec = Spec { model: "claude:claude-haiku-5-5", prompt: "p", resume: None, title: "t", read_only: true, full: true, budget_usd: 2.5 };
+        let spec = Spec { model: "claude:claude-haiku-5-5", prompt: "p", resume: None, title: "t", read_only: true, full: true, budget_usd: Some(2.5) };
         let (prog, args) = command(&spec);
         assert_eq!(prog, "claude");
+        assert!(args.windows(2).any(|w| w == ["--max-budget-usd", "2.50"]));
+        assert!(!command(&Spec { budget_usd: None, ..spec }).1.iter().any(|a| a == "--max-budget-usd"), "no dollar cap when the weekly share limits the run");
         assert!(args.windows(2).any(|w| w == ["--model", "claude-haiku-5-5"]));
         assert!(args.windows(2).any(|w| w == ["--permission-mode", "bypassPermissions"]));
         assert!(args.iter().any(|a| a.contains("Edit Write")), "read-only agents cannot edit");
