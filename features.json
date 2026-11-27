@@ -159,6 +159,41 @@
           "expectText": "Rule ideas from your corrections"
         }
       ]
+    },
+    {
+      "id": "design-system",
+      "path": "/#/pyre",
+      "auth": false,
+      "source": "web/src/pyre",
+      "steps": [
+        {
+          "expectText": "Every Pyre part, live"
+        },
+        {
+          "expectVisible": "role=img[name='Building'] >> nth=0"
+        },
+        {
+          "fill": {
+            "selector": "textarea[aria-label='Message the lead']",
+            "value": "Offline captures for the subway"
+          }
+        },
+        {
+          "press": {
+            "selector": "textarea[aria-label='Message the lead']",
+            "key": "Enter"
+          }
+        },
+        {
+          "expectText": "Sent: Offline captures for the subway"
+        },
+        {
+          "click": "text=Run it again"
+        },
+        {
+          "expectVisible": "role=slider[name='Verifier effort']"
+        }
+      ]
     }
   ]
 }

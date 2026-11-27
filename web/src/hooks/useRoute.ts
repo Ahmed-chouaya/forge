@@ -4,6 +4,7 @@ export type Route =
   | { page: "repo"; repo: number; tab: string; item?: string }
   | { page: "inbox" }
   | { page: "settings" }
+  | { page: "pyre" }
   | { page: "home" }
 
 export function parseRoute(hash: string): Route {
@@ -11,6 +12,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === "r" && parts[1] && /^\d+$/.test(parts[1])) return { page: "repo", repo: Number(parts[1]), tab: parts[2] ?? "overview", item: parts[3] }
   if (parts[0] === "inbox") return { page: "inbox" }
   if (parts[0] === "settings") return { page: "settings" }
+  if (parts[0] === "pyre") return { page: "pyre" }
   return { page: "home" }
 }
 
@@ -18,6 +20,7 @@ export const href = {
   repo: (repo: number, tab = "overview", item?: string) => `#/r/${repo}/${tab}${item ? `/${encodeURIComponent(item)}` : ""}`,
   inbox: "#/inbox",
   settings: "#/settings",
+  pyre: "#/pyre",
 }
 
 export function useRoute(): Route {

@@ -9,6 +9,7 @@ import { RepoView } from "./views/RepoView"
 import { Inbox, inboxItems } from "./views/Inbox"
 import { AppSettings } from "./views/AppSettings"
 import { Login } from "./views/Login"
+import { PyreGallery } from "./views/PyreGallery"
 
 function AddRepo({ open, onClose, onAdded }: { open: boolean; onClose: () => void; onAdded: (id: number) => void }) {
   const [path, setPath] = useState("")
@@ -136,6 +137,7 @@ export function App() {
             {inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-[11px] text-flame tabular-nums">{inboxCount}</span>}
           </a>
           <a href={href.settings} className={navLink(route.page === "settings")}>App settings</a>
+          <a href={href.pyre} className={navLink(route.page === "pyre")}>Design system</a>
         </nav>
         <div className="grid min-h-0 gap-2">
           <span className="px-3 text-[11px] text-muted uppercase">Repositories</span>
@@ -163,6 +165,8 @@ export function App() {
           <Inbox repos={repos.data ?? []} jobs={jobs.data ?? []} schedules={schedules.data ?? []} reload={() => { void jobs.reload(); void schedules.reload() }} />
         ) : route.page === "settings" ? (
           <AppSettings />
+        ) : route.page === "pyre" ? (
+          <PyreGallery />
         ) : (
           <Home repos={repos.data} onAdd={() => setAdding(true)} onNew={() => setCreating(true)} />
         )}

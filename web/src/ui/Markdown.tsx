@@ -1,6 +1,4 @@
 import { createContext, useContext, type ReactNode } from "react"
-
-/** Turns a repository path mentioned in agent text into a link the owner can open (null: not a link). */
 export const FileLinks = createContext<((path: string) => string | null) | null>(null)
 const PATH = /^(?:\.\/)?[\w@-][\w./@-]*(?:\/|\.(?:html?|md|png|jpe?g|gif|webp|svg|pdf|css|txt|json|csv))$/
 
@@ -10,8 +8,6 @@ function Code({ text }: { text: string }) {
   const code = <code className="border border-line bg-surface-2 px-1 text-[0.92em] text-spark [overflow-wrap:anywhere]">{text}</code>
   return href ? <a href={href} target="_blank" rel="noreferrer" className="underline decoration-flame underline-offset-2 hover:text-flame focus-visible:outline-2 focus-visible:outline-flame">{code}</a> : code
 }
-
-/** Bare repository paths in plain text ("see docs/design/mockups/") link too, when the view provides links. */
 const BARE_PATH = /((?<![\w/.:])(?:(?:[\w@-]+\/)+[\w@.-]*\.(?:html?|md|png|jpe?g|gif|webp|svg|pdf|css|txt|json|csv)\b|(?:[\w@-]+\/){2,}(?=[\s),.;:]|$)))/g
 
 function FilePath({ text }: { text: string }) {

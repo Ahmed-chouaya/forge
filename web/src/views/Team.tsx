@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { Badge, Button, Card, Input, Switch, Textarea, cn } from "../pyre"
 import { api, post, put, uploadFile, uploadUrl, type Attachment, type Decision, type KeyNeed, type Models, type Team as TeamT, type TeamTask } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
+import { useScrollToEnd } from "../hooks/useScrollToEnd"
 import { Empty, ErrorNote, JobLog, ago } from "../ui/bits"
 import { FileLinks, Markdown } from "../ui/Markdown"
 import { ModelPicker } from "../ui/ModelPicker"
@@ -88,8 +89,6 @@ function Files({ files, onRemove }: { files: Attachment[]; onRemove?: (id: strin
     </div>
   )
 }
-
-/** Paste, drop or pick files; they upload at once and are sent with the next message. */
 function useAttachments() {
   const [files, setFiles] = useState<Attachment[]>([])
   const [busy, setBusy] = useState(false)
@@ -122,17 +121,14 @@ function Paperclip({ busy, onFiles }: { busy: boolean; onFiles: (f: FileList) =>
     </label>
   )
 }
-
-/** The owner's direct line to the lead: questions, new work, changes to the plan. */
 function LeadChat({ repoId, team, reload }: { repoId: number; team: TeamT; reload: () => void }) {
   const [text, setText] = useState("")
   const [dragging, setDragging] = useState(false)
   const { error, act } = useAct(reload)
   const att = useAttachments()
-  const box = useRef<HTMLDivElement>(null)
   const chat = team.chat ?? []
   const typing = team.leadTyping || chat.at(-1)?.by === "owner"
-  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }) }, [chat.length, typing])
+  const box = useScrollToEnd<HTMLDivElement>(`${chat.length}-${typing}`)
   const ready = Boolean(text.trim()) || att.files.length > 0
   const send = () => act(async () => { await post(`/api/repos/${repoId}/team/chat`, { text, files: att.files.map((f) => f.id) }); setText(""); att.clear() })
   return (
@@ -302,8 +298,6 @@ function AnsweredDecisions({ repoId, list, reload }: { repoId: number; list: Dec
     </details>
   )
 }
-
-/** Why a task is stuck, in one plain sentence. */
 function stuckReason(task: TeamTask): string {
   const last = [...task.verdicts].reverse().find((v) => !v.pass)
   if (!last) return "The verifier could not give a verdict."
@@ -315,8 +309,6 @@ function stuckReason(task: TeamTask): string {
 }
 
 const byLabel: Record<string, string> = { verifier: "verifier", gate: "forge's merge check", runtime: "agent run" }
-
-/** What a task still waits for: dependencies followed to their replacements; done or dropped work holds nothing back. */
 function waitsFor(team: TeamT, task: TeamTask): string[] {
   const target = (id: string) => {
     let t = team.tasks.find((x) => x.id === id)

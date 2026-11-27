@@ -35,6 +35,49 @@
   --radius-none: 0;
 
   --ease-out-pixel: cubic-bezier(0.65, 0, 0.2, 1);
+
+  /* type scale: label 11, body 13, title 16, then 24 / 32 / 48 for screen heads */
+  --text-label: 11px;
+  --text-body: 13px;
+  --text-title: 16px;
+  --text-title--line-height: 1.35;
+  --text-head: 24px;
+  --text-head--line-height: 1.1;
+  --text-hero: 32px;
+  --text-hero--line-height: 1.05;
+  --text-giant: 48px;
+  --text-giant--line-height: 1;
+
+  --animate-caret: pyre-caret 1s steps(1) infinite;
+  --animate-smolder: pyre-smolder 1.2s steps(6) infinite;
+  --animate-flare: pyre-flare 1.2s steps(8) both;
+  --animate-spark: pyre-spark 520ms steps(8) forwards;
+  --animate-edge: pyre-edge 0.5s steps(2) infinite;
+}
+
+@keyframes pyre-caret {
+  50% { opacity: 0; }
+}
+@keyframes pyre-smolder {
+  to { background-position: 18px 0; }
+}
+@keyframes pyre-flare {
+  0% { border-color: var(--color-spark); box-shadow: inset 3px 0 0 var(--color-spark); }
+  25% { border-color: var(--color-flame); box-shadow: inset 3px 0 0 var(--color-flame); }
+  55% { border-color: var(--color-ember); box-shadow: inset 3px 0 0 var(--color-ember); }
+  100% { border-color: var(--color-line); box-shadow: inset 3px 0 0 var(--color-line-strong); }
+}
+@keyframes pyre-spark {
+  0% { opacity: 1; transform: translate(0, 0); background: var(--color-spark); }
+  45% { opacity: 1; background: var(--color-flame); }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)); background: var(--color-ember); }
+}
+@keyframes pyre-edge {
+  50% { background: var(--color-flame); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
 @layer base {

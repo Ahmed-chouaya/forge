@@ -55,8 +55,6 @@ function addedDiffLines(root: string, base: string): { file: string; text: strin
   }
   return out;
 }
-
-/** A setup task (the first task of a new project) defines the project's own checks and tools; never the method, never recorded debt. */
 const SETUP_TASK_MAY_EDIT = [...RULE_TASK_MAY_EDIT.filter((g) => g !== ".forge/baseline.json"), ".forge/worktree-*"];
 
 export function protectionProblems(root: string, base: string, changed: string[], config: ForgeConfig, ruleTask: boolean, setupTask = false): string[] {

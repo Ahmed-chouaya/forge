@@ -192,8 +192,6 @@ export type Team = {
   keys: KeyNeed[]
 }
 export type KeyNeed = { name: string; file: string; why: string; help: string; secret: boolean; asked: number; setAt: number | null; isSet: boolean; example?: string; pattern?: string }
-
-/** Uploads one file as raw bytes; returns the attachment to send with a message. */
 export async function uploadFile(file: File): Promise<Attachment> {
   const res = await fetch(`/api/uploads?name=${encodeURIComponent(file.name || "pasted.png")}`, { method: "POST", body: file, headers: { "x-forge": "1", "content-type": "application/octet-stream" } })
   const body = await res.json().catch(() => ({}))
