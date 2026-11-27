@@ -14,13 +14,17 @@
     "test": "node --test test/*.test.ts && cargo test --quiet --manifest-path app/Cargo.toml",
     "typecheck": "tsc --noEmit",
     "app:build": "npm --prefix web install --no-audit --no-fund && npm --prefix web run build && cargo build --release --manifest-path app/Cargo.toml",
-    "app": "npm run app:build && ./app/target/release/forge-app --open"
+    "app": "npm run app:build && ./app/target/release/forge-app --open",
+    "test:e2e": "e2e run"
   },
   "dependencies": {
     "playwright": "1.64.1"
   },
   "devDependencies": {
+    "@e2e-dev/core": "^0.25.0",
+    "@e2e-dev/web": "^0.17.0",
     "@types/node": "^26.6.5",
+    "e2e": "^0.25.0",
     "oxlint": "1.95.0",
     "typescript": "^7.0.2"
   }

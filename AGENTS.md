@@ -79,3 +79,20 @@ Never cut: validation at trust boundaries, error handling that prevents data los
   ponytail plugin: correct, safe, holds under load, tested, fast, lean, and code outside the diff the change breaks).
 - Ponytail never overrides forge's own rules: the Pyre design system, `forge check` / `forge verify` and evidence,
   and "never cut validation, security, data-loss handling or accessibility".
+
+## e2e (end-to-end tests and live app checks)
+
+UI and user-flow work is proven with e2e (https://github.com/e2e-inc/e2e). Read `.agents/skills/e2e/SKILL.md` before writing or running a
+test.
+
+- `e2e.config.ts` starts a throwaway forge (`cargo run --release`, its own empty `FORGE_HOME` in `.e2e/forge-home`) on
+  a free port, so tests never touch the real `~/.forge` or the running app. It embeds `web/dist`: run
+  `npm --prefix web run build` first when the UI changed.
+- Tests live in `test/e2e/*.e2e.ts`; run them with `npm run test:e2e` (one test: `npx e2e run test/e2e/<file>:<line>`).
+  A new screen or user flow gets a test there; a bug in a flow gets a test that fails before the fix.
+- To look at a change live, use the e2e MCP server (`.mcp.json`, `.codex/config.toml`): open a session, act, take
+  screenshots, and keep the lines it gives back as the test.
+- No model is configured on purpose: tests use exact locators (`screen`, `expect`), run the same every time and call no
+  paid service. Do not add `agent.*` steps or a model provider unless the owner asks. Telemetry is off on this machine.
+- With EGM, the plan's test plan names the e2e tests to add. e2e adds proof; it does not replace `forge check`,
+  `forge verify` or its evidence.

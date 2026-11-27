@@ -1,0 +1,22 @@
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+
+// No model on purpose: tests use exact locators, so runs are deterministic and call no paid service.
+export default {
+  tests: 'test/e2e/**/*.e2e.ts',
+  targets: [{
+    engine: web(),
+    app: {
+      url: 'http://127.0.0.1:0',
+      // A throwaway forge with its own empty state, so tests never touch the real ~/.forge or the running app.
+      // It embeds web/dist: run `npm --prefix web run build` first when the UI changed.
+      command: {
+        executable: 'cargo',
+        args: ['run', '--release', '--quiet', '--manifest-path', 'app/Cargo.toml', '--', '--port', '{port}'],
+        env: { FORGE_HOME: new URL('.e2e/forge-home', import.meta.url).pathname },
+        startupTimeout: 600_000,
+        log: '.e2e/logs/app.log',
+      },
+    },
+  }],
+} satisfies E2EConfig;
