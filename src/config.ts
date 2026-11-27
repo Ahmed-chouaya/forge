@@ -45,10 +45,11 @@ export type Method = {
   requireVerification: boolean;
   requireEvidence: boolean;
   protectConfig: boolean;
+  sparks: boolean;
   protect?: string[];
 };
 
-export const DEFAULT_METHOD: Method = { gate: true, ratchet: true, requireVerification: true, requireEvidence: true, protectConfig: true };
+export const DEFAULT_METHOD: Method = { gate: true, ratchet: true, requireVerification: true, requireEvidence: true, protectConfig: true, sparks: true };
 
 export type ForgeConfig = {
   version: 2;

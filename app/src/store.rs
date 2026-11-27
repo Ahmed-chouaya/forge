@@ -253,7 +253,7 @@ pub fn validate_config(value: &Value) -> Result<()> {
 
 pub fn method(root: &Path) -> Result<Value> {
     let cfg = read_json(&root.join("forge.json"))?;
-    let defaults = json!({ "gate": true, "ratchet": true, "requireVerification": true, "requireEvidence": true, "protectConfig": true, "protect": [] });
+    let defaults = json!({ "gate": true, "ratchet": true, "requireVerification": true, "requireEvidence": true, "protectConfig": true, "sparks": true, "protect": [] });
     let mut m = defaults.clone();
     if let Some(obj) = cfg["method"].as_object() {
         for (k, v) in obj {
@@ -269,7 +269,7 @@ pub fn set_method(root: &Path, value: &Value) -> Result<Value> {
     if cfg["version"] != 2 {
         bail!("upgrade forge.json first (Settings → Update forge setup)");
     }
-    for key in ["gate", "ratchet", "requireVerification", "requireEvidence", "protectConfig"] {
+    for key in ["gate", "ratchet", "requireVerification", "requireEvidence", "protectConfig", "sparks"] {
         if !value[key].is_boolean() {
             bail!("method.{key} must be true or false");
         }

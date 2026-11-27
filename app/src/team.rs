@@ -15,6 +15,16 @@ pub struct Models {
     pub lead: String,
     pub worker: String,
     pub verifier: String,
+    /// Sparks and the Judge (Temper). Empty: the workers' model.
+    #[serde(default)]
+    pub reviewer: String,
+}
+
+impl Models {
+    /// The model review runs use: the reviewer field, else the workers' model.
+    fn reviewer(&self) -> &str {
+        if self.reviewer.is_empty() { &self.worker } else { &self.reviewer }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -92,6 +102,48 @@ pub struct Task {
     pub created: i64,
     #[serde(default)]
     pub finished: Option<i64>,
+    /// How much review this attempt gets (Temper: "skip" | "lite" | "full"), decided when the worker's run is accepted.
+    #[serde(default)]
+    pub tier: Option<String>,
+    /// The Sparks round in progress while the task is Verifying.
+    #[serde(default)]
+    pub round: Option<Round>,
+}
+
+/// One Sparks review of one attempt: its Sparks and, when serious findings survive the quote check, the Judge.
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Round {
+    /// worker_runs(task) when the round started; a round for another attempt is stale.
+    pub attempt: u32,
+    pub sparks: Vec<Run>,
+    #[serde(default)]
+    pub judge: Option<Run>,
+    /// The kept blocking findings handed to the Judge, and the counts for the verdict notes.
+    #[serde(default)]
+    pub findings: Vec<Value>,
+    #[serde(default)]
+    pub minor: Vec<Value>,
+    #[serde(default)]
+    pub found: usize,
+    #[serde(default)]
+    pub unproven: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub lens: String,
+    #[serde(default)]
+    pub job: Option<String>,
+    /// A run that ended without its block: its session is asked to finish (like verify_resume).
+    #[serde(default)]
+    pub resume: Option<String>,
+    #[serde(default)]
+    pub tries: u32,
+    /// A Spark's findings once it reviewed.
+    #[serde(default)]
+    pub done: Option<Vec<Value>>,
 }
 
 fn agent_kind() -> String {
@@ -365,7 +417,7 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
     if brief.trim().len() < 20 {
         bail!("write a brief of at least a sentence or two: what to build, for whom, and what matters");
     }
-    for m in [&models.lead, &models.worker, &models.verifier] {
+    for m in [&models.lead, &models.worker, &models.verifier, &models.reviewer] {
         if !m.is_empty() && !crate::runtime::valid(m) {
             bail!("unknown model {m}");
         }
@@ -433,9 +485,10 @@ impl Team {
         match role {
             "lead" => &self.models.lead,
             "verifier" => &self.models.verifier,
+            "reviewer" => self.models.reviewer(),
             _ => &self.models.worker,
         }
-        .clone()
+        .to_string()
     }
 }
 
@@ -669,11 +722,16 @@ fn task_text(team: &Team, t: &Task) -> String {
 fn verifier_prompt(team: &Team, t: &Task, worker: &Job) -> String {
     let base = worker.base_branch.clone().unwrap_or_else(|| "main".into());
     format!(
-        "You are the independent verifier on an autonomous team. A worker says it finished the task below on branch {branch}, in the git worktree {dir} (your working directory; stay in it). Do not trust its summary: check the work yourself.\n\n{task}\n\nThe worker's summary:\n{summary}\n\nWhat to do (read-only: do not edit, commit or fix anything):\n1. Read the change: `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`.\n2. Run `forge check` and `forge verify --changed`, and the project's tests if it has them. Open the evidence (screenshots, logs) forge saves.\n3. Check every acceptance criterion against the running app or tests, not against the code alone.\n4. Look for what a reviewer would reject: broken existing behaviour, hard-coded or faked results, skipped or deleted tests, disabled checks, missing error handling, work left uncommitted, unrelated changes.\n\nEnd with the problems as a bullet list (what is wrong and how to fix it; empty if none), then a final line that is exactly `VERDICT: PASS` or `VERDICT: FAIL`. Fail only when an acceptance criterion is not met or something is broken or contradictory. Approximate guidance (\"roughly 300 lines\", \"about\") is not a hard limit, and taste or small nits are not failures: list them as notes and pass.",
+        "You are the independent verifier on an autonomous team. A worker says it finished the task below on branch {branch}, in the git worktree {dir} (your working directory; stay in it). Do not trust its summary: check the work yourself.\n\n{task}\n\nThe worker's summary:\n{summary}\n\nWhat to do (read-only: do not edit, commit or fix anything):\n1. Read the change: `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`.\n2. Run `forge check` and `forge verify --changed`, and the project's tests if it has them. Open the evidence (screenshots, logs) forge saves.\n3. Check every acceptance criterion against the running app or tests, not against the code alone.\n{look}\n\nEnd with the problems as a bullet list (what is wrong and how to fix it; empty if none), then a final line that is exactly `VERDICT: PASS` or `VERDICT: FAIL`. Fail only when an acceptance criterion is not met or something is broken or contradictory. Approximate guidance (\"roughly 300 lines\", \"about\") is not a hard limit, and taste or small nits are not failures: list them as notes and pass.",
         branch = worker.branch.clone().unwrap_or_default(),
         dir = worker.worktree.clone().unwrap_or_default(),
         task = task_text(team, t),
         summary = Jobs::summary_of(worker).unwrap_or_default().chars().take(4000).collect::<String>(),
+        look = if matches!(t.tier.as_deref(), Some("lite" | "full")) {
+            "4. Fresh reviewers (Sparks) review the code separately: judge whether it works and meets each acceptance criterion, and check that nothing is faked, no test or check was weakened, and the work is committed."
+        } else {
+            "4. Look for what a reviewer would reject: broken existing behaviour, hard-coded or faked results, skipped or deleted tests, disabled checks, missing error handling, work left uncommitted, unrelated changes."
+        },
     )
 }
 
@@ -792,6 +850,7 @@ fn reject(team: &mut Team, tid: &str, by: &str, notes: String, job: Option<Strin
     t.attempts += 1;
     t.verify_job = None;
     t.verify_tries = 0;
+    t.round = None;
     if t.attempts >= max {
         t.status = TaskStatus::Blocked;
         t.feedback = Some(notes);
@@ -874,7 +933,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
                 }
             }
         }
-        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, verify_resume: None, fresh_session: false, replaced_by: None, awaiting_lead: false, note: None, created: now_secs(), finished: None });
+        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), status: TaskStatus::Todo, attempts: 0, worker_job: None, verify_job: None, verify_tries: 0, jobs: vec![], verdicts: vec![], feedback: None, verify_resume: None, fresh_session: false, replaced_by: None, awaiting_lead: false, note: None, created: now_secs(), finished: None, tier: None, round: None });
         added += 1;
     }
     let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
@@ -968,8 +1027,13 @@ fn update_branch(w: &Job) -> std::result::Result<(), String> {
     Err(if files.is_empty() { "unknown files".into() } else { files })
 }
 
+/// Verifier and review runs check a worker's work; every other job of a task is a worker run.
+fn is_check_job(id: &str) -> bool {
+    id.ends_with("-verify-agent") || id.ends_with("-review-agent")
+}
+
 fn worker_runs(t: &Task) -> u32 {
-    t.jobs.iter().filter(|j| !j.ends_with("-verify-agent")).count() as u32
+    t.jobs.iter().filter(|j| !is_check_job(j)).count() as u32
 }
 
 /// The worker's branch holds nothing its base branch does not already have (another task landed the same work).
@@ -1196,7 +1260,7 @@ fn collect_chat(jobs: &SharedJobs, team: &mut Team) {
 fn clean_worktrees(jobs: &SharedJobs, team: &Team) {
     let open: std::collections::HashSet<String> = team.tasks.iter().filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)).flat_map(|t| t.jobs.iter().filter_map(|j| jobs.job(j)).filter_map(|j| j.worktree)).collect();
     for t in team.tasks.iter().filter(|t| matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)) {
-        for j in t.jobs.iter().filter(|j| !j.ends_with("-verify-agent")).filter_map(|j| jobs.job(j)) {
+        for j in t.jobs.iter().filter(|j| !is_check_job(j)).filter_map(|j| jobs.job(j)) {
             if j.status != Status::Running && j.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir() && !open.contains(w)) {
                 let _ = jobs.discard(&j.id);
             }
@@ -1220,6 +1284,14 @@ fn doctor(jobs: &SharedJobs, team: &mut Team) {
         if t.status == TaskStatus::Working && t.worker_job.as_deref().is_none_or(|j| jobs.job(j).is_none()) {
             t.status = TaskStatus::Todo;
             repaired.push(format!("{} was marked as building but its agent no longer exists; it starts again", t.id));
+        }
+        if let Some(r) = t.round.as_mut() {
+            for run in r.sparks.iter_mut().chain(r.judge.iter_mut()) {
+                if run.job.as_deref().is_some_and(|j| jobs.job(j).is_none()) {
+                    run.job = None;
+                    repaired.push(format!("{}'s review run no longer exists; a new one starts", t.id));
+                }
+            }
         }
         if t.status == TaskStatus::Verifying && t.verify_job.as_deref().is_some_and(|j| jobs.job(j).is_none()) {
             t.verify_job = None;
@@ -1295,8 +1367,13 @@ pub fn switch_models(jobs: &SharedJobs, team: &mut Team, models: Models) -> Vec<
         if t.status == TaskStatus::Verifying && changed(&team.models.verifier, &models.verifier) {
             stop.extend(running(&t.verify_job));
         }
+        if let Some(r) = t.round.as_ref().filter(|_| changed(team.models.reviewer(), models.reviewer())) {
+            for run in r.sparks.iter().chain(r.judge.iter()) {
+                stop.extend(running(&run.job));
+            }
+        }
     }
-    let any = changed(&team.models.lead, &models.lead) || changed(&team.models.worker, &models.worker) || changed(&team.models.verifier, &models.verifier);
+    let any = changed(&team.models.lead, &models.lead) || changed(&team.models.worker, &models.worker) || changed(&team.models.verifier, &models.verifier) || changed(team.models.reviewer(), models.reviewer());
     team.models = models;
     team.switching.extend(stop.iter().cloned());
     if any {
@@ -1390,7 +1467,12 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                         team.event(format!("{tid} is done: its branch adds nothing that main does not already have"), Some(&w.id));
                     } else if w.status == Status::Ok {
                         match update_branch(&w) {
-                            Ok(()) => team.task_mut(&tid).unwrap().status = TaskStatus::Verifying,
+                            Ok(()) => {
+                                let tier = w.worktree.as_deref().map(|dir| crate::temper::tier(&team.repo, dir, w.base_branch.as_deref().unwrap_or("main")));
+                                let task = team.task_mut(&tid).unwrap();
+                                task.status = TaskStatus::Verifying;
+                                task.tier = tier;
+                            }
                             Err(files) => {
                                 let base = w.base_branch.clone().unwrap_or_else(|| "main".into());
                                 let task = team.task_mut(&tid).unwrap();
@@ -1410,6 +1492,10 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                 }
             }
             TaskStatus::Verifying | TaskStatus::Merging => {
+                if t.status == TaskStatus::Verifying && t.round.is_some() {
+                    step_round(jobs, team, &tid, &mut merges);
+                    continue;
+                }
                 let v = t.verify_job.as_deref().and_then(|j| jobs.job(j));
                 if finished(&v) {
                     let v = v.unwrap();
@@ -1424,21 +1510,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                     }
                     let text = job_text(&v);
                     match parse_verdict(&text) {
-                        Some(true) => {
-                            let notes = Jobs::summary_of(&v).unwrap_or_default();
-                            let task = team.task_mut(&tid).unwrap();
-                            if task.status != TaskStatus::Merging {
-                                let attempt = worker_runs(task);
-                                task.verdicts.push(Verdict { at: now_secs(), by: "verifier".into(), pass: true, notes, job: Some(v.id.clone()), attempt });
-                            }
-                            if team.auto_merge {
-                                team.task_mut(&tid).unwrap().status = TaskStatus::Merging;
-                                merges.push(Merge { task: tid.clone(), job: t.worker_job.clone().unwrap_or_default() });
-                            } else {
-                                team.task_mut(&tid).unwrap().status = TaskStatus::Review;
-                                team.event(format!("{tid} passed the verifier and waits for the owner's review"), None);
-                            }
-                        }
+                        Some(true) => verifier_passed(team, &tid, &v, &mut merges),
                         Some(false) => reject(team, &tid, "verifier", Jobs::summary_of(&v).unwrap_or_default(), Some(v.id.clone())),
                         None => {
                             let task = team.task_mut(&tid).unwrap();
@@ -1494,6 +1566,24 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
         start_verifier(jobs, team, &tid);
         slots -= 1;
     }
+    let waiting_runs: Vec<(String, Option<usize>)> = team
+        .tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Verifying)
+        .filter_map(|t| t.round.as_ref().map(|r| (t.id.clone(), r)))
+        .flat_map(|(id, r)| {
+            let sparks = r.sparks.iter().enumerate().filter(|(_, s)| s.job.is_none() && s.done.is_none()).map(|(i, _)| (id.clone(), Some(i)));
+            let judge = r.judge.as_ref().filter(|j| j.job.is_none()).map(|_| (id.clone(), None));
+            sparks.chain(judge).collect::<Vec<_>>()
+        })
+        .collect();
+    for (tid, which) in waiting_runs {
+        if slots == 0 {
+            break;
+        }
+        start_review_run(jobs, team, &tid, which);
+        slots -= 1;
+    }
     let idle = !team.active() && team.ready().is_empty();
     let replan_due = team.replan && team.replan_after.is_none_or(|t| now_secs() >= t);
     // Nothing to build and the lead already said so: the team waits for the owner's open decisions instead of
@@ -1522,6 +1612,191 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
         team.event("the lead reports the brief is done; the team stopped. Read the last report.", None);
     }
     merges
+}
+
+/// The verifier passed: record it once per attempt, then start a Sparks round unless this attempt needs none
+/// (tier skip, no tier, already reviewed: the restart case) or the task is already merging.
+fn verifier_passed(team: &mut Team, tid: &str, v: &Job, merges: &mut Vec<Merge>) {
+    let task = team.task_mut(tid).unwrap();
+    let attempt = worker_runs(task);
+    let merging = task.status == TaskStatus::Merging;
+    if !merging && !task.verdicts.iter().any(|x| x.by == "verifier" && x.pass && x.attempt == attempt) {
+        task.verdicts.push(Verdict { at: now_secs(), by: "verifier".into(), pass: true, notes: Jobs::summary_of(v).unwrap_or_default(), job: Some(v.id.clone()), attempt });
+    }
+    let reviewed = task.verdicts.iter().any(|x| x.by == "sparks" && x.pass && x.attempt == attempt);
+    let tier = task.tier.clone().unwrap_or_else(|| "skip".into());
+    if merging || reviewed || tier == "skip" {
+        return checks_passed(team, tid, merges);
+    }
+    task.round = Some(Round { attempt, sparks: crate::temper::lenses(&tier).iter().map(|l| Run { lens: l.to_string(), ..Default::default() }).collect(), ..Default::default() });
+    team.event(format!("{tid} passed the verifier; Sparks review its diff ({tier})"), None);
+}
+
+/// Every check before the merge passed: merge, or wait for the owner when auto-merge is off.
+fn checks_passed(team: &mut Team, tid: &str, merges: &mut Vec<Merge>) {
+    let auto_merge = team.auto_merge;
+    let task = team.task_mut(tid).unwrap();
+    task.round = None;
+    if auto_merge {
+        task.status = TaskStatus::Merging;
+        let job = task.worker_job.clone().unwrap_or_default();
+        merges.push(Merge { task: tid.to_string(), job });
+    } else {
+        task.status = TaskStatus::Review;
+        team.event(format!("{tid} passed its checks and waits for the owner's review"), None);
+    }
+}
+
+/// A Spark or the Judge gave no review twice: forge cannot decide, so the task waits (no attempt is spent).
+fn review_blocked(team: &mut Team, tid: &str, why: &str, job: &str) {
+    let task = team.task_mut(tid).unwrap();
+    task.status = TaskStatus::Blocked;
+    task.round = None;
+    task.note = Some(why.to_string());
+    // The verifier's pass belongs to this attempt; a retry builds new work that must be verified again.
+    task.verify_job = None;
+    task.verify_resume = None;
+    task.verify_tries = 0;
+    team.event(format!("{tid} is blocked: {why}"), Some(job));
+}
+
+/// Collects finished Sparks and the Judge and decides the round. Starts no agent (the slot loop does), so tests can drive it.
+fn step_round(jobs: &SharedJobs, team: &mut Team, tid: &str, merges: &mut Vec<Merge>) {
+    let Some(t) = team.tasks.iter().find(|t| t.id == tid).cloned() else { return };
+    let Some(mut round) = t.round.clone() else { return };
+    if round.attempt != worker_runs(&t) {
+        team.task_mut(tid).unwrap().round = None;
+        return;
+    }
+    let collect = |team: &mut Team, run: &mut Run| -> Option<Job> {
+        let job = run.job.as_deref().and_then(|j| jobs.job(j)).filter(|j| j.status != Status::Running)?;
+        if take_switch(team, &job.id) {
+            run.job = None;
+            return None;
+        }
+        Some(job)
+    };
+    for i in 0..round.sparks.len() {
+        if round.sparks[i].done.is_some() {
+            continue;
+        }
+        let mut run = round.sparks[i].clone();
+        let Some(job) = collect(team, &mut run) else {
+            round.sparks[i] = run;
+            continue;
+        };
+        if let Some(why) = runtime_error(&job) {
+            run.job = None;
+            round.sparks[i] = run;
+            team.task_mut(tid).unwrap().round = Some(round);
+            return model_failed(team, &job, &why);
+        }
+        match crate::temper::parse_findings(&job_text(&job)) {
+            Some(found) => run.done = Some(found),
+            None => {
+                run.tries += 1;
+                run.job = None;
+                run.resume = Some(job.id.clone());
+                if run.tries >= 2 {
+                    return review_blocked(team, tid, "a Spark gave no review twice", &job.id);
+                }
+            }
+        }
+        round.sparks[i] = run;
+    }
+    let worker = t.worker_job.as_deref().and_then(|j| jobs.job(j));
+    let base = worker.as_ref().and_then(|w| w.base_branch.clone()).unwrap_or_else(|| "main".into());
+    if round.judge.is_none() && round.sparks.iter().all(|r| r.done.is_some()) {
+        let Some(dir) = worker.as_ref().and_then(|w| w.worktree.clone()) else {
+            return review_blocked(team, tid, "the work to review is gone (its worktree was removed)", "");
+        };
+        let all: Vec<Value> = round.sparks.iter().flat_map(|r| r.done.clone().unwrap_or_default()).collect();
+        let (blocking, minor): (Vec<Value>, Vec<Value>) = all.iter().cloned().partition(crate::temper::blocking);
+        let kept: Vec<Value> = blocking.iter().filter(|f| crate::temper::quote_kept(Path::new(&dir), &base, f)).cloned().collect();
+        round.found = all.len();
+        round.unproven = blocking.len() - kept.len();
+        round.minor = minor;
+        if kept.is_empty() {
+            let notes = crate::temper::pass_notes(&round.minor, &crate::temper::counts(round.found, round.unproven, 0, 0, round.minor.len()));
+            return sparks_passed(team, tid, notes, round.sparks.last().and_then(|r| r.resume.clone().or(r.job.clone())), merges);
+        }
+        team.event(format!("{tid}: the Judge checks {} finding(s) from the Sparks", kept.len()), None);
+        round.findings = kept;
+        round.judge = Some(Run { lens: "judge".into(), ..Default::default() });
+    }
+    if let Some(mut run) = round.judge.clone() {
+        if let Some(job) = collect(team, &mut run) {
+            if let Some(why) = runtime_error(&job) {
+                run.job = None;
+                round.judge = Some(run);
+                team.task_mut(tid).unwrap().round = Some(round);
+                return model_failed(team, &job, &why);
+            }
+            let n = round.findings.len();
+            match crate::temper::parse_judge(&job_text(&job), n).filter(|v| v.iter().all(Option::is_some)) {
+                Some(verdicts) => {
+                    let confirmed: Vec<(Value, String)> = round.findings.iter().zip(verdicts.into_iter().flatten()).filter(|(_, (ok, _))| *ok).map(|(f, (_, why))| (f.clone(), why)).collect();
+                    let line = crate::temper::counts(round.found, round.unproven, n - confirmed.len(), confirmed.len(), round.minor.len());
+                    if confirmed.is_empty() {
+                        return sparks_passed(team, tid, crate::temper::pass_notes(&round.minor, &line), Some(job.id.clone()), merges);
+                    }
+                    return reject(team, tid, "sparks", crate::temper::feedback(&confirmed, &round.minor, &line), Some(job.id.clone()));
+                }
+                None => {
+                    run.tries += 1;
+                    run.job = None;
+                    run.resume = Some(job.id.clone());
+                    if run.tries >= 2 {
+                        return review_blocked(team, tid, "the Judge gave no verdict twice", &job.id);
+                    }
+                }
+            }
+        }
+        round.judge = Some(run);
+    }
+    team.task_mut(tid).unwrap().round = Some(round);
+}
+
+fn sparks_passed(team: &mut Team, tid: &str, notes: String, job: Option<String>, merges: &mut Vec<Merge>) {
+    let task = team.task_mut(tid).unwrap();
+    let attempt = worker_runs(task);
+    task.verdicts.push(Verdict { at: now_secs(), by: "sparks".into(), pass: true, notes, job, attempt });
+    checks_passed(team, tid, merges);
+}
+
+/// Starts Spark `which` (or the Judge when None) of the task's round, read-only in the worker's worktree.
+fn start_review_run(jobs: &SharedJobs, team: &mut Team, tid: &str, which: Option<usize>) {
+    let Some(t) = team.tasks.iter().find(|t| t.id == tid).cloned() else { return };
+    let Some(round) = t.round.clone() else { return };
+    let Some(worker) = t.worker_job.as_deref().and_then(|j| jobs.job(j)).filter(|w| w.worktree.as_deref().is_some_and(|d| Path::new(d).is_dir())) else {
+        return review_blocked(team, tid, "the work to review is gone (its worktree was removed)", "");
+    };
+    let Some(run) = (match which { Some(i) => round.sparks.get(i).cloned(), None => round.judge.clone() }) else { return };
+    let model = team.model("reviewer");
+    let runtime = crate::runtime::split(&crate::runtime::resolve(&model)).0.to_string();
+    let prev = run.resume.as_deref().and_then(|j| jobs.job(j));
+    let resume = prev.filter(|p| (if p.runtime.is_empty() { "claude" } else { p.runtime.as_str() }) == runtime).and_then(|p| p.session_id.clone());
+    let dir = worker.worktree.clone().unwrap_or_default();
+    let base = worker.base_branch.clone().unwrap_or_else(|| "main".into());
+    let earlier = t.verdicts.iter().rev().find(|v| v.by == "sparks" && !v.pass).map(|v| v.notes.clone());
+    let (prompt, title) = match which {
+        Some(_) if resume.is_some() => (crate::temper::RESUME_SPARK.to_string(), format!("Spark ({}) {tid}: {}", run.lens, t.title)),
+        Some(_) => (crate::temper::spark_prompt(&t.title, &t.acceptance, &dir, &base, &crate::temper::lens_text(Path::new(&team.repo), &run.lens), earlier.as_deref()), format!("Spark ({}) {tid}: {}", run.lens, t.title)),
+        None if resume.is_some() => (crate::temper::RESUME_JUDGE.to_string(), format!("Judge {tid}: {}", t.title)),
+        None => (crate::temper::judge_prompt(&t.title, &t.acceptance, &dir, &base, &round.findings), format!("Judge {tid}: {}", t.title)),
+    };
+    let spec = AgentSpec { model, resume, read_only: true, full: true, team: true, ..Default::default() };
+    match jobs.start_agent(&team.repo.clone(), "review-agent", &title, Some(t.title.clone()), Some(&worker), spec, move |_| prompt) {
+        Ok(id) => {
+            let task = team.task_mut(tid).unwrap();
+            task.jobs.push(id.clone());
+            let r = task.round.as_mut().unwrap();
+            let slot = match which { Some(i) => &mut r.sparks[i], None => r.judge.as_mut().unwrap() };
+            slot.job = Some(id);
+            slot.resume = None;
+        }
+        Err(e) => wait_or_pause(team, format!("could not start a review run for {tid}: {e:#}"), &e),
+    }
 }
 
 fn merge(jobs: &SharedJobs, repo: &str, m: Merge) {
@@ -1692,7 +1967,7 @@ mod tests {
         assert!(runtime_error(&job).is_none(), "an agent that simply failed is the task's problem, not the model's");
 
         let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
-        let stop = switch_models(&jobs, &mut team, Models { lead: "claude:claude-haiku-5-5".into(), worker: "claude:claude-haiku-5-5".into(), verifier: String::new() });
+        let stop = switch_models(&jobs, &mut team, Models { lead: "claude:claude-haiku-5-5".into(), worker: "claude:claude-haiku-5-5".into(), verifier: String::new(), reviewer: String::new() });
         assert!(stop.is_empty() && team.running && team.paused_reason.is_none(), "a team paused by a failed model starts again on the new one");
         team.pause("the lead had nothing new to plan".into(), None);
         let next = Models { lead: "claude:claude-sonnet-5-5".into(), ..team.models.clone() };
@@ -1790,5 +2065,159 @@ mod tests {
         assert!(team.tasks[0].awaiting_lead && team.replan && team.replan_after.is_none(), "the lead looks at a stuck task before the owner does");
         apply_plan(&mut team, &json!({ "cancel": [{ "id": "T1", "why": "duplicate of T10" }] }), "j");
         assert_eq!(team.tasks[0].note.as_deref(), Some("Cancelled by the lead: duplicate of T10"));
+    }
+
+    fn review_team() -> Team {
+        Team { repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, keys: vec![], health: vec![], health_seen: Default::default() }
+    }
+
+    fn job(id: &str, kind: &str, text: &str, worktree: Option<&str>) -> Job {
+        serde_json::from_value(json!({ "id": id, "repo": "/r", "kind": kind, "title": "t", "status": "ok", "started": 0, "ended": 1, "resultOk": true, "result": text, "messages": [text], "worktree": worktree, "baseBranch": "main" })).unwrap()
+    }
+
+    fn verifying_task(tier: &str) -> Task {
+        serde_json::from_value(json!({ "id": "T1", "title": "Add totals", "acceptance": ["totals add up"], "status": "verifying", "created": 0, "workerJob": "1-agent", "verifyJob": "2-verify-agent", "jobs": ["1-agent", "2-verify-agent"], "tier": tier })).unwrap()
+    }
+
+    #[test]
+    fn sparks_review_after_the_verifier() {
+        // Old saved state (no tier, no round, no reviewer model) still loads; the reviewer follows the workers' model.
+        let old: Task = serde_json::from_value(json!({ "id": "T9", "title": "x", "status": "todo", "created": 0 })).unwrap();
+        assert!(old.tier.is_none() && old.round.is_none());
+        let mut team = review_team();
+        team.models = serde_json::from_value(json!({ "lead": "", "worker": "claude:claude-haiku-5-5", "verifier": "" })).unwrap();
+        assert_eq!(team.model("reviewer"), "claude:claude-haiku-5-5");
+        team.models.reviewer = "claude:claude-opus-5-5".into();
+        assert_eq!(team.model("reviewer"), "claude:claude-opus-5-5");
+
+        let verifier = job("2-verify-agent", "verify-agent", "fine\nVERDICT: PASS", None);
+        // Tier skip (or a task from before this change): straight to the merge, the verifier verdict recorded once.
+        let mut team = review_team();
+        team.tasks.push(verifying_task("skip"));
+        let mut merges = vec![];
+        verifier_passed(&mut team, "T1", &verifier, &mut merges);
+        assert_eq!(team.tasks[0].status, TaskStatus::Merging);
+        assert_eq!(merges.len(), 1);
+        team.tasks[0].status = TaskStatus::Verifying;
+        verifier_passed(&mut team, "T1", &verifier, &mut merges);
+        assert_eq!(team.tasks[0].verdicts.iter().filter(|v| v.by == "verifier").count(), 1, "the verifier verdict is recorded once per attempt");
+
+        // Tier full: a round with three Sparks, and the task stays Verifying.
+        let mut team = review_team();
+        team.tasks.push(verifying_task("full"));
+        let mut merges = vec![];
+        verifier_passed(&mut team, "T1", &verifier, &mut merges);
+        let lenses: Vec<String> = team.tasks[0].round.as_ref().unwrap().sparks.iter().map(|r| r.lens.clone()).collect();
+        assert_eq!(lenses, ["correctness", "tests", "lean"]);
+        assert!(merges.is_empty() && team.tasks[0].status == TaskStatus::Verifying);
+
+        // The restart case: a Sparks pass for this attempt means already reviewed.
+        let mut team = review_team();
+        let mut t = verifying_task("full");
+        t.verdicts.push(Verdict { at: 0, by: "sparks".into(), pass: true, notes: String::new(), job: None, attempt: 1 });
+        team.tasks.push(t);
+        let mut merges = vec![];
+        verifier_passed(&mut team, "T1", &verifier, &mut merges);
+        assert!(team.tasks[0].round.is_none() && team.tasks[0].status == TaskStatus::Merging, "no second review after a restart");
+        assert_eq!(worker_runs(&team.tasks[0]), 1, "verifier and review runs are not worker runs");
+    }
+
+    #[test]
+    fn a_round_decides_by_the_judge() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path();
+        let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(wt).output().unwrap().status.success(), "git {a:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(wt.join("a.rs"), "fn base() {}\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        git(&["checkout", "-qb", "work"]);
+        std::fs::write(wt.join("a.rs"), "fn base() {}\nfn total(a: i32, b: i32) -> i32 { a - b }\n").unwrap();
+        git(&["commit", "-qam", "work"]);
+        let w = wt.to_str().unwrap();
+
+        let setup = |spark_text: &str| {
+            let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+            jobs.put(job("1-agent", "agent", "done", Some(w)));
+            jobs.put(job("3-review-agent", "review-agent", spark_text, Some(w)));
+            let mut team = review_team();
+            let mut t = verifying_task("lite");
+            t.round = Some(Round { attempt: 1, sparks: vec![Run { lens: "diff".into(), job: Some("3-review-agent".into()), ..Default::default() }], ..Default::default() });
+            t.jobs.push("3-review-agent".into());
+            team.tasks.push(t);
+            (jobs, team)
+        };
+        let real = r#"```forge-review
+{"findings": [{"severity": "blocker", "file": "a.rs", "quote": "fn total(a: i32, b: i32) -> i32 { a - b }", "claim": "subtracts instead of adding", "fix": "a + b"}, {"severity": "nit", "file": "a.rs", "quote": "fn base() {}", "claim": "name", "fix": "rename"}]}
+```"#;
+
+        // Nothing blocking: a Sparks pass, then the merge.
+        let (jobs, mut team) = setup("```forge-review\n{\"findings\": []}\n```");
+        let mut merges = vec![];
+        step_round(&jobs, &mut team, "T1", &mut merges);
+        assert_eq!(team.tasks[0].status, TaskStatus::Merging);
+        assert!(team.tasks[0].verdicts.iter().any(|v| v.by == "sparks" && v.pass && v.notes.contains("found 0")));
+
+        // A made-up quote never blocks.
+        let (jobs, mut team) = setup("```forge-review\n{\"findings\": [{\"severity\": \"blocker\", \"file\": \"a.rs\", \"quote\": \"fn imaginary_function() {}\", \"claim\": \"x\", \"fix\": \"y\"}]}\n```");
+        step_round(&jobs, &mut team, "T1", &mut vec![]);
+        assert_eq!(team.tasks[0].status, TaskStatus::Merging);
+        assert!(team.tasks[0].verdicts.last().unwrap().notes.contains("unproven 1"));
+
+        // A real quote goes to the Judge; a confirmed finding sends the task back (one attempt).
+        let (jobs, mut team) = setup(real);
+        step_round(&jobs, &mut team, "T1", &mut vec![]);
+        let round = team.tasks[0].round.clone().unwrap();
+        assert_eq!(round.findings.len(), 1, "only the kept blocking finding goes to the Judge");
+        assert!(round.judge.as_ref().unwrap().job.is_none(), "the slot loop starts the Judge");
+        let mut confirmed = team.clone();
+        confirmed.tasks[0].round.as_mut().unwrap().judge.as_mut().unwrap().job = Some("4-review-agent".into());
+        jobs.put(job("4-review-agent", "review-agent", "```forge-judge\n{\"verdicts\": [{\"n\": 1, \"confirmed\": true, \"why\": \"line 2 subtracts\"}]}\n```", Some(w)));
+        step_round(&jobs, &mut confirmed, "T1", &mut vec![]);
+        let t = &confirmed.tasks[0];
+        assert_eq!((t.status.clone(), t.attempts), (TaskStatus::Todo, 1));
+        let v = t.verdicts.last().unwrap();
+        assert!(v.by == "sparks" && !v.pass && v.notes.contains("subtracts instead of adding") && v.notes.contains("line 2 subtracts") && v.notes.contains("confirmed 1"));
+        assert!(t.round.is_none());
+
+        // Refuted: it passes.
+        let mut refuted = team.clone();
+        refuted.tasks[0].round.as_mut().unwrap().judge.as_mut().unwrap().job = Some("5-review-agent".into());
+        jobs.put(job("5-review-agent", "review-agent", "```forge-judge\n{\"verdicts\": [{\"n\": 1, \"confirmed\": false, \"why\": \"handled\"}]}\n```", Some(w)));
+        step_round(&jobs, &mut refuted, "T1", &mut vec![]);
+        assert_eq!(refuted.tasks[0].status, TaskStatus::Merging);
+        assert!(refuted.tasks[0].verdicts.last().unwrap().notes.contains("refuted 1"));
+
+        // A Judge silent twice: blocked, no attempt spent.
+        let mut silent = team.clone();
+        jobs.put(job("6-review-agent", "review-agent", "I could not decide.", Some(w)));
+        for _ in 0..2 {
+            silent.tasks[0].round.as_mut().unwrap().judge.as_mut().unwrap().job = Some("6-review-agent".into());
+            step_round(&jobs, &mut silent, "T1", &mut vec![]);
+        }
+        let t = &silent.tasks[0];
+        assert_eq!((t.status.clone(), t.attempts), (TaskStatus::Blocked, 0));
+        assert_eq!(t.note.as_deref(), Some("the Judge gave no verdict twice"));
+
+        // A silent Spark: resumed once, then blocked without spending an attempt.
+        let (jobs, mut team) = setup("Looks fine to me.");
+        step_round(&jobs, &mut team, "T1", &mut vec![]);
+        let run = &team.tasks[0].round.as_ref().unwrap().sparks[0];
+        assert_eq!((run.tries, run.job.clone(), run.resume.clone()), (1, None, Some("3-review-agent".into())));
+        team.tasks[0].round.as_mut().unwrap().sparks[0].job = Some("3-review-agent".into());
+        step_round(&jobs, &mut team, "T1", &mut vec![]);
+        assert_eq!((team.tasks[0].status.clone(), team.tasks[0].attempts), (TaskStatus::Blocked, 0));
+
+        // Blocked by review: a retry must be verified again, not reuse the old verifier pass.
+        let t = &silent.tasks[0];
+        assert!(t.verify_job.is_none() && t.verify_tries == 0, "a review block clears the verifier's pass");
+
+        // A round from an earlier attempt is dropped.
+        let (jobs, mut team) = setup(real);
+        team.tasks[0].round.as_mut().unwrap().attempt = 7;
+        step_round(&jobs, &mut team, "T1", &mut vec![]);
+        assert!(team.tasks[0].round.is_none() && team.tasks[0].status == TaskStatus::Verifying);
     }
 }

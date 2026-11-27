@@ -91,7 +91,7 @@ export type Feature = { id: string; path: string | null; auth?: boolean; source?
 export type CheckFormat = "oxlint" | "eslint" | "sarif" | "ruff" | "lines" | "exit"
 export type Check = { name: string; command: string; format: CheckFormat; pattern?: string; ratchet?: boolean }
 export type Verifier = { name: string; kind: "browser" } | { name: string; kind: "command"; command: string; server?: boolean }
-export type Method = { gate: boolean; ratchet: boolean; requireVerification: boolean; requireEvidence: boolean; protectConfig: boolean; protect: string[] }
+export type Method = { gate: boolean; ratchet: boolean; requireVerification: boolean; requireEvidence: boolean; protectConfig: boolean; sparks: boolean; protect: string[] }
 export type ForgeConfig = {
   version: 2
   checks: Check[]
@@ -136,10 +136,11 @@ export const evidenceUrl = (repo: number, run: string, feature: string, file: st
   `/api/repos/${repo}/evidence/${encodeURIComponent(run)}/${encodeURIComponent(feature)}/${file}`
 
 export type ModelOption = { ref: string; runtime: "claude" | "opencode"; label: string; free?: boolean }
-export type Models = { lead: string; worker: string; verifier: string }
+export type Models = { lead: string; worker: string; verifier: string; reviewer: string }
 export type TaskStatus = "todo" | "working" | "verifying" | "merging" | "review" | "done" | "blocked" | "cancelled"
 export type Verdict = { at: number; by: string; pass: boolean; notes: string; job: string | null; attempt?: number }
 export type TeamTask = {
+  round?: unknown
   id: string
   title: string
   description: string

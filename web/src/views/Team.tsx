@@ -51,17 +51,18 @@ function useDrop(onFiles: (files: File[]) => void) {
 
 function ModelFields({ models, onChange }: { models: Models; onChange: (m: Models) => void }) {
   return (
-    <div className="grid gap-4 sm:grid-cols-3">
+    <div className="grid gap-4 sm:grid-cols-2">
       <ModelPicker label="Lead" value={models.lead} onChange={(lead) => onChange({ ...models, lead })} hint="Plans, reports to you, asks only real decisions." />
       <ModelPicker label="Workers" value={models.worker} onChange={(worker) => onChange({ ...models, worker })} hint="Build one task each, in their own worktree." />
       <ModelPicker label="Verifier" value={models.verifier} onChange={(verifier) => onChange({ ...models, verifier })} hint="Checks each task independently. Read-only." />
+      <ModelPicker label="Sparks and Judge" value={models.reviewer} onChange={(reviewer) => onChange({ ...models, reviewer })} hint="Review each task's diff before it merges. Empty: the workers' model." />
     </div>
   )
 }
 
 export function TeamSetup({ repoId, reload }: { repoId: number; reload: () => void }) {
   const [brief, setBrief] = useState("")
-  const [models, setModels] = useState<Models>({ lead: "", worker: "", verifier: "" })
+  const [models, setModels] = useState<Models>({ lead: "", worker: "", verifier: "", reviewer: "" })
   const { error, act } = useAct(reload)
   return (
     <Card title="Start a team on this repository">
@@ -248,16 +249,24 @@ function KeysPanel({ repoId, keys, reload }: { repoId: number; keys: KeyNeed[]; 
 }
 
 function stuckReason(task: TeamTask): string {
+  if (task.note) return `Blocked: ${task.note}.`
   const last = [...task.verdicts].reverse().find((v) => !v.pass)
   if (!last) return "The verifier could not give a verdict."
   if (last.by === "gate" && /CONFLICT|conflict/.test(last.notes)) return "It could not be merged: it conflicts with work already on main."
   if (last.by === "gate") return "Forge's own checks refused to merge it."
   if (last.by === "runtime") return "Its agent stopped before finishing."
+  if (last.by === "sparks") return "The Sparks found problems the Judge confirmed, on every try."
   const fails = task.verdicts.filter((v) => !v.pass && v.by === "verifier").length
   return `The verifier rejected it${fails > 1 ? ` ${fails} times` : ""}.`
 }
 
-const byLabel: Record<string, string> = { verifier: "Verifier", gate: "Forge's merge check", runtime: "Agent run" }
+function jobLabel(j: { kind: string; title?: string }): string {
+  if (j.kind === "verify-agent") return "Verifier"
+  if (j.kind === "review-agent") return j.title?.startsWith("Judge") ? "Judge" : (j.title?.match(/^Spark \([a-z]+\)/)?.[0] ?? "Spark")
+  return "Worker"
+}
+
+const byLabel: Record<string, string> = { verifier: "Verifier", sparks: "Sparks", gate: "Forge's merge check", runtime: "Agent run" }
 
 function waitsFor(team: TeamT, task: TeamTask): string[] {
   const target = (id: string) => {
@@ -277,6 +286,7 @@ function card(repoId: number, team: TeamT, task: TeamTask, selected: boolean) {
     task.status === "blocked" ? (task.awaitingLead ? ["The lead is deciding what to do with it", "flame"] : [stuckReason(task), "danger"])
     : task.status === "merging" ? ["Forge is checking and merging", "flame"]
     : task.status === "review" ? ["Passed: waits for your review", "spark"]
+    : task.status === "verifying" && task.round ? ["With the Sparks", "muted"]
     : task.status === "verifying" && !task.verifyJob ? ["Waiting for a verifier", "muted"]
     : (task.status === "working" || task.status === "verifying") && live?.status === "running" && live.last ? [live.last, "muted"]
     : waits.length ? [`Starts after ${waits.join(", ")}`, "muted"]
@@ -291,7 +301,7 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
   const events = [
     ...task.jobs.flatMap((id) => {
       const j = team.jobs[id]
-      return j ? [{ at: j.started, tone: "work" as const, text: `${j.kind === "verify-agent" ? "Verifier" : "Worker"} started on ${shortModel(j.model) || "the default model"}` }] : []
+      return j ? [{ at: j.started, tone: "work" as const, text: `${jobLabel(j)} started on ${shortModel(j.model) || "the default model"}` }] : []
     }),
     ...task.verdicts.map((v) => ({ at: v.at, tone: v.pass ? ("ok" as const) : ("fail" as const), text: `${byLabel[v.by] ?? v.by} ${v.pass ? "passed it" : "rejected it"}${v.attempt ? ` on try ${v.attempt}` : ""}${!v.pass && firstLine(v.notes) ? `: ${firstLine(v.notes)}` : ""}` })),
   ].sort((a, b) => a.at - b.at)
@@ -337,7 +347,7 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
           {[...task.jobs].reverse().map((id, i) => {
             const j = team.jobs[id]
             return (
-              <Collapsible key={id} defaultOpen={i === 0 && j?.status === "running"} summary={<span className="flex items-center gap-2"><Badge tone={j?.status === "running" ? "live" : j?.status === "ok" ? "success" : "danger"}>{j?.status ?? "?"}</Badge>{j?.kind === "verify-agent" ? "Verifier log" : "Worker log"}<span className="text-muted">{j ? ago(j.started) : ""}</span></span>}>
+              <Collapsible key={id} defaultOpen={i === 0 && j?.status === "running"} summary={<span className="flex items-center gap-2"><Badge tone={j?.status === "running" ? "live" : j?.status === "ok" ? "success" : "danger"}>{j?.status ?? "?"}</Badge>{j ? `${jobLabel(j)} log` : "Log"}<span className="text-muted">{j ? ago(j.started) : ""}</span></span>}>
                 <JobLog id={id} height="h-[360px]" onDone={reload} />
               </Collapsible>
             )

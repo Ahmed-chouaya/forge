@@ -142,7 +142,9 @@ main checkout as its working directory, prints the tier (`skip`, `lite` or `full
    binary files, shown as `-`, count as 0 lines but are still paths).
 3. If any changed path matches `OWNED_BY_OWNER`, the main checkout's `method.protect`, or a risk glob
    (`**/*auth*`, `**/*secret*`, `**/migrations/**`, `**/*.sql`, `.github/**`, `Dockerfile*`, `AGENTS.md`,
-   `CLAUDE.md`, `.forge/review/**`): full. This rule comes first, so a risky Markdown file is never skipped.
+   `CLAUDE.md`, `.forge/review/**`): full. This rule comes first, so a risky Markdown file is never skipped. Files
+   forge writes itself (`.forge/baseline.json`, which the ratchet lowers, and run evidence) are left out; the gate
+   still protects the baseline.
 4. If every changed path matches a skip glob (`**/*.md`, `docs/**`, `**/*.lock`, `package-lock.json`): skip.
 5. Counting only paths that match no skip glob: more than 400 changed lines (added + deleted) or more than 15
    files: full. Otherwise lite.
@@ -284,8 +286,10 @@ task. The owner then decides whether `method.sparks` stays on by default. Step 4
   confirmed findings; the 20-task review measures rejections per task. Remembering refuted findings across rounds
   comes with step 2's run file if the numbers show repeats cost real money.
 - **A worker steers its reviewers:** rules and lenses come from the main checkout; the diff and comments are data;
-  Sparks never see the worker's summary. Prompt injection inside the diff cannot be fully excluded; the Judge and
-  the gate remain.
+  Sparks never see the worker's summary. Prompt injection inside the diff cannot be fully excluded: review runs
+  work in the worker's worktree, where Claude Code loads `CLAUDE.md`/`AGENTS.md` by itself (the verifier has the same
+  exposure); the prompts say such files changed on the branch are part of the change, and such changes always get
+  full review. The Judge and the gate remain.
 - **Review runs crowd out workers:** they only run for tasks already built (finishing work first is the existing
   slot policy); at most 4 runs per round.
 - **Sparks miss real bugs:** they add to, not replace, the gate and the verifier.

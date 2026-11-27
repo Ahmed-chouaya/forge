@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { reviewTier } from "./review-tier.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -141,6 +142,12 @@ async function main() {
           `lint debt: ${s.debt ? `${s.debt.now} (started at ${s.debt.initial})` : "no baseline"}`].join("\n"),
         s,
       );
+      return;
+    }
+    case "review-tier": {
+      const [worktree, base] = positionals;
+      if (!worktree || !base) throw new Error("usage: forge review-tier <worktree> <base>");
+      console.log(reviewTier(repoRoot(), worktree, base));
       return;
     }
     case "gate": {

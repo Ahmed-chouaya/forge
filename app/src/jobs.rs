@@ -271,6 +271,12 @@ fn new_id(kind: &str) -> String {
 }
 
 impl Jobs {
+    /// Tests store finished jobs directly.
+    #[cfg(test)]
+    pub fn put(&self, job: Job) {
+        self.jobs.lock().unwrap().insert(job.id.clone(), job);
+    }
+
     pub fn load() -> SharedJobs {
         let jobs = Jobs::default();
         if let Ok(entries) = std::fs::read_dir(jobs_dir()) {
@@ -469,7 +475,7 @@ impl Jobs {
             bail!("unknown model {model}");
         }
         // Verifiers finish work already built; the owner's own chats (orchestrator, lead replies) are the owner's choice.
-        if !["verify-agent", "orchestrator", "lead-reply"].contains(&kind) {
+        if !["verify-agent", "review-agent", "orchestrator", "lead-reply"].contains(&kind) {
             if let Some(why) = weekly_wait(&model) {
                 bail!("{why}");
             }
@@ -488,7 +494,7 @@ impl Jobs {
         let instructions = read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["agent"]["instructions"].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
         let isolate = settings["isolation"] != "inplace" && !spec.in_place;
         let reuse = parent.filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
-        if kind == "verify-agent" && reuse.is_none() {
+        if matches!(kind, "verify-agent" | "review-agent") && reuse.is_none() {
             bail!("the work to verify is gone (its worktree was removed)");
         }
         let id_hint = new_id(kind);
@@ -745,7 +751,7 @@ impl Jobs {
 }
 
 const LINGER_SECS: i64 = 60;
-pub const AGENT_KINDS: &[&str] = &["agent", "rule", "setup", "lead", "lead-reply", "verify-agent", "mine"];
+pub const AGENT_KINDS: &[&str] = &["agent", "rule", "setup", "lead", "lead-reply", "verify-agent", "review-agent", "mine"];
 
 fn logs_dir() -> PathBuf {
     forge_home().join("app").join("logs")

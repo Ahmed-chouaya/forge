@@ -7,6 +7,7 @@ mod runtime;
 mod sched;
 mod store;
 mod team;
+mod temper;
 
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -731,7 +732,7 @@ async fn update_team(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>
     let mut stop = vec![];
     team::with_team(&root, |t| {
         if let Some(m) = &p.models {
-            for r in [&m.lead, &m.worker, &m.verifier] {
+            for r in [&m.lead, &m.worker, &m.verifier, &m.reviewer] {
                 if !r.is_empty() && !runtime::valid(r) {
                     anyhow::bail!("unknown model {r}");
                 }

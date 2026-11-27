@@ -22,6 +22,7 @@ const METHOD_TEXT: { key: keyof Omit<Method, "protect">; name: string; help: str
   { key: "ratchet", name: "Ratchet", help: "New problems fail; recorded debt may only go down.", off: "New lint problems will be reported but will no longer fail. Agents can finish with more debt than before." },
   { key: "requireVerification", name: "Verification", help: "Every touched feature must pass its verifier.", off: "Agents can finish without verifying what they changed." },
   { key: "requireEvidence", name: "Evidence", help: "Verifiers must leave something you can review.", off: "A verifier may pass without saving evidence." },
+  { key: "sparks", name: "Spark review", help: "Fresh reviewers check each team task's diff before it merges; a Judge confirms what they find.", off: "Team tasks merge after the verifier alone." },
   { key: "protectConfig", name: "Protection", help: "Agents cannot change rules, checks, the method, recorded debt or protected paths.", off: "Agents could weaken the checks that judge them." },
 ]
 

@@ -10,7 +10,7 @@ import type { Baseline } from "./ratchet.ts";
 
 const MAX_BLOCKS_PER_SESSION = 3;
 
-const OWNED_BY_OWNER = ["forge.json", ".forge/rules/**", ".forge/baseline.json", ".forge/worktree-*", ".oxlintrc.json", ".claude/settings.json", ".claude/skills/forge/**", "eslint.config.*", ".eslintrc*", "biome.json", "biome.jsonc", "ruff.toml", ".ruff.toml", ".semgrep*", "semgrep.yml", "semgrep.yaml", "mypy.ini", "clippy.toml", ".golangci*"];
+export const OWNED_BY_OWNER = ["forge.json", ".forge/rules/**", ".forge/review/**", ".forge/baseline.json", ".forge/worktree-*", ".oxlintrc.json", ".claude/settings.json", ".claude/skills/forge/**", "eslint.config.*", ".eslintrc*", "biome.json", "biome.jsonc", "ruff.toml", ".ruff.toml", ".semgrep*", "semgrep.yml", "semgrep.yaml", "mypy.ini", "clippy.toml", ".golangci*"];
 const RULE_TASK_MAY_EDIT = [".forge/rules/**", ".forge/baseline.json", ".oxlintrc.json", "eslint.config.*", ".eslintrc*", "biome.json", "biome.jsonc", "ruff.toml", ".ruff.toml", ".semgrep*", "semgrep.yml", "semgrep.yaml", "forge.json", ".forge/checks/**"];
 const INLINE_DISABLE = /(eslint-disable|oxlint-disable|biome-ignore|@ts-ignore|@ts-nocheck|#\s*noqa|#\s*type:\s*ignore|#\[allow\(|\/\/\s*nolint|nosemgrep|NOLINT)/;
 
