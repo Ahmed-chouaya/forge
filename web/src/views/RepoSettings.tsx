@@ -1,6 +1,7 @@
 import { useState } from "react"
-import { Badge, Button, Card, Input, Select, Switch, Textarea } from "../pyre"
-import { api, del, post, put, type Check, type CheckFormat, type ForgeConfig, type Method, type Preset, type Verifier } from "../api"
+import { Badge, Button, Card, Dialog, Input, Level, Select, SettingRow, Switch, Textarea, useSaveQueue } from "../pyre"
+import { api, del, post, put, type Check, type CheckFormat, type ForgeConfig, type Method, type Models, type Preset, type Team, type Verifier } from "../api"
+import { ModelPicker } from "../ui/ModelPicker"
 import { usePoll } from "../hooks/usePoll"
 import { ErrorNote, JobLog } from "../ui/bits"
 import type { RepoProps } from "./RepoView"
@@ -139,6 +140,76 @@ function Presets({ repoId, onApplied }: { repoId: number; onApplied: (job: strin
   )
 }
 
+const ROLES: { key: keyof Models; name: string; help: string }[] = [
+  { key: "lead", name: "Lead", help: "Plans, reports to you, asks only real decisions." },
+  { key: "worker", name: "Workers", help: "Build one task each, in their own worktree." },
+  { key: "verifier", name: "Verifier", help: "Checks each task independently. Read-only." },
+]
+
+function TeamCard({ repoId }: { repoId: number }) {
+  const data = usePoll(() => api<{ team: Team | null }>(`/api/repos/${repoId}/team`), 5000, `team-settings-${repoId}`)
+  const { run, note } = useSaveQueue()
+  const [local, setLocal] = useState<Partial<Pick<Team, "models" | "maxAgents" | "autoMerge">>>({})
+  const [brief, setBrief] = useState<string | null>(null)
+  const [briefError, setBriefError] = useState<string | null>(null)
+  const team = data.data?.team
+  if (!team) return null
+  const t = { ...team, ...local }
+  const url = `/api/repos/${repoId}/team`
+  const failed = () => { setLocal({}); void data.reload() }
+  const done = () => { setLocal({}); void data.reload() }
+  const setRole = (role: keyof Models, ref: string) => {
+    setLocal((l) => ({ ...l, models: { ...t.models, [role]: ref } }))
+    void run(`model-${role}`, async () => {
+      const fresh = await api<{ team: Team | null }>(url)
+      await put(url, { models: { ...(fresh.team?.models ?? t.models), [role]: ref } })
+      done()
+    }, failed)
+  }
+  const patch = (field: "maxAgents" | "autoMerge", value: number | boolean) => {
+    setLocal((l) => ({ ...l, [field]: value }))
+    void run(field, async () => { await put(url, { [field]: value }); done() }, failed)
+  }
+  const saveBrief = async () => {
+    setBriefError(null)
+    try {
+      await put(url, { brief })
+      setBrief(null)
+      void data.reload()
+    } catch (e) {
+      setBriefError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  return (
+    <Card flush title="Team" action={<span className="text-label text-muted">switch models any time; work keeps going</span>}>
+      {ROLES.map((r) => (
+        <SettingRow key={r.key} name={r.name} help={r.help} aside={note(`model-${r.key}`)}>
+          <ModelPicker value={t.models[r.key]} onChange={(ref) => setRole(r.key, ref)} label={undefined} />
+        </SettingRow>
+      ))}
+      <SettingRow name="Agents at once" help="How many agents work at the same time." aside={note("maxAgents") ?? <span className="text-ink">{t.maxAgents}</span>}>
+        <Level label="Agents at once" steps={8} value={t.maxAgents - 1} onChange={(v) => patch("maxAgents", v + 1)} ends={["1", "8"]} valueText={`${t.maxAgents} agents`} />
+      </SettingRow>
+      <SettingRow name="Merge on its own" help="After the verifier and forge's gate pass." aside={note("autoMerge")}>
+        <Switch label="Merge on its own" labelHidden checked={t.autoMerge} onCheckedChange={(v) => patch("autoMerge", v)} />
+      </SettingRow>
+      <SettingRow name="Brief" help="What the team builds. Changing it makes the lead plan again." aside={<Button size="sm" variant="secondary" onClick={() => setBrief(team.brief)}>Edit brief</Button>}>
+        <p className="line-clamp-2 text-muted">{team.brief}</p>
+      </SettingRow>
+      <Dialog open={brief !== null} onClose={() => setBrief(null)} title="Edit the brief" wide>
+        <div className="grid gap-4">
+          <Textarea label="Brief" rows={12} value={brief ?? ""} onChange={(e) => setBrief(e.target.value)} hint="Saving makes the lead plan again from the new brief." />
+          <ErrorNote error={briefError} />
+          <div className="flex gap-2">
+            <Button disabled={(brief ?? "").trim().length < 20 || brief === team.brief} onClick={() => void saveBrief()}>Save brief</Button>
+            <Button variant="ghost" onClick={() => setBrief(null)}>Keep the old one</Button>
+          </div>
+        </div>
+      </Dialog>
+    </Card>
+  )
+}
+
 export function RepoSettings({ repo, reload }: RepoProps) {
   const config = usePoll(() => (repo.stats?.initialized ? api<ForgeConfig>(`/api/repos/${repo.id}/config`) : Promise.resolve(null)), 0, `config-${repo.id}`)
   const [draft, setDraft] = useState<ForgeConfig | null>(null)
@@ -184,6 +255,7 @@ export function RepoSettings({ repo, reload }: RepoProps) {
   return (
     <div className="grid max-w-5xl gap-6">
       {repo.stats?.initialized && <MethodCard repoId={repo.id} />}
+      {repo.team && <TeamCard repoId={repo.id} />}
       {legacy && (
         <Card title="Upgrade needed">
           <p className="text-sm text-muted">This repository's forge.json is in the old format. Update the forge setup below: your checks, rules and settings are kept.</p>

@@ -236,6 +236,55 @@
           "expectVisible": "[title='Attach files'] >> nth=0"
         }
       ]
+    },
+    {
+      "id": "team",
+      "path": "/#/r/2/team",
+      "auth": false,
+      "source": "web/src/views/Team.tsx",
+      "steps": [
+        {
+          "expectVisible": "ol[aria-label='Team pipeline']"
+        },
+        {
+          "expectVisible": "section[aria-label='Board'], nav[aria-label='Show tasks'] >> visible=true"
+        },
+        {
+          "expectVisible": "aside[aria-label='Team panel']"
+        },
+        {
+          "click": "role=button[name=/^Keys/]"
+        },
+        {
+          "click": "role=button[name=/^Lead/]"
+        },
+        {
+          "expectVisible": "textarea[aria-label='Message the lead']"
+        }
+      ]
+    },
+    {
+      "id": "team-settings",
+      "path": "/#/r/2/settings",
+      "auth": false,
+      "source": "web/src/views/RepoSettings.tsx",
+      "steps": [
+        {
+          "expectText": "Agents at once"
+        },
+        {
+          "expectVisible": "role=slider[name='Agents at once']"
+        },
+        {
+          "click": "text=Edit brief"
+        },
+        {
+          "expectVisible": "dialog[open]"
+        },
+        {
+          "click": "text=Keep the old one"
+        }
+      ]
     }
   ]
 }
