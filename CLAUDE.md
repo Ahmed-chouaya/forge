@@ -22,6 +22,49 @@ Read `README.md` (what exists) and `docs/PLAN.md` (phases) first.
   `runtime:model` refs, a model per team role.
 - Explain things to the owner in plain words, honestly, including what was not tested.
 
+## Plan and review with EGM (Elephant-Goldfish Model)
+
+Every new feature or change to forge is planned and reviewed with EGM (https://github.com/google/elephant-goldfish-model):
+you (the Elephant) hold the context and write the plan; fresh subagents with no conversation history (Goldfish) review
+it. A review done in your own context is not a Goldfish review: if you cannot spawn fresh subagents, say so.
+
+EGM artifact directory: .egm
+
+- **Where EGM lives.** Plugin root: `~/.claude/plugins/cache/egm/egm/<version>/` (use the newest version folder; never
+  guess). Skills are in `skills/<name>/SKILL.md`, reviewer personas in `agents/`, standards in
+  `resources/document_standards/`. EGM skills cannot be started with the Skill tool: read the `SKILL.md` and follow it
+  in this thread, passing reviewers absolute paths to their persona and standard. Claude Code: spawn the registered
+  reviewer types (`egm:egm-zoom-out`, `egm:egm-implementation-readiness`, …) with the Agent tool, one fresh agent per
+  review, never a fork. Codex and others: spawn a fresh subagent and tell it to read its persona file first.
+- **Pick the size.**
+  - New feature, new screen, or a change across several components (most of `app/src/team.rs`, the orchestrator,
+    a new Pyre component family): write `docs/designs/<feature>.md` the way `skills/egm-draft` describes (feature spec
+    first, then `## Detailed Implementation Plan` with exact files, decisions and tests), then run `skills/egm-review` on
+    it in `uninterrupted` mode (all five stages, `consolidated_review_report.md`).
+  - Small change, refactor or bug fix: `skills/egm-lite` (checklist, Goldfish spec review when its gating criteria
+    are met, build, then the Goldfish diff review of section 4).
+  - Trivial edits (typo, copy, one obvious line): no EGM.
+- **Resolve findings yourself** the way `skills/egm-resolve` describes (fix, or contest with evidence). The owner is the
+  CEO: bring them only architectural decisions, in plain words, never the review's details. Stop at EGM's caps (one
+  re-review per stage) and list what stayed open.
+- **Then build**, and still pass forge's own checks and verification (the Forge section). EGM reviews the plan and the
+  diff; it does not replace tests, `forge check`, `forge verify` or the evidence.
+- Reports and drafts go in `.egm/` (git-ignored); an approved design stays in `docs/designs/`.
+
+## Ponytail (lazy senior dev, always on)
+
+Write code the ponytail way (https://github.com/DietrichGebert/ponytail): the smallest complete change, reuse what the
+codebase already has, nothing nobody asked for, a small test for non-trivial logic, and end replies with what was
+skipped or not checked. Claude Code loads it every session from the `ponytail@ponytail` plugin (`/ponytail` shows the
+level; it is `full` by default). If it did not load, follow the Ponytail section of `AGENTS.md`, which holds the full
+ruleset. Use `/ponytail-review` on a change and `/ponytail-audit` for the whole repo.
+- **With EGM:** EGM decides what gets planned and reviewed; ponytail decides how small the code is. Plans the Goldfish
+  review should flag as too big are ponytail violations too (zoom-out reviewers check YAGNI and reuse). The Goldfish
+  diff review of a code change also applies `/ponytail-review`'s checks (`skills/ponytail-review/SKILL.md` in the
+  ponytail plugin: correct, safe, holds under load, tested, fast, lean, and code outside the diff the change breaks).
+- Ponytail never overrides forge's own rules: the Pyre design system, `forge check` / `forge verify` and evidence,
+  and "never cut validation, security, data-loss handling or accessibility".
+
 ## Hard rules
 
 - **Never merge or push to the real sponsypal repository** (`~/Projects/sponsypal`, branches `staging`/`master`). The
