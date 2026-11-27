@@ -3,7 +3,7 @@ import { cn } from "../cn"
 
 type Props = Omit<HTMLAttributes<HTMLDivElement>, "title"> & { title?: ReactNode; action?: ReactNode }
 
-export function Card({ title, action, className, children, ...props }: Props) {
+export function Card({ title, action, className, children, flush, ...props }: Props & { flush?: boolean }) {
   return (
     <div className={cn("border border-line bg-surface", className)} {...props}>
       {title && (
@@ -12,7 +12,7 @@ export function Card({ title, action, className, children, ...props }: Props) {
           {action}
         </div>
       )}
-      <div className="grid gap-4 p-4">{children}</div>
+      <div className={flush ? "grid" : "grid gap-4 p-4"}>{children}</div>
     </div>
   )
 }

@@ -1,6 +1,6 @@
 {
   "createdAt": "2026-11-26T02:29:56.912Z",
-  "initialTotal": 33,
+  "initialTotal": 77,
   "counts": {
     "web/src/pyre/components/fire-strip.tsx::forge(no-comments)": 1,
     "web/src/pyre/fire.ts::forge(no-comments)": 19,
@@ -10,9 +10,22 @@
     "web/src/pyre/components/fire-progress.tsx::forge(no-comments)": 1,
     "web/src/pyre/components/fire-canvas.tsx::forge(no-comments)": 2,
     "src/stats.ts::unicorn(prefer-string-starts-ends-with)": 1,
-    "web/src/pyre/components/tabs.tsx::forge(no-comments)": 1,
     "web/src/pyre/components/button.tsx::forge(no-comments)": 3,
     "web/src/pyre/components/checkbox.tsx::forge(no-comments)": 1,
-    "web/src/pyre/components/fire-mark.tsx::forge(no-comments)": 1
+    "web/src/pyre/components/fire-mark.tsx::forge(no-comments)": 1,
+    "web/src/views/RulesDebt.tsx::forge(design-system)": 6,
+    "web/src/views/RepoSettings.tsx::forge(design-system)": 1,
+    "web/src/views/Features.tsx::forge(design-system)": 3,
+    "web/src/views/Agents.tsx::forge(design-system)": 4,
+    "web/src/views/Login.tsx::forge(design-system)": 1,
+    "web/src/views/Inbox.tsx::forge(design-system)": 2,
+    "web/src/views/RepoView.tsx::forge(design-system)": 1,
+    "web/src/views/Team.tsx::forge(design-system)": 14,
+    "web/src/views/RuleIdeas.tsx::forge(design-system)": 1,
+    "web/src/views/AppSettings.tsx::forge(design-system)": 1,
+    "web/src/views/Automations.tsx::forge(design-system)": 3,
+    "web/src/App.tsx::forge(design-system)": 1,
+    "web/src/views/Overview.tsx::forge(design-system)": 3,
+    "web/src/ui/bits.tsx::forge(design-system)": 3
   }
 }

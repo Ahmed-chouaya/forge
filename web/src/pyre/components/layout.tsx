@@ -114,8 +114,8 @@ export function Board({ columns, done }: { columns: BoardColumn[]; done?: { coun
   return (
     <section aria-label="Board" className="grid auto-cols-[minmax(180px,1fr)] grid-flow-col gap-3 overflow-x-auto">
       {columns.map((c) => (
-        <div key={c.title} className="grid min-w-0 content-start gap-2">
-          <h3 className="flex h-8 items-center justify-between border-b border-line text-label uppercase"><span className={c.tone === "danger" ? "text-danger" : "text-muted"}>{c.title}</span><span className="text-muted tabular-nums">{c.count}</span></h3>
+        <div key={c.title} className="grid max-h-[max(320px,calc(100dvh-360px))] min-w-0 content-start gap-2 overflow-y-auto">
+          <h3 className="sticky top-0 z-10 flex h-8 items-center justify-between border-b border-line bg-bg text-label uppercase"><span className={c.tone === "danger" ? "text-danger" : "text-muted"}>{c.title}</span><span className="text-muted tabular-nums">{c.count}</span></h3>
           {c.children}
         </div>
       ))}
@@ -175,7 +175,7 @@ export function List({ label, children }: { label: string; children: ReactNode }
 }
 
 export function ActionCard({ glyph, eyebrow, title, tag, tagTone, tone = "plain", children, actions }: { glyph?: GlyphState; eyebrow?: string; title: string; tag?: string; tagTone?: BadgeTone; tone?: "plain" | "spark" | "ember"; children?: ReactNode; actions?: ReactNode }) {
-  const tones = { plain: "border-line", spark: "border-line-strong shadow-[inset_3px_0_0_var(--color-spark)]", ember: "border-ember bg-ember/5" }
+  const tones = { plain: "border-line", spark: "border-spark/50", ember: "border-ember bg-ember/5" }
   return (
     <section aria-label={title} className={cn("grid max-w-160 gap-2.5 border bg-surface px-4 py-3.5", tones[tone])}>
       <div className="flex items-center gap-2.5">

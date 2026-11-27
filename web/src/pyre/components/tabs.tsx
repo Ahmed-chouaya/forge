@@ -1,24 +1,36 @@
 import { cn } from "../cn"
 
-/** A row of square tabs. Links (href) so each tab is addressable; the active one gets a flame underline. */
-export function Tabs({ items, active, className }: { items: { id: string; label: string; href: string; count?: number }[]; active: string; className?: string }) {
+type Item = { id: string; label: string; href?: string; count?: number }
+
+export function Tabs({ items, active, className, variant = "line", label = "Sections", onSelect }: {
+  items: Item[]
+  active: string
+  className?: string
+  variant?: "line" | "segmented"
+  label?: string
+  onSelect?: (id: string) => void
+}) {
+  const seg = variant === "segmented"
   return (
-    <nav className={cn("flex gap-0 overflow-x-auto border-b border-line", className)} aria-label="Sections">
-      {items.map((t) => (
-        <a
-          key={t.id}
-          href={t.href}
-          aria-current={t.id === active ? "page" : undefined}
-          className={cn(
-            "-mb-px inline-flex h-10 shrink-0 items-center gap-2 border-b-2 px-4 text-[13px] transition-colors duration-150",
-            "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame",
-            t.id === active ? "border-flame text-ink" : "border-transparent text-muted hover:text-ink",
-          )}
-        >
-          {t.label}
-          {t.count ? <span className="border border-ember bg-ember/15 px-1 text-[11px] text-flame tabular-nums">{t.count}</span> : null}
-        </a>
-      ))}
+    <nav className={cn(seg ? "inline-flex max-w-full overflow-x-auto border border-line" : "flex gap-0 overflow-x-auto border-b border-line", className)} aria-label={label}>
+      {items.map((t, i) => {
+        const on = t.id === active
+        const cls = cn(
+          "inline-flex shrink-0 items-center gap-2 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame",
+          seg
+            ? cn("h-8 px-3", i > 0 && "border-l border-line", on ? "bg-surface-2 text-ink shadow-[inset_0_-2px_0_var(--color-flame)]" : "text-muted hover:text-ink")
+            : cn("-mb-px h-10 border-b-2 px-4", on ? "border-flame text-ink" : "border-transparent text-muted hover:text-ink"),
+        )
+        const inner = (
+          <>
+            {t.label}
+            {t.count ? <span className="border border-ember bg-ember/15 px-1 text-[11px] text-flame tabular-nums">{t.count}</span> : null}
+          </>
+        )
+        return onSelect
+          ? <button key={t.id} type="button" aria-pressed={on} onClick={() => onSelect(t.id)} className={cls}>{inner}</button>
+          : <a key={t.id} href={t.href} aria-current={on ? "page" : undefined} className={cls}>{inner}</a>
+      })}
     </nav>
   )
 }

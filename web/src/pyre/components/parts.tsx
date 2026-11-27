@@ -89,6 +89,20 @@ export function useFlare() {
   return { trigger: n, flare: () => setN((x) => x + 1) }
 }
 
+export function Timeline({ items, label = "What happened" }: { items: { tone: "work" | "fail" | "ok"; text: ReactNode }[]; label?: string }) {
+  const dot = { work: "bg-flame", fail: "bg-danger", ok: "bg-success" }
+  return (
+    <ol aria-label={label} className="grid border-l border-line-strong">
+      {items.map((it, i) => (
+        <li key={i} className="relative pb-2.5 pl-4 last:pb-0">
+          <span aria-hidden className={cn("absolute top-1.5 -left-1 size-[7px]", dot[it.tone])} />
+          {it.text}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 export function ChipSelect({ label, value, options, onChange }: { label: string; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void }) {
   return (
     <span className="relative inline-flex">

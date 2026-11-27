@@ -31,9 +31,17 @@ This folder is the whole system. Copy it into any React + Tailwind v4 app; it ha
 6. **Progress and level look different.** Filled molten blocks mean progress (`FireProgress`). A cursor on notches means a level the person picks (`Level`). A thin line means an amount against a limit (`Meter`).
 7. **One fire strip per page**, at most, at the bottom of a hero. Prefer none.
 
+## Growing Pyre
+
+- **Pyre grows only with the owner's approval.** A new part, or a change to how a part looks, starts as an HTML mockup the owner reviews. It is built only after the owner says yes, then added to the components table below and to the gallery at `#/pyre`.
+- `web/src/pyre/**` is a protected path: agents cannot change it. An agent that needs a part that does not exist asks for it in its summary instead of building a one-off.
+- The lint rule `forge/design-system` fails screens that bypass Pyre: raw `<button>`, `<table>`, `<input>`, `<select>` or `<textarea>`, hand-set text sizes (`text-[11px]`), hand-picked colours (hex, `rgb(`), and imports of the old `ui/bits` helpers.
+
 ## Layout
 
-- Screens are built from Pyre parts only. If a pattern repeats, it becomes a component here first.
+- Screens are built from Pyre parts only. If a pattern repeats, it becomes a component here first (with the owner's approval).
+- **Saving.** A settings row saves when it changes: switches, selects and levels at once, text fields on blur or Enter. The row shows "Saved" for 2 s, or the error, and a failed save puts back the server's value. No page-level Save buttons. Turning off anything that loosens the rules agents work under asks for confirmation first; turning it on does not.
+- **Attachments.** A message box attaches files with the paperclip (`AttachButton`), drag and drop, and paste. Each file is a `FileChip` showing its upload state; a refused file says why. Sending waits until uploads finish.
 - A screen fits its main job in one viewport at 1440×900. Long lists collapse (`Collapsible`) or page; details open beside a list, never far below it.
 - Text is left-aligned. Reading columns stay under 72 characters (`max-w-[68ch]`).
 - Spacing steps: 4 / 8 / 12 / 16 / 24 / 32 px. Sections are 24 px apart, items in a section 8 to 12.
@@ -101,18 +109,18 @@ Silkscreen is uppercase-only in practice. Never set paragraphs in it.
 | `FireStrip` | `height` (default 96), `lit` | Decorative fire along the bottom of a `relative overflow-hidden` section. Content above it needs `relative z-10`. |
 | `FireMark` | `size` (default 16) | A small square of live fire for logos and status. |
 | `Input` | `label`, `hint`, `error`, plus all `<input>` props | `error` sets `aria-invalid` and red text, linked with `aria-describedby`. |
-| `Card` | `title`, `action`, plus `<div>` props | Header row with a title and an action slot. |
+| `Card` | `title`, `action`, `flush`, plus `<div>` props | Header row with a title and an action slot. `flush` drops the body padding for rows that bring their own (`SettingRow`). |
 | `Badge` | `tone` (`neutral` · `fire` · `success` · `danger` · `spark` · `live`) | Square, 11px, sentence case. |
-| `Switch` | `checked`, `onCheckedChange`, `label`, `disabled` | `role="switch"`, ember when on. |
+| `Switch` | `checked`, `onCheckedChange`, `label`, `labelHidden`, `disabled` | `role="switch"`, ember when on. `labelHidden` keeps the label for screen readers only, for rows that already name the switch. |
 | `Textarea` | `label`, `hint`, `error`, plus all `<textarea>` props | Same field style as `Input`, resizable vertically. |
 | `Select` | `label`, `hint`, `options` (`{ value, label }[]`), plus all `<select>` props | Native select, square, with a pixel caret. |
 | `Dialog` | `open`, `onClose`, `title`, `wide` | Native `<dialog>` modal: `surface` body, `line-strong` edge, Esc closes. |
 | `Checkbox` | all `<input type="checkbox">` props | Square, `line-strong` edge, ember fill with a white tick when checked. |
-| `Tabs` | `items` (`{ id, label, href, count }`), `active` | Square link tabs; the active tab has a 2px `flame` underline; `count` shows an ember counter. |
+| `Tabs` | `items` (`{ id, label, href, count }`), `active`, `variant` (`line` · `segmented`), `label`, `onSelect` | Square link tabs; the active tab has a 2px `flame` underline; `count` shows an ember counter. `segmented` is the boxed look for in-page segments and filters. With `onSelect`, items are toggle buttons (`aria-pressed`) instead of links. Give each one its own `label`. |
 | `Glyph` | `state` (`thinking` · `reading` · `building` · `verifying` · `researching` · `waiting` · `stuck` · `done` · `idle` · `idea`), `size` (`sm` · `lg`), `label` | 4×4 pixel agent state with an accessible name. Only working states animate. |
 | `Badge tone="live"` | | Smoldering ember edge while work runs. Also `spark` for "needs you". |
-| `Composer` | `label`, `onSubmit`, `tools`, `action`, plus `<textarea>` props | Message box. Enter sends, Shift+Enter breaks a line. Ignites while focused. |
-| `Level` | `label`, `steps`, `value`, `onChange`, `recommended`, `ends`, `valueText` | `role="slider"`, arrow keys, Home, End. A level, never progress. |
+| `Composer` | `label`, `onSubmit`, `tools`, `action`, `files`, `onFiles`, `busy`, plus `<textarea>` props | Message box. Enter sends, Shift+Enter breaks a line. Ignites while focused. `files` shows chips above the text; `onFiles` takes pasted and dropped files and shows a dashed drop state; while `busy`, Enter does nothing. |
+| `Level` | `label`, `steps`, `value`, `onChange`, `recommended`, `ends`, `valueText` | `role="slider"`, arrow keys, Home, End. A level, never progress. A fractional `value` (from `stepIndex`) lights no notch and puts a thin cursor between steps; the first arrow moves to the next step in that direction. |
 | `Meter` | `value` (0–1), `label` | Thin line for an amount against a limit. Turns red at 100%. |
 | `Bracket` | `label`, children | `[ agents 2/2 ]`. For a strip of key numbers, once per screen. |
 | `PageHeader` | `title`, `sub`, `actions` | Silkscreen screen title with a plain sentence under it. |
@@ -122,15 +130,22 @@ Silkscreen is uppercase-only in practice. Never set paragraphs in it.
 | `Collapsible` | `summary`, `count`, `defaultOpen` | Native `<details>` for long or secondary content. |
 | `Flare` + `useFlare` | `trigger` | Flares spark, cools to ember, settles to a line after a success. |
 | `Kbd` | | A key hint. |
+| `Menu` | `open`, `onClose`, `anchorRef`, `label`, `groups`, `value`, `onChange`, `filter`, `footer` | Square popover list under (or above) its trigger. With `filter` it is a combobox; without, a listbox. Arrows, Home, End, Enter, Esc; focus returns to the trigger. |
+| `ModelMenu` | `value`, `onChange`, `models`, `defaultLabel`, `allowDefault`, `label`, `footer` | Trigger showing runtime and model, opening a filtered `Menu` grouped by runtime. `""` means the default model. Apps wrap it to supply the models. |
+| `AttachButton` | `onFiles`, `accept`, `disabled`, `label` | Square 32 px paperclip button wrapping a file input. |
+| `FileChip` | `name`, `size`, `mime`, `state` (`uploading` · `ready` · `error`), `error`, `thumbUrl`, `href`, `onRemove` | One attached file with its state. |
+| `SettingRow` + `useSaveQueue` | `name`, `help`, `aside` / `run(field, task, onError)`, `note(field)` | A settings row inside a `flush` `Card`. The queue runs saves one at a time and gives each row "Saved" or its error. |
+| `Timeline` | `items` (`{ tone: work · fail · ok, text }`) | What happened, one square dot per event. |
+| `EvidenceCard` + `EvidenceViewer` | `title`, `viewport`, `ok`, `shotUrl`, `videoUrl`, `problems`, … / `view`, `onClose` | A verification result with its screenshot; the viewer shows a screenshot or video full size. |
 | `AppShell` | `sidebar`, `footer`, `brand` | Sticky sidebar on desktop; on phones a top bar with a Menu button that closes after navigation. |
 | `SidebarSection` / `SidebarLink` | `label` / `href`, `active`, `glyph`, `trailing` | Sidebar groups and links, with an optional agent glyph. |
 | `KeyHints` | | Bottom bar of `Kbd` hints. Hidden on phones. |
 | `SplitView` | `main`, `detail`, `detailLabel` | Details beside a list on wide screens, below it on narrow ones. |
 | `Pipeline` | `stages` (`name`, `glyph`, `lines`, `warn`) | Left-to-right flow of work. A `warn` stage gets a red edge. Scrolls inside itself on narrow screens. |
-| `Board` / `TaskCard` | `columns`, `done` / `id`, `glyph`, `tag`, `title`, `note`, `selected`, `href` | Columns of task cards; Done collapses into one narrow strip. |
+| `Board` / `TaskCard` | `columns`, `done` / `id`, `glyph`, `tag`, `title`, `note`, `selected`, `href` | Columns of task cards; Done collapses into one narrow strip. Each column scrolls inside itself so the board fits the viewport. |
 | `Table` / `Tr` / `Td` | `columns`, `label` / `onOpen` | Dense rows. A row with `onOpen` opens on click, Enter or Space. |
 | `List` / `ListRow` | `label` / `glyph`, `title`, `meta`, `actions`, `href` | Rows of things that need you, each with its actions. |
-| `ActionCard` | `glyph`, `eyebrow`, `title`, `tag`, `tone`, `actions` | A result the person acts on, inside a chat or a list. |
+| `ActionCard` | `glyph`, `eyebrow`, `title`, `tag`, `tone`, `actions` | A result the person acts on, inside a chat or a list. `spark` has a full spark edge, `ember` marks a decision waiting on the owner. |
 | `ChatThread` / `ChatMessage` | `label` / `from`, `author`, `glyph` | A conversation; your messages sit right, the agent's left. |
 | `FireCanvas` | `mode` (`molten` · `flame`), `lit`, `igniteOnHover`, `reach` | Low-level. Fills its positioned parent; the parent receives the pointer events. |
 | `startFire(canvas, options)` | Same options | Framework-free engine for non-React code. Returns `{ setLit, stop }`. |

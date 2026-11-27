@@ -3,6 +3,12 @@
 ## Forge (always on)
 Every change must pass `forge check` and `forge verify --changed` before it is done. Follow `.claude/skills/forge/SKILL.md`: look at the screenshots, report the verify run id, and never disable a forge lint rule to get past it.
 
+## Pyre (forge's design system)
+All UI is built from Pyre parts (`web/src/pyre`, read its `DESIGN.md`). Pyre grows only with the owner's approval: a new
+part, or a change to how a part looks, starts as an HTML mockup the owner reviews and is built only after they say yes.
+`web/src/pyre/**` is a protected path, and the lint rule `forge/design-system` fails screens that bypass Pyre. If no part
+fits, ask for one in your summary; never build a one-off.
+
 ## Plan and review with EGM (Elephant-Goldfish Model)
 
 Every new feature or change to forge is planned and reviewed with EGM (https://github.com/google/elephant-goldfish-model):

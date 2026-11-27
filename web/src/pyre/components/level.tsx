@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from "react"
+import { nextStep } from "../steps"
 import { cn } from "../cn"
 
 export function Level({
@@ -22,8 +23,8 @@ export function Level({
 }) {
   const set = (v: number) => onChange(Math.min(steps - 1, Math.max(0, v)))
   const key = (e: KeyboardEvent) => {
-    const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]
-    if (step) { e.preventDefault(); set(value + step) }
+    const dir = ({ ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 } as const)[e.key as "ArrowRight"]
+    if (dir) { e.preventDefault(); set(nextStep(value, steps, dir)) }
     if (e.key === "Home") { e.preventDefault(); set(0) }
     if (e.key === "End") { e.preventDefault(); set(steps - 1) }
   }
@@ -35,12 +36,13 @@ export function Level({
         aria-label={label}
         aria-valuemin={1}
         aria-valuemax={steps}
-        aria-valuenow={value + 1}
+        aria-valuenow={Math.round((value + 1) * 100) / 100}
         aria-valuetext={valueText}
         aria-disabled={disabled}
         onKeyDown={key}
-        className="flex h-8 items-end justify-between px-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-flame"
+        className="relative flex h-8 items-end justify-between px-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-flame"
       >
+        {!Number.isInteger(value) && <span aria-hidden className="absolute bottom-0 h-[22px] w-0.5 bg-flame" style={{ left: `calc(11px + (100% - 24px) * ${value / Math.max(1, steps - 1)})` }} />}
         {Array.from({ length: steps }, (_, i) => (
           <button
             key={i}

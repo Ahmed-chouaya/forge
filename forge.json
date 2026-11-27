@@ -23,7 +23,10 @@
     "ratchet": true,
     "requireVerification": true,
     "requireEvidence": true,
-    "protectConfig": true
+    "protectConfig": true,
+    "protect": [
+      "web/src/pyre/**"
+    ]
   },
   "dev": {
     "command": "npm --prefix web run build && cargo run --release --manifest-path app/Cargo.toml -- --port 4546",
@@ -54,7 +57,20 @@
       "web/src/pyre/**"
     ],
     "commentsAllowed": [],
-    "aliases": {}
+    "aliases": {},
+    "designSystem": {
+      "parts": "web/src/pyre/**",
+      "rawElements": [
+        "button",
+        "table",
+        "input",
+        "select",
+        "textarea"
+      ],
+      "bannedImports": [
+        "ui/bits"
+      ]
+    }
   },
   "preset": "ts-web-poteto"
 }

@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Badge, Button, Card, Input, Switch, Textarea, cn } from "../pyre"
+import { AttachButton, Badge, Button, Card, FileChip, Input, Switch, Textarea, cn } from "../pyre"
 import { api, post, put, uploadFile, uploadUrl, type Attachment, type Decision, type KeyNeed, type Models, type Team as TeamT, type TeamTask } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
@@ -77,15 +77,7 @@ function Thread({ d }: { d: Decision }) {
 function Files({ files, onRemove }: { files: Attachment[]; onRemove?: (id: string) => void }) {
   return (
     <div className="flex flex-wrap gap-2">
-      {files.map((f) => (
-        <span key={f.id} className="relative grid gap-1 border border-line bg-bg p-1.5">
-          <a href={uploadUrl(f)} target="_blank" rel="noreferrer" className="grid gap-1 focus-visible:outline-2 focus-visible:outline-flame" title={f.name}>
-            {f.mime.startsWith("image/") ? <img src={uploadUrl(f)} alt={f.name} className="max-h-40 max-w-60 object-contain" /> : <span className="px-2 py-3 text-xs text-spark">{f.mime === "application/pdf" ? "PDF" : "TEXT"}</span>}
-            <span className="max-w-60 truncate text-[11px] text-muted">{f.name} · {Math.max(1, Math.round(f.size / 1024))} KB</span>
-          </a>
-          {onRemove && <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onRemove(f.id)} className="absolute top-1 right-1 border border-line bg-bg px-1.5 text-xs text-muted hover:text-danger focus-visible:outline-2 focus-visible:outline-flame">×</button>}
-        </span>
-      ))}
+      {files.map((f) => <FileChip key={f.id} name={f.name} size={f.size} mime={f.mime} href={uploadUrl(f)} thumbUrl={f.mime.startsWith("image/") ? uploadUrl(f) : undefined} onRemove={onRemove ? () => onRemove(f.id) : undefined} />)}
     </div>
   )
 }
@@ -112,14 +104,8 @@ function useAttachments() {
   return { files, busy, error, add, remove: (id: string) => setFiles((f) => f.filter((x) => x.id !== id)), clear: () => setFiles([]) }
 }
 
-function Paperclip({ busy, onFiles }: { busy: boolean; onFiles: (f: FileList) => void }) {
-  return (
-    <label title={busy ? "Uploading…" : "Attach screenshots or files"} className={cn("absolute top-1 right-1 inline-flex size-8 cursor-pointer items-center justify-center text-muted transition-colors hover:text-flame focus-within:outline-2 focus-within:outline-flame", busy && "animate-pulse text-flame")}>
-      <svg aria-hidden viewBox="0 0 24 24" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" strokeLinejoin="miter"><path d="M21 11.5 12.4 20.1a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-8.9 8.9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3" /></svg>
-      <span className="sr-only">{busy ? "Uploading…" : "Attach files"}</span>
-      <input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,.txt,.md,.csv,.json,.log" className="sr-only" onChange={(e) => { if (e.target.files) onFiles(e.target.files); e.target.value = "" }} />
-    </label>
-  )
+function Paperclip({ busy, onFiles }: { busy: boolean; onFiles: (f: File[]) => void }) {
+  return <span className="absolute top-1 right-1"><AttachButton onFiles={onFiles} disabled={busy} label={busy ? "Uploading…" : "Attach files"} /></span>
 }
 function LeadChat({ repoId, team, reload }: { repoId: number; team: TeamT; reload: () => void }) {
   const [text, setText] = useState("")

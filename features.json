@@ -213,6 +213,21 @@
         },
         {
           "expectVisible": "role=log[name='Chat with the lead']"
+        },
+        {
+          "click": "button[aria-label^='Model:']"
+        },
+        {
+          "expectVisible": "role=listbox[name='Model']"
+        },
+        {
+          "press": {
+            "selector": "role=combobox[name='Filter model']",
+            "key": "Escape"
+          }
+        },
+        {
+          "expectVisible": "[title='Attach files'] >> nth=0"
         }
       ]
     }

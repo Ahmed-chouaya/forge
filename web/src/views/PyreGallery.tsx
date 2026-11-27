@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { ActionCard, Badge, Banner, Board, Bracket, Button, Card, ChatMessage, ChatThread, Checkbox, Collapsible, Composer, EmptyState, FireMark, FireProgress, Flare, Glyph, Input, Kbd, Level, List, ListRow, Meter, PageHeader, Pipeline, Select, SplitView, Switch, Table, Tabs, TaskCard, Td, Tr, glyphLabel, useFlare, type GlyphState } from "../pyre"
+import { ActionCard, AttachButton, Badge, Banner, Board, Bracket, Button, Card, ChatMessage, ChatThread, Checkbox, Collapsible, Composer, EmptyState, EvidenceCard, FileChip, ModelMenu, SettingRow, Timeline, FireMark, FireProgress, Flare, Glyph, Input, Kbd, Level, List, ListRow, Meter, PageHeader, Pipeline, Select, SplitView, Switch, Table, Tabs, TaskCard, Td, Tr, glyphLabel, useFlare, type GlyphState } from "../pyre"
 
 const STATES: GlyphState[] = ["thinking", "reading", "building", "verifying", "researching", "waiting", "stuck", "done", "idle", "idea"]
 
@@ -22,6 +22,15 @@ export function PyreGallery() {
   const [on, setOn] = useState(true)
   const [progress, setProgress] = useState(0.62)
   const done = useFlare()
+  const [model, setModel] = useState("")
+  const [seg, setSeg] = useState("all")
+  const [stall, setStall] = useState(2.4)
+  const models = [
+    { ref: "claude:opus-5.5", runtime: "claude" as const, label: "opus 5.5" },
+    { ref: "claude:sonnet-5.5", runtime: "claude" as const, label: "sonnet 5.5" },
+    { ref: "claude:haiku-5.5", runtime: "claude" as const, label: "haiku 5.5" },
+    { ref: "opencode:big-pickle", runtime: "opencode" as const, label: "big-pickle", free: true },
+  ]
   const send = () => {
     if (!text.trim()) return
     setSent((s) => [text.trim(), ...s].slice(0, 3))
@@ -155,6 +164,38 @@ export function PyreGallery() {
         }
         detail={<><b className="text-title font-bold">verify, 17 h ago</b><p className="text-muted">Details open beside the list, never far below it.</p></>}
       />
+
+      <section aria-label="Message box parts" className="grid gap-4">
+        <h2 className="font-display text-title uppercase">Message box</h2>
+        <Composer
+          label="Message box with files"
+          placeholder="Ask about any project, or drop an idea"
+          value=""
+          onChange={() => {}}
+          onSubmit={() => {}}
+          onFiles={() => {}}
+          busy
+          files={<><FileChip name="capture-sheet.png" size={421000} /><FileChip name="notes.md" size={2100} state="uploading" /><FileChip name="build.zip" size={9000} state="error" error="Not attached: use images, PDF or text" onRemove={() => {}} /></>}
+          tools={<><AttachButton onFiles={() => {}} /><ModelMenu value={model} onChange={setModel} models={models} defaultLabel="claude:sonnet-5.5" footer="Switching keeps the chat. The next reply uses the new model." /></>}
+          action={<Button size="sm" lit={false}>Send</Button>}
+        />
+        <div className="flex flex-wrap items-center gap-4">
+          <Tabs variant="segmented" label="Show" items={[{ id: "all", label: "All runs" }, { id: "checks", label: "Checks" }, { id: "agent", label: "Agent tasks", count: 2 }]} active={seg} onSelect={setSeg} />
+        </div>
+      </section>
+
+      <Card title="Settings rows" flush>
+        <SettingRow name="Ratchet" help="New problems fail; recorded debt may only go down." aside={<span className="text-success">Saved</span>}><Switch label="Ratchet" labelHidden checked={on} onCheckedChange={setOn} /></SettingRow>
+        <SettingRow name="Stop a silent agent" help="A value between steps keeps its exact number." aside={<span className="text-muted">7.2 min</span>}><Level label="Stop a silent agent" steps={6} value={stall} onChange={setStall} ends={["2 min", "30 min"]} valueText="7.2 minutes" /></SettingRow>
+        <SettingRow name="Dev server" help="The command forge starts before browser checks." aside={<span role="alert" className="text-danger">The command failed to save</span>}><Input label="Dev server command" value="npm run dev" onChange={() => {}} /></SettingRow>
+      </Card>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <Card title="Timeline">
+          <Timeline items={[{ tone: "work", text: "Worker built it" }, { tone: "fail", text: "Verifier rejected: sheet overlaps the tab bar on phones" }, { tone: "ok", text: "Verifier passed" }]} />
+        </Card>
+        <EvidenceCard title="creators-id-link-proposal" viewport="phone" ok={false} path="/creators/42" at="4.1 s" problems={["Sideways overflow: 412px wide page"]} onOpen={() => {}} />
+      </div>
 
       <List label="Needs you">
         <ListRow glyph="waiting" title="Systms asks: re-check T26 and T27 on a device build?" meta="Blocks T27. The lead asked 4 minutes ago." actions={<><Button variant="ghost" size="sm">Open</Button><Button size="sm">Answer</Button></>} />

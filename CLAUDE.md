@@ -17,7 +17,8 @@ Read `README.md` (what exists) and `docs/PLAN.md` (phases) first.
   sandbox per agent is wanted later (Phase 2).
 - **All UI uses the Pyre design system** (`web/src/pyre`, read its `DESIGN.md`): black, square, mono, fire only on
   actions and progress, one lit primary button per screen, Silkscreen only for headings and buttons. New components
-  are built in the same style and added to `web/src/pyre/components`.
+  are built in the same style and added to `web/src/pyre/components`, and only after the owner approved an HTML
+  mockup of them: Pyre grows only with the owner's approval, so it stays clean.
 - **Models and providers can be switched any time** (like T3) and the work keeps going: Claude Code and OpenCode,
   `runtime:model` refs, a model per team role.
 - Explain things to the owner in plain words, honestly, including what was not tested.

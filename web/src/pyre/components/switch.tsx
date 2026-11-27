@@ -5,11 +5,13 @@ export function Switch({
   checked,
   onCheckedChange,
   label,
+  labelHidden,
   disabled,
 }: {
   checked: boolean
   onCheckedChange: (checked: boolean) => void
   label?: string
+  labelHidden?: boolean
   disabled?: boolean
 }) {
   const id = useId()
@@ -35,7 +37,7 @@ export function Switch({
           )}
         />
       </button>
-      {label && <label htmlFor={id} className="text-sm text-ink">{label}</label>}
+      {label && <label htmlFor={id} className={labelHidden ? "sr-only" : "text-sm text-ink"}>{label}</label>}
     </div>
   )
 }
