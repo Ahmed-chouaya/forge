@@ -1,8 +1,9 @@
-import { Badge, Button, cn } from "../pyre"
-import { post, type Job, type Repo } from "../api"
-import { href } from "../hooks/useRoute"
 import { useState } from "react"
-import { Empty, ErrorNote, PageTitle, ago } from "../ui/bits"
+import { Button, EmptyState, ErrorNote, List, ListRow, PageHeader, type GlyphState } from "../pyre"
+import { api, post, type Job, type Repo, type Team } from "../api"
+import { href } from "../hooks/useRoute"
+import { usePoll } from "../hooks/usePoll"
+import { ago } from "../ui/format"
 
 export type InboxItem = { key: string; repo: Repo; kind: "review" | "failed" | "verify" | "automation" | "team"; title: string; detail: string; link: string; job?: Job; at: number }
 type ScheduleLite = { id: string; repo: string; name: string; lastNote: string | null; lastRun: number | null; enabled: boolean }
@@ -20,7 +21,7 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
   for (const r of repos) {
     const last = r.stats?.lastRun
     if (last && !last.ok && last.kind === "verify") {
-      items.push({ key: `verify-${r.root}-${last.id}`, repo: r, kind: "verify", title: `Verification failing in ${r.name}`, detail: (last.failedFeatures ?? []).slice(0, 4).join(", ") || "Open the run for details.", link: href.repo(r.id, "runs", last.id), at: Date.parse(last.at) / 1000 })
+      items.push({ key: `verify-${r.root}-${last.id}`, repo: r, kind: "verify", title: `${r.name} fails verification`, detail: (last.failedFeatures ?? []).slice(0, 4).join(", ") || "Open the run for details.", link: href.repo(r.id, "runs", last.id), at: Date.parse(last.at) / 1000 })
     }
   }
   for (const r of repos) {
@@ -38,8 +39,30 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
   return items.sort((a, b) => b.at - a.at)
 }
 
-const tone = { review: "fire", failed: "danger", verify: "danger", automation: "danger", team: "fire" } as const
-const label = { review: "review", failed: "failed", verify: "failing", automation: "automation", team: "team" } as const
+const go = (link: string) => () => { location.hash = link }
+
+function TeamRows({ repo, lit }: { repo: Repo; lit: boolean }) {
+  const data = usePoll(() => api<{ team: Team | null }>(`/api/repos/${repo.id}/team`), 5000, `inbox-team-${repo.id}`)
+  const team = data.data?.team
+  if (!team) return null
+  const link = href.repo(repo.id, "team")
+  const open = team.decisions.filter((d) => !d.answer)
+  const keys = (team.keys ?? []).filter((k) => !k.isSet)
+  const rest = [team.tasks.filter((t) => t.status === "blocked").length, team.tasks.filter((t) => t.status === "review").length]
+  return (
+    <>
+      {open.map((d, i) => (
+        <ListRow key={d.id} glyph="waiting" href={link} title={`${repo.name} asks: ${d.question}`} meta={`Decision ${d.id}, asked ${ago(d.asked)}${d.why ? `. ${d.why}` : ""}`} actions={<><Button size="sm" variant="ghost" onClick={go(link)}>Open</Button><Button size="sm" lit={lit && i === 0} variant={lit && i === 0 ? "primary" : "secondary"} onClick={go(link)}>Answer</Button></>} />
+      ))}
+      {keys.length > 0 && <ListRow glyph="waiting" href={link} title={`${repo.name} needs ${keys.length} key${keys.length > 1 ? "s" : ""}`} meta={keys.map((k) => k.name).join(", ")} actions={<Button size="sm" variant="secondary" onClick={go(link)}>Enter keys</Button>} />}
+      {(rest[0]! > 0 || rest[1]! > 0 || (!team.running && team.pausedReason)) && (
+        <ListRow glyph={rest[0] ? "stuck" : "waiting"} href={link} title={`${repo.name} team`} meta={[rest[0] && `${rest[0]} stuck`, rest[1] && `${rest[1]} to review`, !team.running && team.pausedReason && `paused: ${team.pausedReason}`].filter(Boolean).join(", ")} actions={<Button size="sm" variant="ghost" onClick={go(link)}>Open</Button>} />
+      )}
+    </>
+  )
+}
+
+const glyph: Record<InboxItem["kind"], GlyphState> = { review: "done", failed: "stuck", verify: "stuck", automation: "stuck", team: "waiting" }
 
 export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs: Job[]; schedules: ScheduleLite[]; reload: () => void }) {
   const items = inboxItems(repos, jobs, schedules)
@@ -53,31 +76,40 @@ export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs:
     }
     reload()
   }
+  const teams = items.filter((it) => it.kind === "team")
+  const others = items.filter((it) => it.kind !== "team")
+  const deciding = teams.find((it) => (it.repo.team?.decisions ?? 0) > 0)
   return (
-    <div className="grid max-w-4xl gap-6">
-      <PageTitle eyebrow="Only what needs you" title="Inbox" />
+    <div className="grid max-w-5xl gap-6">
+      <PageHeader title="Needs you" sub="Only what is waiting on you, across every repository." />
       <ErrorNote error={error} />
       {items.length === 0 ? (
-        <Empty>Nothing needs you right now.</Empty>
+        <EmptyState>Nothing needs you.</EmptyState>
       ) : (
-        <ul className="grid gap-px border border-line bg-line">
-          {items.map((it) => (
-            <li key={it.key} className="grid gap-3 bg-surface p-4 sm:grid-cols-[1fr_auto] sm:items-center">
-              <a href={it.link} className={cn("grid min-w-0 gap-1 focus-visible:outline-2 focus-visible:outline-flame")}>
-                <span className="flex items-center gap-2">
-                  <Badge tone={tone[it.kind]}>{label[it.kind]}</Badge>
-                  <span className="truncate text-sm">{it.title}</span>
-                </span>
-                <span className="truncate text-xs text-muted">{it.repo.name} · {it.detail} · {ago(it.at)}</span>
-              </a>
-              <div className="flex gap-2">
-                <a href={it.link} className="inline-flex h-8 items-center border border-line bg-surface px-3 font-display text-[11px] uppercase transition-colors hover:border-flame hover:text-flame focus-visible:outline-2 focus-visible:outline-flame">Open</a>
-                {it.job && it.kind === "review" && <Button size="sm" variant="secondary" onClick={() => void act(it.job!, "approve")}>{it.job.worktree ? "Merge" : "Approve"}</Button>}
-                {it.job && !it.job.worktree && <Button size="sm" variant="ghost" onClick={() => void act(it.job!, "dismiss")}>Dismiss</Button>}
-              </div>
-            </li>
-          ))}
-        </ul>
+        <List label="Needs you">
+          {teams.map((it) => <TeamRows key={it.key} repo={it.repo} lit={it === deciding} />)}
+          {others.map((it, i) => {
+            const main = !deciding && i === 0
+            const meta = `${it.detail}, ${ago(it.at)}`
+            const actions = it.kind === "review" && it.job ? (
+              <>
+                <Button size="sm" variant="ghost" onClick={go(it.link)}>Review</Button>
+                <Button size="sm" lit={main} variant={main ? "primary" : "secondary"} onClick={() => void act(it.job!, "approve")}>{it.job.worktree ? "Merge" : "Approve"}</Button>
+              </>
+            ) : it.kind === "failed" && it.job ? (
+              <>
+                <Button size="sm" variant="secondary" onClick={go(it.link)}>Open the log</Button>
+                {!it.job.worktree && <Button size="sm" variant="ghost" onClick={() => void act(it.job!, "dismiss")}>Dismiss</Button>}
+              </>
+            ) : it.kind === "verify" ? (
+              <Button size="sm" lit={main} variant={main ? "primary" : "secondary"} onClick={go(it.link)}>See evidence</Button>
+            ) : (
+              <Button size="sm" variant="secondary" onClick={go(it.link)}>Open the automation</Button>
+            )
+            const title = it.kind === "review" ? `${it.repo.name}: an agent finished "${it.title}"` : it.kind === "failed" ? `${it.repo.name}: an agent stopped on "${it.title}"` : it.title
+            return <ListRow key={it.key} glyph={glyph[it.kind]} href={it.link} title={title} meta={meta} actions={actions} />
+          })}
+        </List>
       )}
     </div>
   )

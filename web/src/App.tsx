@@ -1,10 +1,9 @@
 import { useState } from "react"
-import { AppShell, Button, Dialog, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
+import { AppShell, Button, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
 import { api, post, type ChatSummary, type Job, type Models, type Repo } from "./api"
 import { ModelPicker } from "./ui/ModelPicker"
 import { usePoll } from "./hooks/usePoll"
 import { href, useRoute } from "./hooks/useRoute"
-import { ErrorNote, Empty } from "./ui/bits"
 import { RepoView } from "./views/RepoView"
 import { Inbox, inboxItems } from "./views/Inbox"
 import { AppSettings } from "./views/AppSettings"
@@ -108,10 +107,8 @@ export function App() {
           ))}
         </SidebarSection>
       )}
-      <SidebarSection label="Main">
-        <SidebarLink href={href.inbox} active={route.page === "inbox"} trailing={inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Inbox</SidebarLink>
-        <SidebarLink href={href.settings} active={route.page === "settings"}>App settings</SidebarLink>
-        <SidebarLink href={href.pyre} active={route.page === "pyre"}>Design system</SidebarLink>
+      <SidebarSection>
+        <SidebarLink href={href.inbox} active={route.page === "inbox"} glyph={inboxCount > 0 ? "waiting" : "idle"} trailing={inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Needs you</SidebarLink>
       </SidebarSection>
       <SidebarSection label="Repositories" className="min-h-0 overflow-y-auto">
         {(repos.data ?? []).map((r) => (
@@ -123,6 +120,10 @@ export function App() {
         <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>Add repository</Button>
       </div>
       <ErrorNote error={repos.error && "The forge app is not reachable. Is forge-app running?"} />
+      <SidebarSection className="mt-auto">
+        <SidebarLink href={href.settings} active={route.page === "settings"}>App settings</SidebarLink>
+        <SidebarLink href={href.pyre} active={route.page === "pyre"}>Design system</SidebarLink>
+      </SidebarSection>
     </>
   )
 
@@ -132,7 +133,7 @@ export function App() {
         {route.page === "repo" && repos.data?.[route.repo] ? (
           <RepoView key={route.repo} repo={repos.data[route.repo]!} route={route} jobs={(jobs.data ?? []).filter((j) => j.repo === repos.data![route.repo]!.root)} reload={() => { void repos.reload(); void jobs.reload() }} />
         ) : route.page === "repo" && repos.data ? (
-          <Empty>That repository is not registered. <a className="text-flame underline" href="#/">Go home</a></Empty>
+          <EmptyState>That repository is not registered. <a className="text-flame underline" href="#/">Go home</a></EmptyState>
         ) : route.page === "inbox" ? (
           <Inbox repos={repos.data ?? []} jobs={jobs.data ?? []} schedules={schedules.data ?? []} reload={() => { void jobs.reload(); void schedules.reload() }} />
         ) : route.page === "settings" ? (

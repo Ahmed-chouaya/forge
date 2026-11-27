@@ -144,7 +144,10 @@
       "source": "web/src/views",
       "steps": [
         {
-          "expectText": "Only what needs you"
+          "expectVisible": "h1:text-is('Needs you')"
+        },
+        {
+          "expectVisible": "ul[aria-label='Needs you'], main p:text('Nothing needs you') >> visible=true"
         }
       ]
     },
