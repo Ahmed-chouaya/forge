@@ -12,8 +12,6 @@
     "src/stats.ts::unicorn(prefer-string-starts-ends-with)": 1,
     "web/src/pyre/components/button.tsx::forge(no-comments)": 3,
     "web/src/pyre/components/checkbox.tsx::forge(no-comments)": 1,
-    "web/src/pyre/components/fire-mark.tsx::forge(no-comments)": 1,
-    "web/src/views/Login.tsx::forge(design-system)": 1,
-    "web/src/ui/bits.tsx::forge(design-system)": 3
+    "web/src/pyre/components/fire-mark.tsx::forge(no-comments)": 1
   }
 }
