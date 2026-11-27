@@ -86,7 +86,7 @@ function RunPanel({ repoId, runId, onClose }: { repoId: number; runId: string; o
             <Badge tone={r.lint?.newCount ? "danger" : "success"}>{r.lint?.newCount ?? 0} new problems</Badge>
             <Badge>debt {r.lint?.debt}</Badge>
           </div>
-          {r.typecheck?.output && <pre className="max-h-80 overflow-auto border border-line bg-bg p-3 text-label whitespace-pre-wrap">{r.typecheck.output}</pre>}
+          {r.typecheck?.output && <pre className="border border-line bg-bg p-3 text-label whitespace-pre-wrap [overflow-wrap:anywhere]">{r.typecheck.output}</pre>}
           {(r.newViolations ?? []).length > 0 ? (
             <List label="New violations">
               {r.newViolations!.map((v, i) => <ListRow key={i} glyph="stuck" title={`${v.file}:${v.line}`} meta={`${v.rule}: ${v.message}`} />)}
@@ -168,7 +168,7 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
         )}
       </div>
       {message && <p role="status" className="text-success">{message}</p>}
-      {error && <pre className="max-h-72 overflow-auto border border-danger/50 bg-danger/10 p-3 text-label whitespace-pre-wrap text-danger">{error}</pre>}
+      {error && <pre className="border border-danger/50 bg-danger/10 p-3 text-label whitespace-pre-wrap text-danger [overflow-wrap:anywhere]">{error}</pre>}
       {refused && <Button variant="ghost" size="sm" className="justify-self-start text-danger" onClick={() => void act("force-merge")}>Merge anyway as the owner</Button>}
     </div>
   )

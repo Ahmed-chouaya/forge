@@ -69,7 +69,7 @@ export type Stage = { name: string; glyph: GlyphState; lines: ReactNode[]; warn?
 
 export function Pipeline({ stages, label = "Pipeline" }: { stages: Stage[]; label?: string }) {
   return (
-    <ol aria-label={label} className="grid border border-line md:auto-cols-[minmax(150px,1fr)] md:grid-flow-col md:overflow-x-auto">
+    <ol aria-label={label} tabIndex={0} className="scrollbar-none grid focus-visible:outline-2 focus-visible:outline-flame border border-line md:auto-cols-[minmax(150px,1fr)] md:grid-flow-col md:overflow-x-auto">
       {stages.map((s, i) => (
         <li
           key={s.name}
@@ -98,12 +98,12 @@ export function TaskCard({ id, glyph, tag, tagTone, title, note, noteTone, selec
         selected ? "border-flame bg-surface-2" : glyph === "stuck" ? "border-danger/50 bg-surface hover:bg-surface-2" : "border-line bg-surface hover:bg-surface-2",
       )}
     >
-      <span className="flex items-center justify-between gap-2 text-label text-muted">
+      <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-label text-muted">
         <span className="flex items-center gap-1.5">{glyph && <Glyph state={glyph} />}{id}</span>
         {tag && <Badge tone={tagTone}>{tag}</Badge>}
       </span>
       <span className="leading-snug [overflow-wrap:anywhere]">{title}</span>
-      {note && <span className={cn("text-label", tones[noteTone ?? "muted"])}>{note}</span>}
+      {note && <span className={cn("text-label [overflow-wrap:anywhere]", tones[noteTone ?? "muted"])}>{note}</span>}
     </a>
   )
 }
@@ -112,7 +112,7 @@ export type BoardColumn = { title: string; tone?: "danger"; children: ReactNode;
 
 export function Board({ columns, done }: { columns: BoardColumn[]; done?: { count: number; href: string } }) {
   return (
-    <section aria-label="Board" className="grid auto-cols-[minmax(140px,1fr)] grid-flow-col gap-3 overflow-x-auto">
+    <section aria-label="Board" className="grid auto-cols-[minmax(120px,1fr)] grid-flow-col gap-3 overflow-x-auto">
       {columns.map((c) => (
         <div key={c.title} className="grid max-h-[max(320px,calc(100dvh-360px))] min-w-0 content-start gap-2 overflow-y-auto">
           <h3 className="sticky top-0 z-10 flex h-8 items-center justify-between border-b border-line bg-bg text-label uppercase"><span className={c.tone === "danger" ? "text-danger" : "text-muted"}>{c.title}</span><span className="text-muted tabular-nums">{c.count}</span></h3>

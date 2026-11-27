@@ -312,7 +312,7 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
         </Banner>
       )}
       {task.note && <p className="border-l border-line-strong pl-3 text-muted">{task.note}{task.replacedBy && <> <a className="text-flame hover:underline" href={href.repo(repoId, "team", task.replacedBy)}>Open {task.replacedBy}</a></>}</p>}
-      {task.feedback && task.status === "blocked" && <Collapsible summary="What the verifier said last" defaultOpen><div className="max-h-64 overflow-auto"><Markdown text={task.feedback} /></div></Collapsible>}
+      {task.feedback && task.status === "blocked" && <Collapsible summary="What the verifier said last" defaultOpen><Markdown text={task.feedback} /></Collapsible>}
       {events.length > 0 && (
         <div className="grid gap-2">
           <span className="text-label text-muted uppercase">What happened</span>
@@ -327,7 +327,7 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
           {[...task.verdicts].reverse().map((v, i) => (
             <div key={i} className="grid gap-1 border-b border-line pb-3 last:border-0 last:pb-0">
               <span className="flex items-center gap-2 text-label"><Badge tone={v.pass ? "success" : "danger"}>{v.pass ? "pass" : "fail"}</Badge>{byLabel[v.by] ?? v.by}{v.attempt ? `, try ${v.attempt}` : ""}<span className="text-muted">{ago(v.at)}</span></span>
-              <div className="max-h-80 overflow-auto"><Markdown text={v.notes || "(no notes)"} /></div>
+              <Markdown text={v.notes || "(no notes)"} />
             </div>
           ))}
         </Collapsible>

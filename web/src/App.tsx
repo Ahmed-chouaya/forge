@@ -101,7 +101,7 @@ export function App() {
     <>
       <Button variant="secondary" size="sm" className="mx-3" onClick={() => { location.hash = "#/" }}>New chat</Button>
       {(chats.data ?? []).length > 0 && (
-        <SidebarSection label={`Chats with the ${ORCHESTRATOR}`} className="max-h-60 overflow-y-auto">
+        <SidebarSection label={`Chats with the ${ORCHESTRATOR}`} className="scrollbar-none max-h-60 overflow-y-auto">
           {(chats.data ?? []).slice(0, 12).map((c) => (
             <SidebarLink key={c.id} href={href.chat(c.id)} active={route.page === "chat" && route.id === c.id} glyph={c.busy ? "thinking" : undefined}>{c.title}</SidebarLink>
           ))}
@@ -110,7 +110,7 @@ export function App() {
       <SidebarSection>
         <SidebarLink href={href.inbox} active={route.page === "inbox"} glyph={inboxCount > 0 ? "waiting" : "idle"} trailing={inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Needs you</SidebarLink>
       </SidebarSection>
-      <SidebarSection label="Repositories" className="min-h-0 overflow-y-auto">
+      <SidebarSection label="Repositories" className="scrollbar-none min-h-0 overflow-y-auto">
         {(repos.data ?? []).map((r) => (
           <SidebarLink key={r.root} href={href.repo(r.id)} active={route.page === "repo" && route.repo === r.id} glyph={r.exists ? repoGlyph(r) : "stuck"} trailing={!r.exists && <span className="text-label text-danger">missing</span>}>{r.name}</SidebarLink>
         ))}

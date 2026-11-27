@@ -46,6 +46,7 @@ This folder is the whole system. Copy it into any React + Tailwind v4 app; it ha
 - Text is left-aligned. Reading columns stay under 72 characters (`max-w-[68ch]`).
 - Spacing steps: 4 / 8 / 12 / 16 / 24 / 32 px. Sections are 24 px apart, items in a section 8 to 12.
 - Every screen works at 1440, 1024 and 390 wide with no sideways page scroll.
+- **Scrollbars.** Every scroll area gets the thin bar from the base styles: 6 px, square, `line-strong`, flame on hover or drag. Strips you sweep sideways (tabs, pipeline, filter chips) and the sidebar lists use `scrollbar-none`: no bar, still scrolls by wheel, touch and keys. Never nest a scroll box inside a panel that already scrolls; let long text wrap (`[overflow-wrap:anywhere]`) instead of scrolling sideways. Previews fit the screen (`max-h` with `object-contain`), never scroll.
 
 ## Copy
 

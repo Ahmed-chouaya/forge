@@ -51,7 +51,7 @@ export function EvidenceCard({ title, viewport, ok, flaky, path, at, shotUrl, vi
 export function EvidenceViewer({ view, onClose }: { view: EvidenceView | null; onClose: () => void }) {
   return (
     <Dialog open={Boolean(view)} onClose={onClose} title={view?.kind === "video" ? "Video" : "Screenshot"} wide>
-      {view && (view.kind === "image" ? <img src={view.url} alt="Full screenshot" className="w-full border border-line" /> : <video src={view.url} controls autoPlay className="w-full border border-line" />)}
+      {view && (view.kind === "image" ? <img src={view.url} alt="Full screenshot" className="mx-auto max-h-[calc(80vh-2rem)] max-w-full border border-line object-contain" /> : <video src={view.url} controls autoPlay className="mx-auto max-h-[calc(80vh-2rem)] max-w-full border border-line object-contain" />)}
     </Dialog>
   )
 }

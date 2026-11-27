@@ -26,7 +26,7 @@ export function JobLog({ id, onDone, height = "h-72" }: { id: string; onDone?: (
         </div>
         {job?.status === "running" && <Button size="sm" variant="ghost" onClick={() => void post(`/api/jobs/${encodeURIComponent(id)}/cancel`, {})}>Stop</Button>}
       </div>
-      <pre ref={box} onScroll={onScroll} aria-live="polite" className={cn("min-w-0 overflow-auto border border-line bg-bg p-3 text-label leading-relaxed whitespace-pre-wrap text-ink/90", height)}>
+      <pre ref={box} onScroll={onScroll} aria-live="polite" className={cn("min-w-0 overflow-auto border border-line bg-bg p-3 text-label leading-relaxed whitespace-pre-wrap text-ink/90 [overflow-wrap:anywhere]", height)}>
         {lines.join("\n") || "Starting…"}
       </pre>
     </div>

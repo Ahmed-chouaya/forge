@@ -12,7 +12,7 @@ export function Tabs({ items, active, className, variant = "line", label = "Sect
 }) {
   const seg = variant === "segmented"
   return (
-    <nav className={cn(seg ? "inline-flex w-fit max-w-full overflow-x-auto border border-line" : "flex gap-0 overflow-x-auto border-b border-line", className)} aria-label={label}>
+    <nav className={cn(seg ? "scrollbar-none inline-flex w-fit max-w-full overflow-x-auto border border-line" : "scrollbar-none flex gap-0 overflow-x-auto border-b border-line", className)} aria-label={label}>
       {items.map((t, i) => {
         const on = t.id === active
         const cls = cn(
