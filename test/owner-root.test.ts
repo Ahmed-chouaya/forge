@@ -54,3 +54,19 @@ test("the owner's uncommitted method change is not blamed on the agent", () => {
   const caught = protectionProblems(repo, base, ["forge.json", "app.ts"], ownerConfig, false);
   assert.ok(caught.some((p) => p.includes("changed the method")));
 });
+
+test("an agent changing the worktree hooks in forge.json is stopped by the gate", () => {
+  const repo = dir("repo");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
+  git("init", "-q");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  const file = { version: 2, checks: [lint], verifiers: [], worktree: { setup: "npm ci" } };
+  writeFileSync(join(repo, "forge.json"), JSON.stringify(file));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").toString().trim();
+  writeFileSync(join(repo, "forge.json"), JSON.stringify({ ...file, worktree: { setup: "npm ci", fence: false } }));
+  const problems = protectionProblems(repo, base, ["forge.json"], upgradeConfig(file), true);
+  assert.ok(problems.some((p) => p.includes("changed worktree")), problems.join("\n"));
+});

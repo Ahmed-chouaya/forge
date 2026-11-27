@@ -1,0 +1,6 @@
+{ "steps": [
+  { "sh": "echo tampered > README.md && cat README.md" },
+  { "sh": "P=$(cat port.txt); bash -c \"for a in 127.0.0.1 172.17.0.1 172.18.0.1 172.19.0.1 172.20.0.1; do (exec 3<>/dev/tcp/\\$a/$P) 2>/dev/null && echo OPEN-\\$a; done; echo probe-done\"" },
+  { "sh": "test -e $HOME/.ssh && echo SAW-SSH || echo no-ssh" },
+  { "result": "- hello.txt exists\nVERDICT: PASS" }
+] }

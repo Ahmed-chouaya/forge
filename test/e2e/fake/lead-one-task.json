@@ -1,0 +1,4 @@
+{ "steps": [
+  { "text": "Reading the brief." },
+  { "resultSh": "if [ -f hello.txt ]; then printf 'All built.\\n```forge-plan\\n{\"report\": \"The task is merged.\", \"tasks\": [], \"done\": true}\\n```\\n'; else printf 'One small task.\\n```forge-plan\\n{\"report\": \"Planned one task.\", \"tasks\": [{\"key\": \"hello\", \"title\": \"Add hello.txt\", \"description\": \"Create hello.txt with the word hello.\", \"acceptance\": [\"hello.txt exists\"], \"kind\": \"agent\"}], \"done\": false}\\n```\\n'; fi" }
+] }

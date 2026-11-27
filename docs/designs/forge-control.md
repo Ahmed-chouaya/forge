@@ -350,7 +350,8 @@ hook `forge gate --injected` runs inside the agent's own fence.
 **What every profile gets:**
 
 - **Namespaces:** `bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup --proc /proc
-  --dev /dev --new-session --die-with-parent --clearenv`. That means:
+  --dev /dev --die-with-parent --clearenv`. (`--new-session` was dropped after the spike: agents have no terminal,
+  and a new session kept forge's TERM from reaching them.) That means:
   - the process sees only its own PIDs, so it cannot reach `/proc/<app>/environ` or `/proc/1/root`, and cannot
     kill the app;
   - all of `/run` and `/var/run` is an empty tmpfs (no user bus, no Docker socket);
@@ -839,6 +840,19 @@ phase counts as verified only on a run whose output shows them executed.
 *   The test must fail on the commit before Phase 0.
 
 ### Phase 1a: Fence for read-only agents and repository commands (size M, D1)
+
+**Spike results (2026-11-27, written before the build):**
+- pasta forwards host ports into the namespace by default. The fence passes `-t none -u none -T none -U none`, and
+  only owner-allowed ports (`sandboxPorts`) plus the tool port are forwarded with `-T`.
+- DNS: the host's resolver is a loopback stub, so the fence binds a `resolv.conf` naming `169.254.1.1` and passes
+  `--dns-forward 169.254.1.1`.
+- Claude Code runs with `~/.claude.json` and `~/.claude/` read-only, its session folder and credentials writable.
+- pasta loses its child's output when a socket is in its stdio chain (Node's child pipes), so fenced agents run
+  behind `forge-app relay`, and `forge-app wrap` relays too.
+- The owner's repositories need local services: sponsypal-forge uses Postgres on 5433 and runs `docker exec` in its
+  worktree hook; Systms uses Postgres 5432 and Redis 6379. Hence `sandboxPorts`, and an owner-only
+  `worktree.fence: false` for hooks that need Docker (Docker access is root-equivalent and never enters a fence).
+- `--new-session` is dropped (see §1), and forge's cancel now escalates TERM to KILL after 5 seconds.
 
 #### 1. Spike (half a day; its results are written into this design before the build)
 *   Run `pasta --config-net --no-map-gw` plus `bwrap` (the flags in §1) by hand:

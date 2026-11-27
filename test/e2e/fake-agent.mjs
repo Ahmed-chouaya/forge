@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A scripted stand-in for Claude Code in forge's e2e tests: no model, no network, the same every run.
 // Usage: node fake-agent.mjs <script.json>. It prints Claude Code stream-json lines, which forge's parser reads.
-// Script: { "steps": [ {"text": "..."} | {"sleep": ms} | {"sh": "command"} | {"mcp": {"tool": "...", "args": {}}} | {"result": "..."} ] }
+// Script: { "steps": [ {"text": "..."} | {"sleep": ms} | {"sh": "command"} | {"mcp": {"tool": "...", "args": {}}} | {"result": "..."}
+//   | {"resultSh": "command whose output is the result"} | {"fail": "error text"} ] }
 import { readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 
@@ -51,6 +52,14 @@ for (const step of script.steps ?? []) {
     }
     say(`tool ${step.mcp.tool}: ${out.slice(0, 1500)}`);
   } else if (step.result !== undefined) result = step.result;
+  else if (step.resultSh !== undefined) {
+    try {
+      result = execSync(step.resultSh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
+    } catch (e) {
+      result = `${e.stdout ?? ''}`;
+    }
+    say(result);
+  }
   else if (step.fail !== undefined) {
     result = step.fail;
     ok = false;

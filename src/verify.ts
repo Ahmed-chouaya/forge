@@ -1,4 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { fencedShell, portOf } from "./fence.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
@@ -64,7 +65,8 @@ export function freePort(): Promise<number> {
 
 async function startOn(root: string, dev: { command: string; url: string }): Promise<ChildProcess | null> {
   console.log(`starting dev server: ${dev.command}`);
-  const child = spawn("sh", ["-c", dev.command], { cwd: root, detached: true, stdio: "ignore" });
+  const [program, args] = fencedShell(dev.command, { cwd: root, inbound: portOf(dev.url) });
+  const child = spawn(program, args, { cwd: root, detached: true, stdio: "ignore" });
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) return null;
@@ -259,7 +261,8 @@ async function verifyWithCommand(root: string, feature: Feature, verifier: Extra
   mkdirSync(outDir, { recursive: true });
   const env = { ...process.env, FORGE_FEATURE_ID: feature.id, FORGE_FEATURE: JSON.stringify(feature), FORGE_EVIDENCE_DIR: outDir, FORGE_DEV_URL: config.dev?.url ?? "" };
   const res = await new Promise<{ code: number | null; output: string }>((resolve) => {
-    const child = spawn("sh", ["-c", verifier.command], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+    const [program, args] = fencedShell(verifier.command, { cwd: root, evidence: outDir, toHost: portOf(config.dev?.url) });
+    const child = spawn(program, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", (d) => (output += d));
     child.stderr.on("data", (d) => (output += d));

@@ -72,7 +72,8 @@ pub fn command(spec: &Spec) -> (String, Vec<String>) {
     }
     let s = app_settings();
     let mode = if spec.full { "bypassPermissions" } else { s["permissionMode"].as_str().unwrap_or("acceptEdits") };
-    let mut args = vec!["-p".to_string(), spec.prompt.to_string(), "--output-format".into(), "stream-json".into(), "--verbose".into(), "--permission-mode".into(), mode.into()];
+    // --strict-mcp-config: agents do not inherit the owner's own MCP servers (forge passes its own when it has any).
+    let mut args = vec!["-p".to_string(), spec.prompt.to_string(), "--output-format".into(), "stream-json".into(), "--verbose".into(), "--permission-mode".into(), mode.into(), "--strict-mcp-config".into()];
     if mode != "bypassPermissions" {
         args.extend(["--allowedTools".into(), "Bash(forge:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(git:*) Bash(ls:*) Bash(cat:*) Bash(grep:*) Bash(rg:*) Bash(find:*) Edit Write Read Glob Grep".into()]);
     }

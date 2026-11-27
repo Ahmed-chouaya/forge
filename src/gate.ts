@@ -70,6 +70,7 @@ export function protectionProblems(root: string, base: string, changed: string[]
     const before = upgradeConfig(JSON.parse(baseConfig));
     const checkoutOwn = upgradeConfig(readJson<Record<string, unknown>>(join(root, "forge.json")));
     if (JSON.stringify(before.method) !== JSON.stringify(checkoutOwn.method)) problems.push("you changed the method in forge.json. Only the owner can loosen it, in the forge app.");
+    if (JSON.stringify(before.worktree ?? null) !== JSON.stringify(checkoutOwn.worktree ?? null)) problems.push("you changed worktree in forge.json (the hooks forge runs and whether they are fenced). Only the owner changes it, in the forge app.");
   }
 
   const baseBaseline = atBase(root, base, ".forge/baseline.json");

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { fencedShell } from "./fence.ts";
 import { isAbsolute, relative } from "node:path";
 import type { Check } from "./config.ts";
 import type { Diagnostic } from "./ratchet.ts";
@@ -57,7 +58,8 @@ export function parseOutput(root: string, check: Check, stdout: string): Diagnos
 
 export function runCheck(root: string, check: Check): CheckResult {
   const started = Date.now();
-  const res = spawnSync("sh", ["-c", check.command], { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: process.env });
+  const [program, args] = fencedShell(check.command, { cwd: root });
+  const res = spawnSync(program, args, { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: process.env });
   const output = `${res.stdout ?? ""}${res.stderr ?? ""}`;
   if (check.format === "exit") {
     return { name: check.name, ok: res.status === 0, diagnostics: [], output: res.status === 0 ? "" : output.slice(-8000), ms: Date.now() - started };

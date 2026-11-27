@@ -1,0 +1,4 @@
+{ "steps": [
+  { "sh": "echo hello > hello.txt && git add hello.txt && git -c user.email=t@t -c user.name=t commit -qm 'Add hello.txt' && echo committed" },
+  { "result": "Added hello.txt and committed it." }
+] }

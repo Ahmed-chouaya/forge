@@ -4,6 +4,7 @@ mod keys;
 mod mine;
 mod orchestrator;
 mod runtime;
+mod sandbox;
 mod sched;
 mod store;
 mod team;
@@ -93,7 +94,7 @@ async fn add_repo(State(jobs): State<SharedJobs>, Json(body): Json<AddRepo>) -> 
     } else {
         let (prog, mut args) = forge_cli();
         args.push("init".into());
-        Some(jobs.start(&top, "init", "Set up forge", prog, args, false, None, None)?)
+        Some(jobs.start(&top, "init", "Set up forge", prog, args, false, None, None, None)?)
     };
     Ok(Json(json!({ "id": id, "root": top, "job": job })))
 }
@@ -184,6 +185,16 @@ async fn repo_file(UrlPath((id, rel)): UrlPath<(usize, String)>) -> Result<Respo
 #[cfg(test)]
 mod file_tests {
     use super::*;
+
+    #[test]
+    fn sign_in_is_rate_limited_per_address() {
+        let ip: std::net::IpAddr = "10.9.8.7".parse().unwrap();
+        for _ in 0..5 {
+            assert!(login_allowed(ip));
+        }
+        assert!(!login_allowed(ip), "the sixth attempt within a minute is refused");
+        assert!(login_allowed("10.9.8.6".parse().unwrap()), "other addresses are not affected");
+    }
 
     #[test]
     fn owner_sees_only_tracked_safe_files() {
@@ -282,7 +293,7 @@ async fn apply_preset(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize
     }
     let (prog, mut args) = forge_cli();
     args.extend(["preset".into(), "apply".into(), body.name.clone()]);
-    let job = jobs.start(&root_str(&root), "init", &format!("Apply preset {}", body.name), prog, args, false, None, None)?;
+    let job = jobs.start(&root_str(&root), "init", &format!("Apply preset {}", body.name), prog, args, false, None, None, None)?;
     Ok(Json(json!({ "job": job })))
 }
 
@@ -362,7 +373,7 @@ pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob) -> Result<String, Api
         }
         other => return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown job kind {other}"))),
     };
-    Ok(jobs.start(&r, &body.kind, &body.title.clone().unwrap_or(title), program, args, agent, None, prompt)?)
+    Ok(jobs.start(&r, &body.kind, &body.title.clone().unwrap_or(title), program, args, agent, None, prompt, None)?)
 }
 
 fn ensure_agent_slot(jobs: &SharedJobs, repo: &str) -> Result<(), ApiError> {
@@ -584,7 +595,9 @@ async fn start_mining(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize
         "--permission-mode".into(), "default".into(), "--allowedTools".into(), "Read Grep Glob".into(),
         "--disallowedTools".into(), "Edit Write Bash NotebookEdit".into(), "--max-budget-usd".into(), "2".into(),
     ];
-    let job = jobs.start(&r, "mine", &format!("Read {} corrections from your sessions", found.len()), "claude".into(), args, true, None, None)?;
+    let ws = jobs::Workspace { cwd: r.clone(), ..Default::default() };
+    let fence = jobs::fence_for("mine", true, &r, &ws);
+    let job = jobs.start(&r, "mine", &format!("Read {} corrections from your sessions", found.len()), "claude".into(), args, true, None, None, Some(fence))?;
     Ok(Json(json!({ "job": job, "corrections": found.len() })))
 }
 
@@ -999,7 +1012,11 @@ async fn task_action(State(jobs): State<SharedJobs>, UrlPath((id, tid)): UrlPath
 async fn health() -> ApiResult {
     let (prog, args) = forge_cli();
     let has = |p: &str| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
-    Ok(Json(json!({ "forgeCli": format!("{prog} {}", args.join(" ")), "claude": has("claude"), "node": has("node"), "git": has("git"), "claudeWeek": jobs::claude_week().map(|u| json!({ "used": u.used, "resets": u.resets, "resetsText": jobs::local_time(u.resets) })) })))
+    let fence = match sandbox::available() {
+        Ok(()) => json!({ "ok": true, "message": "Agents run fenced: own files, processes and network; no forge API, no ~/.forge, no credentials." }),
+        Err(why) => json!({ "ok": false, "message": why }),
+    };
+    Ok(Json(json!({ "forgeCli": format!("{prog} {}", args.join(" ")), "claude": has("claude"), "node": has("node"), "git": has("git"), "fence": fence, "claudeWeek": jobs::claude_week().map(|u| json!({ "used": u.used, "resets": u.resets, "resetsText": jobs::local_time(u.resets) })) })))
 }
 
 async fn static_file(uri: Uri) -> Response {
@@ -1047,7 +1064,27 @@ struct Password {
     password: String,
 }
 
-async fn login(Json(body): Json<Password>) -> Response {
+/// At most 5 sign-in attempts a minute per address.
+static LOGINS: std::sync::Mutex<Option<std::collections::HashMap<std::net::IpAddr, Vec<std::time::Instant>>>> = std::sync::Mutex::new(None);
+
+fn login_allowed(ip: std::net::IpAddr) -> bool {
+    let mut guard = LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(Default::default);
+    let now = std::time::Instant::now();
+    let recent = map.entry(ip).or_default();
+    recent.retain(|t| now.duration_since(*t).as_secs() < 60);
+    if recent.len() >= 5 {
+        return false;
+    }
+    recent.push(now);
+    true
+}
+
+async fn login(connect: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>, Json(body): Json<Password>) -> Response {
+    let ip = connect.map(|c| c.0.0.ip()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    if !login_allowed(ip) {
+        return ApiError(StatusCode::TOO_MANY_REQUESTS, "too many attempts; wait a minute".into()).into_response();
+    }
     match auth::login(&body.password) {
         Some(token) => ([(header::SET_COOKIE, format!("forge_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"))], Json(json!({ "ok": true }))).into_response(),
         None => {
@@ -1128,9 +1165,60 @@ fn router(jobs: SharedJobs) -> Router {
         .with_state(jobs)
 }
 
+/// `forge-app relay -- command…`: runs a fenced command with its output going through real pipes to this process's own
+/// output. pasta loses its child's output when its stdio is a socket somewhere up the chain (Node's child pipes are), so
+/// fenced agents and commands always run behind this relay.
+fn relay(args: &[String]) -> anyhow::Result<()> {
+    let cmd = args.strip_prefix(&["--".to_string()]).unwrap_or(args);
+    let Some((program, rest)) = cmd.split_first() else { anyhow::bail!("usage: forge-app relay -- command") };
+    let mut child = std::process::Command::new(program).args(rest).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let relay_err = std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::stderr()));
+    if std::io::copy(&mut out, &mut std::io::stdout()).is_err() {
+        // Our own output is gone: stop the fenced process rather than leave it running unseen.
+        let _ = child.kill();
+    }
+    let _ = relay_err.join();
+    std::process::exit(child.wait()?.code().unwrap_or(1));
+}
+
+/// `forge-app wrap [--cwd D] [--evidence D] [--inbound PORT] [--to-host PORT] -- command…`: runs one command a repository
+/// defines (a check, a verifier command, a dev server, a worktree hook) inside the fence. The forge CLI calls it through
+/// FORGE_WRAP. The checkout is mounted with a throwaway overlay; only the evidence folder keeps writes. The command gets
+/// this process's environment without credentials.
+fn wrap_command(args: &[String]) -> anyhow::Result<()> {
+    let split = args.iter().position(|a| a == "--").ok_or_else(|| anyhow::anyhow!("usage: forge-app wrap [options] -- command"))?;
+    let (opts, cmd) = (&args[..split], &args[split + 1..]);
+    let opt = |name: &str| opts.iter().position(|a| a == name).and_then(|i| opts.get(i + 1)).cloned();
+    let cwd = PathBuf::from(opt("--cwd").unwrap_or_else(|| std::env::current_dir().unwrap_or_default().to_string_lossy().into_owned()));
+    let Some((program, rest)) = cmd.split_first() else { anyhow::bail!("nothing to run") };
+    let port = |name: &str| opt(name).and_then(|p| p.parse::<u16>().ok());
+    let settings = jobs::app_settings();
+    let mut host_ports = sandbox::allowed_ports(&settings);
+    host_ports.extend(port("--to-host"));
+    let mut fence = sandbox::Fence { overlay: vec![cwd.clone()], inbound_port: port("--inbound"), host_ports, ..Default::default() };
+    if let Some(dir) = opt("--evidence") {
+        std::fs::create_dir_all(&dir)?;
+        fence.write.push(PathBuf::from(dir));
+    }
+    let secret = |k: &str| ["_TOKEN", "_SECRET", "_KEY", "_PASSWORD"].iter().any(|s| k.ends_with(s)) || k == "SSH_AUTH_SOCK" || k == "FORGE_WRAP" || ["ANTHROPIC_", "OPENAI_", "OPENCODE_", "CLAUDE_CODE_", "CODEX_", "GH_", "GITHUB_", "AWS_"].iter().any(|p| k.starts_with(p));
+    let env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| !secret(k)).collect();
+    sandbox::available().map_err(|why| anyhow::anyhow!("the fence is not available: {why}"))?;
+    let extra: Vec<String> = settings["sandboxHome"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    let (prog, wrapped) = sandbox::wrap(program, rest, &env, &cwd, &fence, &extra);
+    std::env::set_current_dir(&cwd)?;
+    relay(&[vec![prog], wrapped].concat())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "wrap") {
+        return wrap_command(&args[2..]);
+    }
+    if args.get(1).is_some_and(|a| a == "relay") {
+        return relay(&args[2..]);
+    }
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let port: u16 = flag("--port").and_then(|p| p.parse().ok()).unwrap_or(4545);
     let host = flag("--host").unwrap_or_else(|| "127.0.0.1".into());
@@ -1140,6 +1228,8 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => return Err(e.into()),
     };
     println!("forge app: http://{host}:{port}");
+    // Every fence leaves out the port this app really listens on (sandbox::forge_ports), also in child processes.
+    unsafe { std::env::set_var("FORGE_APP_PORT", port.to_string()) };
     if args.iter().any(|a| a == "--open") {
         let _ = std::process::Command::new("xdg-open").arg(format!("http://{host}:{port}")).spawn();
     }

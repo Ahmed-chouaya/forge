@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { Badge, Button, Card, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, stepIndex, useSaveQueue } from "../pyre"
+import { Badge, Button, Card, Dialog, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, Textarea, stepIndex, useSaveQueue } from "../pyre"
 import { api, put, type AppSettings as Settings, type Health } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ModelPicker } from "../ui/ModelPicker"
@@ -58,6 +58,9 @@ export function AppSettings() {
   const { run, note } = useSaveQueue()
   const [local, setLocal] = useState<Partial<Settings>>({})
   const [minutes, setMinutes] = useState<string | null>(null)
+  const [ports, setPorts] = useState<string | null>(null)
+  const [folders, setFolders] = useState<string | null>(null)
+  const [askUnfenced, setAskUnfenced] = useState(false)
   const s = settings.data ? { ...settings.data, ...local } : null
   const drop = (key: keyof Settings) => setLocal((l) => { const r = { ...l }; delete r[key]; return r })
   const save = <K extends keyof Settings>(key: K, value: Settings[K]) => {
@@ -127,6 +130,28 @@ export function AppSettings() {
             </SettingRow>
           </Card>
           <p className="text-label text-muted">When forge stops a team's agent, the team sends it back to the same session to commit what works and finish; that counts as one attempt.</p>
+          <Card flush title="Agent fence" action={<Badge tone={health.data?.fence?.ok ? "success" : "danger"}>{health.data?.fence?.ok ? "on" : "not available"}</Badge>}>
+            <p className="max-w-[68ch] px-4 pt-4 text-muted">{health.data?.fence?.message ?? "…"} Commands your repositories define (checks, verifier commands, dev servers, worktree hooks) run fenced too.</p>
+            <SettingRow name="Ports agents may reach on this machine" help="Local services agents need, such as a database (5432) or Redis (6379). Comma-separated. Forge's own ports are never reachable. Saves when you leave the field." aside={note("sandboxPorts")}>
+              <Input label="Ports" className="max-w-60" value={ports ?? (s.sandboxPorts ?? []).join(", ")} onChange={(e) => setPorts(e.target.value)} onBlur={() => { if (ports !== null) save("sandboxPorts", ports.split(/[\s,]+/).filter(Boolean).map(Number)); setPorts(null) }} />
+            </SettingRow>
+            <SettingRow name="Extra folders agents may read" help="Folders in your home a toolchain needs that the fence does not know. One per line. Read-only. Saves when you leave the field." aside={note("sandboxHome")}>
+              <Textarea label="Folders" rows={3} value={folders ?? (s.sandboxHome ?? []).join("\n")} onChange={(e) => setFolders(e.target.value)} onBlur={() => { if (folders !== null) save("sandboxHome", folders.split("\n").map((f) => f.trim()).filter(Boolean)); setFolders(null) }} />
+            </SettingRow>
+            <SettingRow name="Allow unfenced agents" help="Only if the fence cannot run on this machine. Agents then run as you, as before." aside={note("allowUnfenced")}>
+              <Switch label="Allow unfenced agents" labelHidden checked={!!s.allowUnfenced} onCheckedChange={(v) => (v ? setAskUnfenced(true) : save("allowUnfenced", false))} />
+            </SettingRow>
+          </Card>
+          <Dialog open={askUnfenced} onClose={() => setAskUnfenced(false)} title="Run agents unfenced?">
+            <div className="grid gap-4">
+              <p className="text-title">Agents can then read your keys, change forge's settings through its API, and push.</p>
+              <p className="text-muted">This applies only when the fence is not available on this machine.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="ghost" onClick={() => setAskUnfenced(false)}>Keep the fence</Button>
+                <Button variant="secondary" className="border-danger/60 text-danger" onClick={() => { save("allowUnfenced", true); setAskUnfenced(false) }}>Allow unfenced agents</Button>
+              </div>
+            </div>
+          </Dialog>
         </>
       )}
       <RemoteAccess />

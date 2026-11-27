@@ -113,6 +113,8 @@ pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
     pub agent: bool,
+    /// Run inside the fence (agents always; see `sandbox`).
+    pub fence: Option<crate::sandbox::Fence>,
 }
 
 #[derive(Default)]
@@ -173,6 +175,24 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
             if !v.as_f64().is_some_and(|n| n > 0.0 && n <= 10_000.0) {
                 bail!("{key} must be a dollar amount above 0");
             }
+        }
+    }
+    if let Some(v) = value.get("allowUnfenced").filter(|v| !v.is_null()) {
+        if !v.is_boolean() {
+            bail!("allowUnfenced must be true or false");
+        }
+    }
+    if let Some(v) = value.get("sandboxHome").filter(|v| !v.is_null()) {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let ok = v.as_array().is_some_and(|a| a.iter().all(|p| p.as_str().is_some_and(|p| Path::new(p).is_absolute() && Path::new(p).starts_with(&home) && !p.contains(".."))));
+        if !ok {
+            bail!("extra folders agents may read must be absolute paths inside your home folder");
+        }
+    }
+    if let Some(v) = value.get("sandboxPorts").filter(|v| !v.is_null()) {
+        let ok = v.as_array().is_some_and(|a| a.iter().all(|p| p.as_u64().is_some_and(|n| (1..=65535).contains(&n) && !crate::sandbox::FORGE_PORTS.contains(&(n as u16)))));
+        if !ok {
+            bail!("ports agents may reach must be numbers from 1 to 65535, and never forge's own (4545, 4547)");
         }
     }
     write_json(&forge_home().join("app/settings.json"), value)
@@ -460,10 +480,13 @@ impl Jobs {
         id
     }
 
-    pub fn start(self: &Arc<Self>, repo: &str, kind: &str, title: &str, program: String, args: Vec<String>, agent: bool, parent: Option<String>, prompt: Option<String>) -> Result<String> {
+    /// A forge CLI job (check, verify, discover, init) or a one-off agent with its own fence (mine). The CLI runs outside
+    /// the fence and fences every command the repository defines through `forge-app wrap` (FORGE_WRAP).
+    pub fn start(self: &Arc<Self>, repo: &str, kind: &str, title: &str, program: String, args: Vec<String>, agent: bool, parent: Option<String>, prompt: Option<String>, fence: Option<crate::sandbox::Fence>) -> Result<String> {
         let ws = Workspace { cwd: repo.to_string(), ..Default::default() };
+        let env = if agent { vec![] } else { wrap_env()? };
         let id = self.insert(new_id(kind), repo, kind, title, parent, prompt, &ws);
-        self.spawn_process(&id, &ws, Launch { program, args, agent }, vec![])?;
+        self.spawn_process(&id, &ws, Launch { program, args, agent, fence }, env)?;
         Ok(id)
     }
 
@@ -537,7 +560,8 @@ impl Jobs {
             let st = app_settings();
             let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", match budget.filter(|_| runtime == "claude") { Some(b) => format!("budget ${b:.2} · "), None => String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
             me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
-            if let Err(e) = me.spawn_process(&id, &ws, Launch { program, args, agent: true }, env) {
+            let fence = fence_for(&kind_owned, spec.read_only, &repo, &ws);
+            if let Err(e) = me.spawn_process(&id, &ws, Launch { program, args, agent: true, fence: Some(fence) }, env) {
                 me.fail(&id, format!("{e:#}"));
             }
         });
@@ -545,13 +569,28 @@ impl Jobs {
     }
 
     fn spawn_process(self: &Arc<Self>, id: &str, ws: &Workspace, launch: Launch, env: Vec<(String, String)>) -> Result<()> {
-        let Launch { program, args, agent } = launch;
+        let Launch { program, args, agent, fence } = launch;
         std::fs::create_dir_all(logs_dir())?;
+        // The command as the agent sees it is logged; the fence around it is summarised in one line.
+        self.log(id, format!("$ {} {}", program, args.iter().map(|a| if a.contains(' ') { format!("{a:?}") } else { a.clone() }).collect::<Vec<_>>().join(" ")));
+        let (program, args, env) = match fence {
+            Some(f) => match fenced_launch(&program, &args, &env, &ws.cwd, &f, true) {
+                Ok((p, a)) => {
+                    self.log(id, "● fenced: own files, processes and network; no forge API, no ~/.forge, no credentials".to_string());
+                    (p, a, vec![])
+                }
+                Err(None) => {
+                    self.log(id, "● NOT fenced: the owner allowed unfenced agents in App settings".to_string());
+                    (program, args, env)
+                }
+                Err(Some(why)) => bail!("{why}"),
+            },
+            None => (program, args, env),
+        };
         let out = std::fs::File::create(log_path(id, "out"))?;
         let err = std::fs::File::create(log_path(id, "err"))?;
         let mut cmd = Command::new(&program);
         cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err)).process_group(0).kill_on_drop(false);
-        self.log(id, format!("$ {} {}", program, args.iter().map(|a| if a.contains(' ') { format!("{a:?}") } else { a.clone() }).collect::<Vec<_>>().join(" ")));
         let child = cmd.spawn().map_err(|e| anyhow!("could not start {program}: {e}"))?;
         let pid = child.id();
         if let Some(pid) = pid {
@@ -715,7 +754,8 @@ impl Jobs {
             let ws = Workspace { cwd: worktree.clone(), worktree: Some(worktree.clone()), branch: Some(branch.clone()), base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
             let (prog, mut cli) = forge_cli();
             cli.extend(["gate".into(), "--merge".into()]);
-            let out = std::process::Command::new(&prog).args(&cli).current_dir(&worktree).envs(agent_env_for(&job.repo, &ws, &job.kind)).output()?;
+            // The gate itself runs outside the fence; every command the repository defines runs fenced (FORGE_WRAP).
+            let out = std::process::Command::new(&prog).args(&cli).current_dir(&worktree).envs(agent_env_for(&job.repo, &ws, &job.kind)).envs(wrap_env()?).output()?;
             if !out.status.success() {
                 let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
                 let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
@@ -801,6 +841,73 @@ impl Tail {
         }
         lines
     }
+}
+
+/// The fence an agent of this kind gets (see `sandbox`).
+/// - orchestrator: reads every registered repository (env files masked), writes only its own work folder;
+/// - read-only roles (lead, verifier, reviewers, research): their checkout through a throwaway overlay;
+/// - workers: their worktree and the main repository's .git (a git worktree needs it), or the repository in place.
+/// Run records stay in the repository (`.forge/runs`, `.forge/evidence`) so the gate keeps finding the verifier's runs.
+pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> crate::sandbox::Fence {
+    let root = Path::new(repo);
+    let runs: Vec<PathBuf> = [".forge/runs", ".forge/evidence"].iter().map(|d| root.join(d)).collect();
+    for d in &runs {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let mut f = crate::sandbox::Fence { agent: true, host_ports: crate::sandbox::allowed_ports(&app_settings()), ..Default::default() };
+    if kind == "orchestrator" {
+        let repos: Vec<PathBuf> = crate::store::list_repos().into_iter().map(PathBuf::from).collect();
+        f.mask = repos.iter().flat_map(|r| crate::sandbox::env_files(r)).collect();
+        f.read = repos;
+        f.write = vec![PathBuf::from(&ws.cwd)];
+    } else if read_only {
+        f.overlay = vec![PathBuf::from(&ws.cwd)];
+        if ws.worktree.is_some() {
+            f.overlay.push(root.join(".git"));
+        }
+        f.write = runs;
+    } else if let Some(wt) = &ws.worktree {
+        // A git worktree commits into the main repository's .git, so it stays writable, except what would let a worker
+        // run code outside the fence (config, hooks) or move another branch than its own (refs, HEAD, packed-refs).
+        let git = root.join(".git");
+        let _ = std::fs::create_dir_all(git.join("refs/heads/forge"));
+        f.write = [vec![PathBuf::from(wt), git.clone()], runs].concat();
+        f.lock = ["config", "hooks", "HEAD", "packed-refs", "refs/heads", "refs/tags", "info"].iter().map(|p| git.join(p)).collect();
+        f.unlock = vec![git.join("refs/heads/forge")];
+    } else {
+        f.write = vec![root.to_path_buf()];
+    }
+    f
+}
+
+/// The fenced command, or Err(None) when the fence is missing and the owner allowed unfenced agents, or Err(Some(why)).
+/// `relay`: an agent writing to a log file runs behind `forge-app relay` (pasta loses output when a socket is in its
+/// stdio chain); a caller that reads through its own pipes does not need it.
+fn fenced_launch(program: &str, args: &[String], env: &[(String, String)], cwd: &str, f: &crate::sandbox::Fence, relay: bool) -> std::result::Result<(String, Vec<String>), Option<String>> {
+    let settings = app_settings();
+    if let Err(why) = crate::sandbox::available() {
+        return if settings["allowUnfenced"] == true { Err(None) } else { Err(Some(format!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings (agents can then read your keys and reach the app's API)"))) };
+    }
+    let extra: Vec<String> = settings["sandboxHome"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    let (prog, wrapped) = crate::sandbox::wrap(program, args, env, Path::new(cwd), f, &extra);
+    if !relay {
+        return Ok((prog, wrapped));
+    }
+    let me = std::env::current_exe().map_err(|e| Some(format!("cannot find forge-app itself: {e}")))?;
+    Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat()))
+}
+
+/// Tells a forge CLI run where `forge-app wrap` is, so it fences every command the repository defines. Without the
+/// fence the run is refused, unless the owner allowed unfenced agents.
+pub fn wrap_env() -> Result<Vec<(String, String)>> {
+    if let Err(why) = crate::sandbox::available() {
+        if app_settings()["allowUnfenced"] == true {
+            return Ok(vec![]);
+        }
+        bail!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings");
+    }
+    let exe = std::env::current_exe()?;
+    Ok(vec![("FORGE_WRAP".to_string(), exe.to_string_lossy().into_owned())])
 }
 
 /// Environment for every agent process: runs land in the repo, the task's port and base, and git that cannot push anywhere.
@@ -922,7 +1029,7 @@ pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Resu
     }
     if let Some(cmd) = worktree_hook(root, "setup") {
         log(format!("● setup: {cmd}"));
-        let out = run_hook(&cmd, &wt, ws)?;
+        let out = run_hook(&cmd, &wt, ws, root)?;
         for line in out.lines().filter(|l| !l.trim().is_empty()).take(20) {
             log(format!("  {line}"));
         }
@@ -961,14 +1068,27 @@ fn task_name(wt: &Path) -> String {
     wt.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric()).collect()).unwrap_or_default()
 }
 
-fn run_hook(cmd: &str, wt: &Path, ws: &Workspace) -> Result<String> {
-    let out = std::process::Command::new("sh")
-        .args(["-c", cmd])
-        .current_dir(wt)
-        .env("FORGE_TASK", task_name(wt))
-        .env("FORGE_WORKTREE", wt)
-        .env("FORGE_DEV_PORT", ws.port.map(|p| p.to_string()).unwrap_or_default())
-        .output()?;
+/// A hook may run code from the repository (an `npm run` script an agent can edit), so it runs in the fence: it may
+/// write its worktree and reach the ports the owner allowed. A repository whose hooks need more (sponsypal-forge's calls
+/// `docker exec`, which no fence may have) sets the owner-only `worktree.fence: false` in forge.json.
+fn run_hook(cmd: &str, wt: &Path, ws: &Workspace, root: &Path) -> Result<String> {
+    let env = vec![
+        ("FORGE_TASK".to_string(), task_name(wt)),
+        ("FORGE_WORKTREE".to_string(), wt.to_string_lossy().into_owned()),
+        ("FORGE_DEV_PORT".to_string(), ws.port.map(|p| p.to_string()).unwrap_or_default()),
+    ];
+    let unfenced = read_json(&root.join("forge.json")).ok().is_some_and(|c| c["worktree"]["fence"] == false);
+    let (program, args, env) = if unfenced {
+        ("sh".to_string(), vec!["-c".to_string(), cmd.to_string()], env)
+    } else {
+        let fence = crate::sandbox::Fence { write: vec![wt.to_path_buf()], host_ports: crate::sandbox::allowed_ports(&app_settings()), ..Default::default() };
+        match fenced_launch("sh", &["-c".into(), cmd.into()], &env, &wt.to_string_lossy(), &fence, false) {
+            Ok((p, a)) => (p, a, vec![]),
+            Err(None) => ("sh".to_string(), vec!["-c".to_string(), cmd.to_string()], env),
+            Err(Some(why)) => bail!("{why}"),
+        }
+    };
+    let out = std::process::Command::new(program).args(args).current_dir(wt).envs(env).output()?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     if !out.status.success() {
         bail!("worktree hook failed ({}): {}", out.status, text.trim().chars().take(1500).collect::<String>());
@@ -1025,7 +1145,7 @@ pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: b
     stop_processes_in(Path::new(worktree));
     if let Some(cmd) = worktree_hook(root, "teardown") {
         if Path::new(worktree).is_dir() {
-            let _ = run_hook(&cmd, Path::new(worktree), &Workspace::default());
+            let _ = run_hook(&cmd, Path::new(worktree), &Workspace::default(), root);
         }
     }
     let _ = std::process::Command::new("git").args(["worktree", "remove", "--force", worktree]).current_dir(root).status();
@@ -1034,8 +1154,13 @@ pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: b
     let _ = std::process::Command::new("git").args(["worktree", "prune"]).current_dir(root).status();
 }
 
+/// TERM the whole group (a fenced agent keeps its runtime in forge's process group), then KILL whatever ignored it.
 fn unsafe_kill_group(pid: u32) {
     let _ = std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let _ = std::process::Command::new("kill").args(["-KILL", &format!("-{pid}")]).stderr(std::process::Stdio::null()).status();
+    });
 }
 
 #[derive(Default, Debug)]
@@ -1310,7 +1435,43 @@ mod tests {
         assert!(!wt.exists());
         assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged by owner override"));
 
-        write_json(&root.join("forge.json"), &json!({ "worktree": { "setup": "echo \"made $FORGE_TASK\" > hook.txt", "teardown": "echo \"gone $FORGE_TASK\" >> ../teardown.log" } })).unwrap();
+        // A fenced worker commits on its own branch but cannot touch the main repository's config, hooks or main.
+        if crate::sandbox::available().is_ok() {
+            let wsf = plan_worktree(&repo_s, "1795660999997-agent", "Fenced worker").unwrap();
+            create_worktree(&repo_s, &wsf, |_| {}).unwrap();
+            let wtf = PathBuf::from(wsf.worktree.clone().unwrap());
+            let fence = fence_for("agent", false, &repo_s, &wsf);
+            let git_dir = root.join(".git");
+            let script = format!(
+                "echo w > w.txt && git add w.txt && git -c user.email=t@t -c user.name=t commit -qm w && echo COMMITTED; \
+                 echo '[core]' >> {g}/config 2>/dev/null && echo WROTE-CONFIG; \
+                 echo evil > {g}/hooks/post-merge 2>/dev/null && echo WROTE-HOOK; \
+                 git update-ref refs/heads/main HEAD 2>/dev/null && echo MOVED-MAIN; true",
+                g = git_dir.display()
+            );
+            let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), script], &[], &wtf, &fence, &[]);
+            let out = std::process::Command::new(prog).args(args).current_dir(&wtf).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains("COMMITTED"), "the worker commits on its branch: {text}");
+            for leak in ["WROTE-CONFIG", "WROTE-HOOK", "MOVED-MAIN"] {
+                assert!(!text.contains(leak), "{leak}: {text}");
+            }
+            remove_worktree(&repo_s, &wtf.to_string_lossy(), wsf.branch.as_deref().unwrap(), true);
+        }
+
+        // A fenced setup hook writes its worktree but nothing outside it.
+        write_json(&root.join("forge.json"), &json!({ "worktree": { "setup": "echo inside > hook.txt; echo outside > ../escaped.txt; true" } })).unwrap();
+        let ws3 = plan_worktree(&repo_s, "1795660999998-agent", "Fenced hook").unwrap();
+        create_worktree(&repo_s, &ws3, |_| {}).unwrap();
+        let wt3 = PathBuf::from(ws3.worktree.clone().unwrap());
+        assert_eq!(std::fs::read_to_string(wt3.join("hook.txt")).unwrap().trim(), "inside");
+        if crate::sandbox::available().is_ok() {
+            assert!(!wt3.parent().unwrap().join("escaped.txt").exists(), "a fenced hook cannot write outside its worktree");
+        }
+        remove_worktree(&repo_s, &wt3.to_string_lossy(), ws3.branch.as_deref().unwrap(), true);
+
+        // The owner can run a repository's hooks unfenced (worktree.fence: false), as sponsypal-forge's docker hook needs.
+        write_json(&root.join("forge.json"), &json!({ "worktree": { "fence": false, "setup": "echo \"made $FORGE_TASK\" > hook.txt", "teardown": "echo \"gone $FORGE_TASK\" >> ../teardown.log" } })).unwrap();
         let ws2 = plan_worktree(&repo_s, "1795660999999-agent", "Throw away").unwrap();
         create_worktree(&repo_s, &ws2, |_| {}).unwrap();
         let wt2 = PathBuf::from(ws2.worktree.clone().unwrap());

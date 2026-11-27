@@ -68,7 +68,7 @@ export type ForgeConfig = {
   rules?: Record<string, unknown>;
   preset?: string;
   agent?: { instructions?: string };
-  worktree?: { setup?: string; teardown?: string; env?: Record<string, string>; copy?: string[] };
+  worktree?: { setup?: string; teardown?: string; env?: Record<string, string>; copy?: string[]; fence?: boolean };
 };
 
 type LegacyConfig = {
