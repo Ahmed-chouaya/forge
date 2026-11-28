@@ -1189,6 +1189,11 @@ pub fn agent_env_for(repo: &str, ws: &Workspace, kind: &str) -> Vec<(String, Str
         ("GIT_CONFIG_VALUE_0".into(), "forge-push-blocked".into()),
         ("GIT_CONFIG_KEY_1".into(), "url.forge-push-blocked:.pushInsteadOf".into()),
         ("GIT_CONFIG_VALUE_1".into(), "".into()),
+        // Agents' commits are forge's, never the owner's (~/.gitconfig stays readable; these win over any config).
+        ("GIT_AUTHOR_NAME".into(), "forge agent".into()),
+        ("GIT_AUTHOR_EMAIL".into(), "forge-agent@localhost".into()),
+        ("GIT_COMMITTER_NAME".into(), "forge agent".into()),
+        ("GIT_COMMITTER_EMAIL".into(), "forge-agent@localhost".into()),
     ];
     if let Some(port) = ws.port {
         env.push(("FORGE_DEV_PORT".into(), port.to_string()));
@@ -1696,6 +1701,38 @@ mod tests {
         let env = agent_env_for(work.to_str().unwrap(), &Workspace { port: Some(4321), ..Default::default() }, "agent");
         assert!(env.contains(&("E2E_PORT".into(), "4321".into())));
         assert_eq!(env.iter().filter(|(k, _)| k == "GIT_CONFIG_COUNT").count(), 1, "repo config cannot override the push block");
+    }
+
+    #[test]
+    fn a_fenced_workers_commits_carry_the_forge_identity_not_the_owners() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            return eprintln!("skipped: no bwrap or pasta");
+        }
+        let (home, forge_home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(home.path().join(".gitconfig"), "[user]\n\tname = Owner Person\n\temail = owner@example.com\n").unwrap();
+        let (old_home, old_forge) = (std::env::var_os("HOME"), std::env::var_os("FORGE_HOME"));
+        unsafe {
+            std::env::set_var("HOME", home.path());
+            std::env::set_var("FORGE_HOME", forge_home.path());
+        }
+        let work = dir.path().join("work");
+        git_in(dir.path(), &["init", "-q", work.to_str().unwrap()]);
+        let ws = Workspace { cwd: work.to_string_lossy().into_owned(), ..Default::default() };
+        let env = agent_env_for(&ws.cwd, &ws, "agent");
+        let fence = crate::sandbox::Fence { agent: true, write: vec![work.clone()], ..Default::default() };
+        let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "git commit -q --allow-empty -m w && git log -1 --format='%an <%ae>|%cn <%ce>'".into()], &env, &work, &fence, &[]);
+        let out = std::process::Command::new(prog).args(args).current_dir(&work).output().unwrap();
+        unsafe {
+            for (k, v) in [("HOME", old_home), ("FORGE_HOME", old_forge)] {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(text.trim(), "forge agent <forge-agent@localhost>|forge agent <forge-agent@localhost>", "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
