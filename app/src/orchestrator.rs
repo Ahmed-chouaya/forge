@@ -202,6 +202,11 @@ pub fn load_backlog(repo: &str) -> Backlog {
 
 fn with_backlog<T>(repo: &str, f: impl FnOnce(&mut Backlog) -> Result<T>) -> Result<T> {
     let _g = BACKLOGS.lock().unwrap_or_else(|e| e.into_inner());
+    let file = backlog_file(repo);
+    // Never write an empty backlog over one that failed to parse: that would lose every idea in it.
+    if file.exists() && read_json(&file).ok().and_then(|v| serde_json::from_value::<Backlog>(v).ok()).is_none() {
+        bail!("the backlog file ({}) could not be read; forge keeps it as it is: fix or move it", file.display());
+    }
     let mut b = load_backlog(repo);
     let out = f(&mut b)?;
     write_json(&backlog_file(repo), &serde_json::to_value(&b)?)?;
@@ -642,6 +647,19 @@ mod tests {
         let last = t.messages.last().unwrap();
         assert_ne!(last.text, "Done.");
         assert_eq!(last.cards[0].kind, "refused");
+    }
+
+    #[test]
+    fn an_unreadable_backlog_is_never_overwritten() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        std::fs::create_dir_all(backlog_file("/r").parent().unwrap()).unwrap();
+        std::fs::write(backlog_file("/r"), "{ \"items\": [ broken").unwrap();
+        let err = add_idea("/r", "Dark mode", "", None).unwrap_err().to_string();
+        assert!(err.contains("could not be read"), "{err}");
+        assert_eq!(std::fs::read_to_string(backlog_file("/r")).unwrap(), "{ \"items\": [ broken");
+        assert!(add_idea("/other", "First idea", "", None).is_ok(), "a repository with no backlog yet still gets one");
     }
 
     #[test]
