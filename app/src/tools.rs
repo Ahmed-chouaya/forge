@@ -312,6 +312,23 @@ pub async fn current_value(jobs: &SharedJobs, resolved: &str, kind: &str) -> Res
     Ok(if kind == "team" { value["team"].clone() } else { value })
 }
 
+/// Open proposals in a chat view (`orchestrator::view`): `current` holds the patched keys' values now, and `stale` is
+/// set as soon as they differ from what the proposal was made from, so the owner sees it before pressing Apply.
+pub async fn mark_open_proposals(jobs: &SharedJobs, v: &mut Value) {
+    let Some(messages) = v["messages"].as_array_mut() else { return };
+    for card in messages.iter_mut().flat_map(|m| m["cards"].as_array_mut().into_iter().flatten()) {
+        if card["kind"] != "proposal" || card["state"] != "open" {
+            continue;
+        }
+        let Some(resolved) = card["path"].as_str().and_then(|p| resolve_path(p).ok()) else { continue };
+        let Ok(kind) = proposal_target(&resolved) else { continue };
+        let keys: Vec<String> = card["patch"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
+        let Ok(current) = current_value(jobs, &resolved, kind).await else { continue };
+        card["current"] = Value::Object(keys.iter().map(|k| (k.clone(), current.get(k).cloned().unwrap_or(Value::Null))).collect());
+        card["stale"] = json!(card["base_hash"].as_str() != Some(base_hash(&current, &keys).as_str()));
+    }
+}
+
 fn tool_list() -> Value {
     let writes: Vec<String> = ALLOW.iter().map(|a| format!("- {} {} {}", a.method, a.pattern, a.doc)).collect();
     json!([
@@ -392,7 +409,13 @@ pub async fn mcp(axum::extract::State(jobs): axum::extract::State<SharedJobs>, h
                     // Forge shows every refusal itself, whatever the model says about it afterwards.
                     if let Some(thread) = &caller.thread {
                         let name = rpc["params"]["name"].as_str().unwrap_or("");
-                        let what = if name == "forge_api" { call_title(args) } else { name.to_string() };
+                        // The UI words these (web/src/ui/cardTitles.ts): "delegate Systms", "propose /api/repos/Systms/config".
+                        let what = match name {
+                            "forge_api" => call_title(args),
+                            "delegate" => format!("delegate {}", args["repo"].as_str().unwrap_or("")),
+                            "propose" => format!("propose {}", args["path"].as_str().unwrap_or("")),
+                            _ => name.to_string(),
+                        };
                         orchestrator::add_card(thread, Card::refused(&format!("Refused: {what}"), &e));
                     }
                     (e, true)
@@ -696,6 +719,37 @@ mod tests {
         assert!(propose_to("/api/repos/alpha/team", json!({ "brief": "b", "models": {} })).await.is_ok(), "a team's brief and models can be proposed");
         assert!(propose_to("/api/repos/alpha/team", json!({ "models": {} })).await.is_ok());
         assert!(propose_to("/api/repos/alpha/team", json!({ "brief": "b", "autoMerge": true })).await.unwrap_err().contains("only brief and models"));
+    }
+
+    #[tokio::test]
+    async fn an_open_proposal_turns_stale_as_soon_as_its_settings_change() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let repos = two_projects(home.path());
+        let jobs: SharedJobs = std::sync::Arc::new(crate::jobs::Jobs::default());
+        let thread = orchestrator::create_thread("hi", "", vec![]).unwrap().id;
+        let owner = Caller { thread: Some(thread.clone()), owner_turn: true, lead_repo: None };
+        propose(&jobs, &owner, &json!({ "path": "/api/repos/alpha/config", "patch": { "checks": [{ "name": "lint", "command": "true", "format": "exit" }] }, "why": "w" })).await.unwrap();
+        orchestrator::with_thread(&thread, |t| {
+            let cards = std::mem::take(&mut t.pending_cards);
+            t.messages[0].cards = cards;
+            Ok(())
+        })
+        .unwrap();
+        let shown = || async {
+            let mut v = orchestrator::view(&jobs, &orchestrator::load_thread(&thread).unwrap());
+            mark_open_proposals(&jobs, &mut v).await;
+            v["messages"][0]["cards"][0].clone()
+        };
+        let card = shown().await;
+        assert_eq!((card["stale"].clone(), card["current"]["checks"].clone()), (json!(false), json!([])), "{card}");
+        let file = std::path::Path::new(&repos[0]).join("forge.json");
+        let mut cfg = crate::store::read_json(&file).unwrap();
+        cfg["checks"] = json!([{ "name": "tests", "command": "true", "format": "exit" }]);
+        crate::store::write_json(&file, &cfg).unwrap();
+        let card = shown().await;
+        assert_eq!(card["stale"], true, "the owner changed the checks in Settings: {card}");
+        assert_eq!(card["current"]["checks"][0]["name"], "tests", "the card shows the value now: {card}");
     }
 
     #[tokio::test]

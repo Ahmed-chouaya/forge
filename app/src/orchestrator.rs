@@ -46,11 +46,14 @@ pub struct Card {
     /// open | applied | declined | stale
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// Action cards: when the call was made (a lead chat line links back to the chat whose call wrote it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
 impl Card {
     pub fn action(method: &str, path: &str, status: u16, title: &str) -> Card {
-        Card { id: crate::auth::random_hex(6), kind: "action".into(), title: title.into(), method: Some(method.into()), path: Some(path.into()), code: Some(status), ..Default::default() }
+        Card { id: crate::auth::random_hex(6), kind: "action".into(), title: title.into(), method: Some(method.into()), path: Some(path.into()), code: Some(status), at: Some(now_secs()), ..Default::default() }
     }
 
     pub fn refused(title: &str, why: &str) -> Card {
@@ -71,6 +74,9 @@ pub struct Message {
     pub files: Vec<Attachment>,
     #[serde(default)]
     pub cards: Vec<Card>,
+    /// A reply from a turn the owner did not start (it ran after helpers reported back): it could read but not act.
+    #[serde(default, rename = "helperTurn", skip_serializing_if = "std::ops::Not::not")]
+    pub helper_turn: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -233,7 +239,7 @@ pub fn create_thread(text: &str, model: &str, files: Vec<Attachment>) -> Result<
         bail!("write something first");
     }
     let id = format!("c{}{}", now_secs(), &crate::auth::random_hex(3));
-    let t = Thread { id: id.clone(), title: title_from(text), model: model.into(), created: now_secs(), messages: vec![Message { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, cards: vec![] }], job: None, answered_upto: Some(0), turn_upto: 0, session: None, runtime: String::new(), pending_cards: vec![], delegates: vec![], reported: vec![] };
+    let t = Thread { id: id.clone(), title: title_from(text), model: model.into(), created: now_secs(), messages: vec![Message { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, cards: vec![], helper_turn: false }], job: None, answered_upto: Some(0), turn_upto: 0, session: None, runtime: String::new(), pending_cards: vec![], delegates: vec![], reported: vec![] };
     let _g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     save_thread(&t)?;
     Ok(t)
@@ -244,7 +250,7 @@ pub fn owner_says(id: &str, text: &str, files: Vec<Attachment>) -> Result<()> {
         bail!("write something first");
     }
     with_thread(id, |t| {
-        t.messages.push(Message { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, cards: vec![] });
+        t.messages.push(Message { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, cards: vec![], helper_turn: false });
         Ok(())
     })
 }
@@ -360,6 +366,12 @@ pub fn add_card(thread: &str, card: Card) {
     });
 }
 
+/// The chat whose orchestrator messaged `repo`'s lead at about `at` (the lead chat links back to it).
+pub fn chat_that_messaged(repo: &str, at: i64) -> Option<(String, String)> {
+    let path = format!("/api/repos/{}/team/chat", repo_name(repo));
+    threads().into_iter().find(|t| t.messages.iter().flat_map(|m| m.cards.iter()).chain(t.pending_cards.iter()).any(|c| c.kind == "action" && c.path.as_deref() == Some(path.as_str()) && c.at.is_some_and(|x| (x - at).abs() <= 5))).map(|t| (t.id, t.title))
+}
+
 /// The thread holding a card, and the card.
 pub fn find_card(id: &str) -> Option<(String, Card)> {
     threads().into_iter().find_map(|t| t.messages.iter().flat_map(|m| m.cards.iter()).find(|c| c.id == id).map(|c| (t.id.clone(), c.clone())))
@@ -471,7 +483,7 @@ fn start_reply(jobs: &SharedJobs, t: &mut Thread) {
             // unanswered question stays in its prompt.
             t.answered_upto = Some(t.messages.len());
             t.session = None;
-            t.messages.push(Message { by: "forge".into(), text: format!("The orchestrator could not start: {e:#}"), at: now_secs(), files: vec![], cards: vec![] });
+            t.messages.push(Message { by: "forge".into(), text: format!("The orchestrator could not start: {e:#}"), at: now_secs(), files: vec![], cards: vec![], helper_turn: false });
         }
     }
 }
@@ -492,10 +504,10 @@ fn collect_reply(jobs: &SharedJobs, t: &mut Thread) {
         // Whatever the tools did still shows.
         let cards = std::mem::take(&mut t.pending_cards);
         if !cards.is_empty() {
-            t.messages.push(Message { by: "orchestrator".into(), text: "Done before the run stopped:".into(), at: now_secs(), files: vec![], cards });
+            t.messages.push(Message { by: "orchestrator".into(), text: "Done before the run stopped:".into(), at: now_secs(), files: vec![], cards, helper_turn: !job.owner_turn });
         }
         let why = job.lines.iter().rev().find(|l| !l.trim().is_empty()).cloned().unwrap_or_else(|| "the run failed".into());
-        t.messages.push(Message { by: "forge".into(), text: format!("The orchestrator could not answer: {why}. Write again, or pick another model."), at: now_secs(), files: vec![], cards: vec![] });
+        t.messages.push(Message { by: "forge".into(), text: format!("The orchestrator could not answer: {why}. Write again, or pick another model."), at: now_secs(), files: vec![], cards: vec![], helper_turn: false });
         return;
     }
     if job.session_id.is_some() {
@@ -507,7 +519,7 @@ fn collect_reply(jobs: &SharedJobs, t: &mut Thread) {
     if text.is_empty() {
         text = if cards.iter().any(|c| c.kind == "refused") { "Some of what I tried was refused:" } else { "Done." }.into();
     }
-    t.messages.push(Message { by: "orchestrator".into(), text, at: now_secs(), files: vec![], cards });
+    t.messages.push(Message { by: "orchestrator".into(), text, at: now_secs(), files: vec![], cards, helper_turn: !job.owner_turn });
 }
 
 fn collect_research(jobs: &SharedJobs) {
@@ -554,7 +566,7 @@ fn report_delegates(jobs: &SharedJobs, t: &mut Thread) {
             Some(i) => Card { kind: "researched".into(), repo: job.repo.clone(), idea: Some(i.id.clone()), title: i.title.clone(), ..Default::default() },
             None => Card { id: job.id.clone(), kind: "delegate".into(), repo: job.repo.clone(), title: job.title.clone(), note: job.model.clone().unwrap_or_default(), state: Some(format!("{:?}", job.status).to_lowercase()), ..Default::default() },
         };
-        t.messages.push(Message { by: "delegate".into(), text, at: now_secs(), files: vec![], cards: vec![card] });
+        t.messages.push(Message { by: "delegate".into(), text, at: now_secs(), files: vec![], cards: vec![card], helper_turn: false });
         t.reported.push(job.id.clone());
         if job.worktree.is_some() {
             let _ = jobs.discard(&job.id);
@@ -619,8 +631,11 @@ pub fn view(jobs: &SharedJobs, t: &Thread) -> Value {
         }
     }
     let live = t.job.as_deref().and_then(|j| jobs.job(j));
-    v["busy"] = json!(live.as_ref().is_some_and(|j| j.status == Status::Running) || t.due());
+    // Helpers still running show as cards until their result arrives; they keep the chat busy.
+    let helpers: Vec<Value> = t.delegates.iter().filter_map(|d| jobs.job(d)).filter(|j| j.status == Status::Running).map(|j| json!({ "id": j.id, "title": j.title, "repoName": repo_name(&j.repo), "repoId": list_repos().iter().position(|r| r == &j.repo), "model": j.model, "last": j.lines.last() })).collect();
+    v["busy"] = json!(live.as_ref().is_some_and(|j| j.status == Status::Running) || t.due() || !helpers.is_empty());
     v["last"] = json!(live.and_then(|j| j.lines.last().cloned()));
+    v["helpers"] = json!(helpers);
     v
 }
 
@@ -636,7 +651,7 @@ mod tests {
 
     #[test]
     fn owner_messages_after_the_last_turn_are_due() {
-        let msg = |by: &str| Message { by: by.into(), text: "x".into(), at: 0, files: vec![], cards: vec![] };
+        let msg = |by: &str| Message { by: by.into(), text: "x".into(), at: 0, files: vec![], cards: vec![], helper_turn: false };
         let mut t = Thread { id: "c1".into(), title: "t".into(), model: String::new(), created: 0, messages: vec![msg("owner")], job: None, answered_upto: Some(0), turn_upto: 0, session: None, runtime: String::new(), pending_cards: vec![], delegates: vec![], reported: vec![] };
         assert!(t.due());
         // A turn covered message 1; the owner wrote message 2 while it ran; the reply is appended after it.
@@ -699,6 +714,35 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_from_a_turn_the_owner_did_not_start_is_marked() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        for (id, owner) in [("1-orchestrator", true), ("2-orchestrator", false)] {
+            jobs.put(serde_json::from_value(json!({ "id": id, "repo": "/r", "kind": "orchestrator", "title": "t", "status": "ok", "started": 0, "ended": 1, "result": "I messaged the lead.", "ownerTurn": owner })).unwrap());
+            let mut t: Thread = serde_json::from_value(json!({ "id": "c1", "title": "t", "created": 0, "job": id, "messages": [{ "by": "owner", "text": "hi", "at": 0 }] })).unwrap();
+            collect_reply(&jobs, &mut t);
+            let reply = serde_json::to_value(t.messages.last().unwrap()).unwrap();
+            assert_eq!(reply["helperTurn"].as_bool().unwrap_or(false), !owner, "{id}: {reply}");
+        }
+    }
+
+    #[test]
+    fn running_helpers_show_and_keep_the_chat_busy() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        jobs.put(serde_json::from_value(json!({ "id": "h1", "repo": "/r", "kind": "research", "title": "Helper: README", "status": "running", "started": 0, "ended": null })).unwrap());
+        jobs.put(serde_json::from_value(json!({ "id": "h2", "repo": "/r", "kind": "research", "title": "Helper: done", "status": "ok", "started": 0, "ended": 1 })).unwrap());
+        let t: Thread = serde_json::from_value(json!({ "id": "c1", "title": "t", "created": 0, "answeredUpto": 1, "messages": [{ "by": "owner", "text": "hi", "at": 0 }], "delegates": ["h1", "h2"], "answered_upto": 1 })).unwrap();
+        let v = view(&jobs, &t);
+        assert_eq!(v["busy"], true, "{v}");
+        assert_eq!(v["helpers"].as_array().unwrap().iter().map(|h| h["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Helper: README"]);
+    }
+
+    #[test]
     fn a_reply_running_during_the_upgrade_is_not_answered_twice() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
@@ -708,7 +752,7 @@ mod tests {
         let mut t = load_thread("c1").unwrap();
         // The running reply ends the way collect_reply ends it.
         t.answered_upto = Some(t.turn_upto.min(t.messages.len()));
-        t.messages.push(Message { by: "orchestrator".into(), text: "hello".into(), at: 1, files: vec![], cards: vec![] });
+        t.messages.push(Message { by: "orchestrator".into(), text: "hello".into(), at: 1, files: vec![], cards: vec![], helper_turn: false });
         assert!(!t.due(), "the owner's message was answered by the reply that was running");
     }
 }

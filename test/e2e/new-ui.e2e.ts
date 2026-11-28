@@ -27,7 +27,8 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, what: s
 }
 
 // One project with a team, a lead chat holding an orchestrator message and a helper result, and an orchestrator chat
-// holding an action card, a helper card and message, and proposals in every state (applied, stale, declined, open).
+// holding an action card, a helper card and message, proposals in every state (applied, stale, declined, open, and an
+// open one that loosens the rules), and the reply of the turn the helper's result started (its calls refused).
 let made: Promise<{ chat: string; repo: number }> | undefined;
 function arrange(request: Request, base: string) {
   made ??= (async () => {
@@ -48,15 +49,15 @@ function arrange(request: Request, base: string) {
     expect(started.status).toBe(200);
     const chat = ((await started.json()) as { id: string }).id;
     const read = async () => (await (await request.get(`${base}/api/chats/${encodeURIComponent(chat)}`)).json()) as Chat;
-    // After the helper, a second turn the owner did not start runs the same script: wait for it, then use the first four proposals.
+    // After the helper, a second turn the owner did not start runs the same script: wait for it, then use the first five proposals.
     const c = await until(read, (t) => !t.busy && t.messages.filter((m) => m.by === 'orchestrator').length >= 2, 'the turn after the helper');
-    const proposals = c.messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 4);
-    expect(proposals.length).toBe(4);
+    const proposals = c.messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 5);
+    expect(proposals.length).toBe(5);
     const decide = (card: Card | undefined, decision: string) => request.post(`${base}/api/proposals/${encodeURIComponent(card!.id!)}`, { json: { decision }, headers });
     expect((await decide(proposals[0], 'apply')).status).toBe(200);
     expect((await decide(proposals[1], 'apply')).status).toBe(409);
     expect((await decide(proposals[2], 'decline')).status).toBe(200);
-    expect((await read()).messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 4).map((k) => k.state ?? 'open')).toEqual(['applied', 'stale', 'declined', 'open']);
+    expect((await read()).messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 5).map((k) => k.state ?? 'open')).toEqual(['applied', 'stale', 'declined', 'open', 'open']);
     await until(team, (t) => t.some((m) => m.by === 'orchestrator') && t.at(-1)?.by === 'lead', 'the lead to answer the orchestrator');
     for (const who of ['orch', 'lead']) rmSync(new URL(`fake/tmp-${who}-${name}.json`, import.meta.url));
     return { chat, repo };
@@ -80,7 +81,8 @@ function measure({ sel, has, up }: Find): string[] {
   if (r.left < -0.5 || r.right > innerWidth + 0.5) problems.push(`${name(el)} is outside the viewport (${Math.round(r.left)}..${Math.round(r.right)} of ${innerWidth})`);
   let box = el.parentElement;
   while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
-  if (box) {
+  // A modal dialog sits in the top layer, whatever box its element is in.
+  if (box && el.tagName !== 'DIALOG') {
     const b = box.getBoundingClientRect();
     if (r.left < b.left - 0.5 || r.right > b.right + 0.5) problems.push(`${name(el)} sticks out of its scroll box`);
     if (r.height <= b.height && (r.top < b.top - 0.5 || r.bottom > b.bottom + 0.5)) problems.push(`${name(el)} is cut by its scroll box`);
@@ -100,6 +102,25 @@ function measure({ sel, has, up }: Find): string[] {
   }
   el.scrollIntoView({ block: 'center' });
   return problems;
+}
+
+// Every Send button on the page is whole and clickable: nothing covers it and it does not stick out of its composer.
+function sendFits(): string[] {
+  return [...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Send').flatMap((b) => {
+    b.scrollIntoView({ block: 'nearest' });
+    const r = b.getBoundingClientRect();
+    let box = b.parentElement!;
+    while (!box.querySelector('textarea')) box = box.parentElement!;
+    const c = box.getBoundingClientRect();
+    // A disabled button has pointer-events: none, which elementFromPoint would look through.
+    b.style.pointerEvents = 'auto';
+    const hit = document.elementFromPoint(r.right - 2, r.top + r.height / 2);
+    b.style.pointerEvents = '';
+    return [
+      ...(r.right > c.right + 0.5 || r.right > innerWidth ? [`Send sticks out (${Math.round(r.right)} > ${Math.round(c.right)})`] : []),
+      ...(!hit || !b.contains(hit) ? ['Send is covered at its right edge'] : []),
+    ];
+  });
 }
 
 async function axe(run: (src: string) => Promise<unknown>): Promise<Violation[]> {
@@ -135,8 +156,32 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       // Only an open proposal keeps the spark edge on its "+" box.
       const sparkEdges = await browser.evaluate(() => [...document.querySelectorAll('section')].filter((s) => s.textContent?.includes('Proposed change') && /Applied|Declined|Stale/.test(s.textContent)).map((s) => s.querySelectorAll('pre[class*="border-spark"]').length));
       expect(sparkEdges).toEqual([0, 0, 0]);
+      // A decided proposal (here one Apply found stale) offers no buttons.
+      await expect(screen.getByRole('region', { name: /, Stale, / }).getByRole('button', { name: /^Decline:/ })).toHaveCount(0);
       await check('helper-card', { sel: 'section', has: ['Read-only helper in'] });
       await check('helper-message', { sel: 'span', has: ['Helper (read-only)'], up: 1 });
+      // The helper's message does not repeat the heading its card shows.
+      await expect(screen.getByText(/Helper: README \(done\):/)).toHaveCount(0);
+      // Proposals read in plain words; the raw JSON waits behind "Show the exact change".
+      await expect(screen.getByText(/Add a verifier named format that runs/).first()).toBeVisible();
+      await expect(screen.getByRole('button', { name: /^Apply: Change the verifiers of/ })).toHaveCount(1);
+      // The reply of the turn the helper started says so, and its refusals come before its words.
+      await check('helper-turn', { sel: 'div', has: ['Started when the helpers finished', 'Forge refused'], up: 0 });
+      const order = await browser.evaluate(() => {
+        const turn = [...document.querySelectorAll('div')].filter((d) => d.textContent?.startsWith('Orchestrator') && d.textContent.includes('Started when the helpers finished')).at(-1);
+        const text = turn?.textContent ?? '';
+        return { refused: text.indexOf('Forge refused'), words: text.indexOf('I messaged the lead') };
+      });
+      expect(order.refused > 0 && order.refused < order.words).toBe(true);
+      await expect(screen.getByText('Not done: the orchestrator can only act in a reply to your own message. Ask it again.').first()).toBeVisible();
+      await expect(screen.getByRole('region', { name: /Start a read-only helper in forge-e2e-ui-/ }).first()).toBeVisible();
+      // Apply on a proposal that turns a rule off asks first.
+      await screen.getByRole('button', { name: /^Apply: Change the ratchet of/ }).click();
+      await expect(screen.getByRole('dialog').getByText('Turn off the ratchet')).toBeVisible();
+      await check('proposal-loosen-dialog', { sel: 'dialog[open]', has: [] });
+      await screen.getByRole('dialog').getByRole('button', { name: 'Keep the rules' }).click();
+      await expect(screen.getByRole('dialog')).toHaveCount(0);
+      expect(await browser.evaluate(sendFits)).toEqual([]);
 
       await app.open(`/#/r/${repo}/team`);
       await expect(screen.getByText(/^Orchestrator, /)).toBeVisible({ timeout: 30_000 });
@@ -146,6 +191,10 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       const glyphs = await browser.evaluate(() => [...document.querySelectorAll('span')].filter((s) => /^(Orchestrator|Helper \(read-only\)), /.test(s.textContent ?? '')).map((s) => s.querySelector('[role=img]') !== null));
       expect(glyphs.length > 0 && glyphs.every(Boolean)).toBe(true);
       expect(report['lead-chat-orchestrator']!.violations.map((v) => v.id)).not.toContain('scrollable-region-focusable');
+      // Parity with the main chat: the helper result has its card and log link, the orchestrator line links to its chat.
+      await expect(screen.getByRole('region', { name: /Read-only helper in .*Helper: README/ }).first()).toBeVisible();
+      await expect(screen.getByRole('link', { name: /^From the chat: Get the hello project/ }).first()).toBeVisible();
+      expect(await browser.evaluate(sendFits)).toEqual([]);
 
       const menu = async () => { if (width < 768) await screen.getByRole('button', { name: 'Menu' }).click(); };
       await app.open('/');
@@ -156,10 +205,22 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       await check('stop-dialog', { sel: 'dialog[open]', has: [] });
       await screen.getByRole('checkbox', { name: 'Also stop the agents running now' }).check();
       await screen.getByRole('dialog').getByRole('button', { name: 'Stop everything' }).click();
-      // The stopped state is a Banner with Start again as its action.
+      if (width < 768) await screen.getByRole('button', { name: 'Close' }).click();
+      // The stopped state is a Banner at the top of every page (menu closed on a phone) with Start again as its action,
+      // and it says how many agents the stop cancelled.
       await expect(screen.getByRole('status').filter({ hasText: 'Stopped' }).getByRole('button', { name: 'Start again' })).toBeVisible({ timeout: 10_000 });
+      await expect(screen.getByRole('status').filter({ hasText: /cancelled \d+ running agent|No running agent was cancelled/ })).toBeVisible();
       await check('stopped', { sel: '[role=status]', has: ['Stopped'], up: 1 });
+      await app.open(`/#/r/${repo}/team`);
+      await expect(screen.getByRole('status').filter({ hasText: 'Stopped' })).toBeVisible({ timeout: 10_000 });
+      await expect(screen.getByText('Workers wait: everything is stopped.')).toBeVisible();
+      await check('stopped-team', { sel: '[role=status]', has: ['Stopped'], up: 1 });
+      // Start again restarts every automation and merge, so it asks first.
       await screen.getByRole('button', { name: 'Start again' }).click();
+      await expect(screen.getByRole('dialog').getByText(/automations/)).toBeVisible();
+      await check('start-again-dialog', { sel: 'dialog[open]', has: [] });
+      await screen.getByRole('dialog').getByRole('button', { name: 'Start again' }).click();
+      await expect(screen.getByRole('status').filter({ hasText: 'Stopped' })).toHaveCount(0, { timeout: 10_000 });
       await menu();
       await expect(screen.getByRole('button', { name: 'Stop everything' })).toBeVisible({ timeout: 10_000 });
 

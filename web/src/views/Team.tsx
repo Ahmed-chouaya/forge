@@ -10,6 +10,9 @@ import { ago } from "../ui/format"
 import { PendingChips, SentChips } from "../ui/AttachmentChips"
 import { FileLinks, Markdown } from "../ui/Markdown"
 import { ModelPicker } from "../ui/ModelPicker"
+import { helperBody } from "../ui/cardTitles"
+import { useStopped } from "../ui/useStopped"
+import { HelperCard } from "./Chat"
 import type { RepoProps } from "./RepoView"
 
 const columns: { title: string; statuses: TeamTask["status"][]; tone?: "danger" }[] = [
@@ -77,7 +80,11 @@ export function TeamSetup({ repoId, reload }: { repoId: number; reload: () => vo
 
 const AUTHORS: Record<string, string> = { lead: "Lead", orchestrator: "Orchestrator", delegate: "Helper (read-only)" }
 
-function Said({ by, at, text, files }: { by: string; at: number; text: string; files?: TeamT["chat"][number]["files"] }) {
+type Line = TeamT["chat"][number]
+
+// A line of the lead chat or a decision thread. In the lead chat (`repo` given) a helper result has its card and log
+// link, and an orchestrator line links to the chat it came from, as in the main chat.
+function Said({ by, at, text, files, job, fromChat, repo }: Line & { repo?: { id: number; name: string } }) {
   if (by === "owner") {
     return (
       <div className="grid justify-items-end gap-2">
@@ -87,8 +94,10 @@ function Said({ by, at, text, files }: { by: string; at: number; text: string; f
     )
   }
   return (
-    <ChatMessage from="agent" author={`${AUTHORS[by] ?? "Forge"}, ${ago(at)}`} glyph={AUTHORS[by] ? "done" : undefined}>
-      {text && <Markdown text={text} />}
+    <ChatMessage from="agent" author={`${AUTHORS[by] ?? "Forge"}, ${ago(at)}`} glyph={!AUTHORS[by] ? undefined : job && job.state !== "ok" ? "stuck" : "done"}>
+      {text && <Markdown text={job ? helperBody(text) : text} />}
+      {job && repo && <HelperCard id={job.id} title={job.title} repoName={repo.name} repoId={repo.id} state={job.state} />}
+      {fromChat && <a className="text-label text-flame hover:underline [overflow-wrap:anywhere]" href={href.chat(fromChat.id)}>From the chat: {fromChat.title}</a>}
       <SentChips files={files ?? []} />
     </ChatMessage>
   )
@@ -146,6 +155,7 @@ function LeadChat({ repoId, team, lit, reload }: { repoId: number; team: TeamT; 
   const { error, act } = useAct(reload)
   const att = useAttachments()
   const chat = team.chat ?? []
+  const repo = { id: repoId, name: team.repo.split("/").filter(Boolean).at(-1) ?? team.repo }
   const typing = team.leadTyping || chat.at(-1)?.by === "owner"
   const box = useScrollToEnd<HTMLDivElement>(`${chat.length}-${typing}`)
   const [sending, setSending] = useState(false)
@@ -164,13 +174,14 @@ function LeadChat({ repoId, team, lit, reload }: { repoId: number; team: TeamT; 
     await put(`/api/repos/${repoId}/team`, { models: { ...(fresh.team?.models ?? team.models), lead } })
   })
   return (
-    <section aria-label="Talk to the lead" className="grid gap-3">
+    <section aria-label="Talk to the lead" className="grid min-w-0 gap-3">
       <div ref={box} tabIndex={0} role="region" aria-label="Lead chat history" className="grid max-h-[28rem] gap-4 overflow-y-auto">
         {chat.length === 0 ? (
           <p className="text-muted">Ask the lead anything, or tell it what to add, change or drop. It answers from the code and the plan, and changes the board itself. It never edits code: workers do.</p>
         ) : (
-          <ChatThread label="Chat with the lead">{chat.map((m, i) => <Said key={i} {...m} />)}</ChatThread>
+          <ChatThread label="Chat with the lead">{chat.map((m, i) => <Said key={i} {...m} repo={repo} />)}</ChatThread>
         )}
+        {(team.helpers ?? []).map((h) => <HelperCard key={h.id} id={h.id} title={h.title} repoName={repo.name} repoId={repoId} state="running" last={h.last} />)}
         {typing && <p role="status" className="text-label text-spark">The lead is replying…</p>}
       </div>
       <Composer
@@ -451,6 +462,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
   const data = usePoll(() => api<{ team: TeamT | null }>(`/api/repos/${repo.id}/team`), 3000, `team-${repo.id}`)
   const reload = () => { void data.reload(); reloadRepo() }
   const { error, act } = useAct(reload)
+  const stopped = useStopped()
   const team = data.data?.team
   if (data.data && !team) return <TeamSetup repoId={repo.id} reload={reload} />
   if (!team) return <ErrorNote error={data.error} />
@@ -497,8 +509,9 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
             {team.running ? (
               <Button variant="secondary" size="sm" onClick={() => void act(() => put(`/api/repos/${repo.id}/team`, { running: false }))}>Pause team</Button>
             ) : (
-              <Button size="sm" onClick={() => void act(() => put(`/api/repos/${repo.id}/team`, { running: true }))}>{team.done ? "Keep improving" : "Start team"}</Button>
+              <Button size="sm" lit={!stopped} onClick={() => void act(() => put(`/api/repos/${repo.id}/team`, { running: true }))}>{team.done ? "Keep improving" : "Start team"}</Button>
             )}
+            {stopped && <span className="self-center text-label text-spark">Workers wait: everything is stopped.</span>}
             <Button variant="ghost" size="sm" disabled={Boolean(team.leadJob) || team.reportRequested} onClick={() => void act(() => post(`/api/repos/${repo.id}/team/meeting`, {}))}>{team.reportRequested ? "Report requested…" : team.leadJob ? "The lead is writing…" : "Ask for a report"}</Button>
           </span>
         </div>

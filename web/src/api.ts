@@ -161,7 +161,15 @@ export type TeamTask = {
   finished: number | null
 }
 export type Attachment = { id: string; name: string; mime: string; size: number }
-export type Said = { by: "owner" | "lead" | "forge"; text: string; at: number; files?: Attachment[] }
+export type Said = {
+  by: "owner" | "lead" | "forge" | "orchestrator" | "delegate"
+  text: string
+  at: number
+  files?: Attachment[]
+  // Lead chat: a helper result's job, and the orchestrator chat a line came from.
+  job?: { id: string; title: string; state: string; model: string | null }
+  fromChat?: { id: string; title: string }
+}
 export type Decision = { id: string; question: string; why: string; options: string[]; answer: string | null; asked: number; answered: number | null; thread: Said[] }
 export type Note = { at: number; text: string; job: string | null }
 export type LiveJob = { status: Job["status"]; model: string | null; title: string; kind: string; last: string | null; started: number; ended: number | null }
@@ -189,6 +197,7 @@ export type Team = {
   waitingFor: string[]
   chat: Said[]
   leadTyping: boolean
+  helpers?: { id: string; title: string; model: string | null; last: string | null }[]
   reportRequested: boolean
   keys: KeyNeed[]
 }
@@ -217,7 +226,11 @@ export type ChatCard = {
   patch?: Record<string, unknown>
   before?: Record<string, unknown>
   state?: string
+  // Open proposals: the patched keys' values now, and whether they changed since it was proposed.
+  current?: Record<string, unknown>
+  stale?: boolean
 }
-export type ChatMessage = { by: "owner" | "orchestrator" | "forge" | "delegate"; text: string; at: number; cards: ChatCard[]; files?: Attachment[] }
-export type Chat = { id: string; title: string; model: string; created: number; messages: ChatMessage[]; busy: boolean; last: string | null }
+export type ChatMessage = { by: "owner" | "orchestrator" | "forge" | "delegate"; text: string; at: number; cards: ChatCard[]; files?: Attachment[]; helperTurn?: boolean }
+export type RunningHelper = { id: string; title: string; repoName: string; repoId: number | null; model: string | null; last: string | null }
+export type Chat = { id: string; title: string; model: string; created: number; messages: ChatMessage[]; busy: boolean; last: string | null; helpers?: RunningHelper[] }
 export type ChatSummary = { id: string; title: string; updated: number; busy: boolean }

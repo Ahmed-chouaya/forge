@@ -30,6 +30,7 @@ test('stop everything holds every team until the owner starts again', async ({ a
   expect(b.team?.tasks.length).toBe(0);
 
   await screen.getByRole('button', { name: 'Start again' }).click();
+  await screen.getByRole('dialog').getByRole('button', { name: 'Start again' }).click();
   await expect(screen.getByRole('button', { name: 'Stop everything' })).toBeVisible({ timeout: 10_000 });
   for (let i = 0; i < 30 && !b.team?.tasks.length; i++) {
     await new Promise((r) => setTimeout(r, 1000));

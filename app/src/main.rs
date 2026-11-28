@@ -243,6 +243,38 @@ mod file_tests {
         (home, proj)
     }
 
+    #[test]
+    fn the_lead_chat_links_helper_results_and_the_chat_an_orchestrator_line_came_from() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, proj) = home_with_project();
+        let root = proj.to_string_lossy().into_owned();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        jobs.put(serde_json::from_value(json!({ "id": "h1", "repo": root, "kind": "research", "title": "Helper: README", "status": "ok", "started": 0, "ended": 1 })).unwrap());
+        jobs.put(serde_json::from_value(json!({ "id": "h2", "repo": root, "kind": "research", "title": "Helper: tests", "status": "running", "started": 0, "ended": null })).unwrap());
+        let thread = orchestrator::create_thread("move the project", "", vec![]).unwrap();
+        let card = orchestrator::Card::action("POST", "/api/repos/proj/team/chat", 200, "POST /api/repos/proj/team/chat");
+        let at = card.at.unwrap();
+        orchestrator::with_thread(&thread.id, |t| {
+            t.messages[0].cards.push(card);
+            Ok(())
+        })
+        .unwrap();
+        team::create(&root, "a brief that is long enough to be accepted", team::Models::default(), false).unwrap();
+        let t = team::with_team(&root, |t| {
+            t.chat.push(team::Said { by: "orchestrator".into(), text: "Plan the hello file.".into(), at, files: vec![] });
+            t.chat.push(team::Said { by: "delegate".into(), text: "Helper: README (done):\n\nIt says hi.".into(), at, files: vec![] });
+            t.chat_delegates = vec!["h1".into(), "h2".into()];
+            t.chat_reported = vec!["h1".into()];
+            Ok(t.clone())
+        })
+        .unwrap();
+        let mut v = team::view(&jobs, &t);
+        lead_chat_links(&jobs, &t, &mut v);
+        assert_eq!(v["chat"][0]["fromChat"]["id"], thread.id.as_str(), "{v}");
+        assert_eq!((v["chat"][1]["job"]["id"].clone(), v["chat"][1]["job"]["state"].clone()), (json!("h1"), json!("ok")), "{}", v["chat"]);
+        assert_eq!(v["helpers"].as_array().unwrap().iter().map(|h| h["id"].clone()).collect::<Vec<_>>(), [json!("h2")]);
+    }
+
     #[tokio::test]
     async fn a_stale_proposal_never_writes() {
         let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -886,9 +918,36 @@ async fn create_project(Json(body): Json<NewProject>) -> ApiResult {
 async fn get_team(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize>) -> ApiResult {
     let root = root_str(&repo(id)?);
     Ok(Json(match team::load(&root) {
-        Some(t) => json!({ "team": team::view(&jobs, &t) }),
+        Some(t) => {
+            let mut v = team::view(&jobs, &t);
+            lead_chat_links(&jobs, &t, &mut v);
+            json!({ "team": v })
+        }
         None => json!({ "team": null }),
     }))
+}
+
+/// The lead chat as the Team page shows it, like the main chat: a helper's result names its job (card and log link),
+/// an orchestrator line names the chat it came from, and helpers still running are listed.
+fn lead_chat_links(jobs: &SharedJobs, t: &team::Team, v: &mut Value) {
+    // Results were pushed in the order they were reported, and the chat keeps only its newest lines: match from the end.
+    let mut reported = t.chat_reported.iter().rev();
+    for (i, said) in t.chat.iter().enumerate().rev() {
+        match said.by.as_str() {
+            "delegate" => {
+                if let Some(j) = reported.next().and_then(|id| jobs.job(id)).filter(|j| said.text.starts_with(&format!("{} (", j.title))) {
+                    v["chat"][i]["job"] = json!({ "id": j.id, "title": j.title, "state": format!("{:?}", j.status).to_lowercase(), "model": j.model });
+                }
+            }
+            "orchestrator" => {
+                if let Some((id, title)) = orchestrator::chat_that_messaged(&t.repo, said.at) {
+                    v["chat"][i]["fromChat"] = json!({ "id": id, "title": title });
+                }
+            }
+            _ => {}
+        }
+    }
+    v["helpers"] = json!(t.chat_delegates.iter().filter_map(|d| jobs.job(d)).filter(|j| j.status == jobs::Status::Running).map(|j| json!({ "id": j.id, "title": j.title, "model": j.model, "last": j.lines.last() })).collect::<Vec<_>>());
 }
 
 #[derive(Deserialize)]
@@ -1039,8 +1098,8 @@ fn attachments(ids: &[String]) -> Result<Vec<team::Attachment>, ApiError> {
     ids.iter().map(|f| team::find_upload(f).ok_or(ApiError(StatusCode::BAD_REQUEST, format!("unknown attachment {f}: upload it again")))).collect()
 }
 
-async fn list_threads() -> ApiResult {
-    let list: Vec<Value> = orchestrator::threads().iter().map(|t| json!({ "id": t.id, "title": t.title, "updated": t.messages.last().map(|m| m.at).unwrap_or(t.created), "busy": t.job.is_some() || t.due() })).collect();
+async fn list_threads(State(jobs): State<SharedJobs>) -> ApiResult {
+    let list: Vec<Value> = orchestrator::threads().iter().map(|t| json!({ "id": t.id, "title": t.title, "updated": t.messages.last().map(|m| m.at).unwrap_or(t.created), "busy": t.job.is_some() || t.due() || t.running_delegates(&jobs) > 0 })).collect();
     Ok(Json(json!(list)))
 }
 
@@ -1061,7 +1120,9 @@ async fn create_thread(Json(body): Json<NewThread>) -> ApiResult {
 
 async fn get_thread(State(jobs): State<SharedJobs>, UrlPath(tid): UrlPath<String>) -> ApiResult {
     let t = orchestrator::load_thread(&tid).ok_or(ApiError(StatusCode::NOT_FOUND, "that chat does not exist".into()))?;
-    Ok(Json(orchestrator::view(&jobs, &t)))
+    let mut v = orchestrator::view(&jobs, &t);
+    tools::mark_open_proposals(&jobs, &mut v).await;
+    Ok(Json(v))
 }
 
 async fn thread_message(UrlPath(tid): UrlPath<String>, Json(body): Json<ChatMessage>) -> ApiResult {
@@ -1116,7 +1177,7 @@ async fn thread_act(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath
     };
     let note = if caller.is_some() { note.replacen("You chose", "The orchestrator chose", 1).replacen("You dropped", "The orchestrator dropped", 1) } else { note };
     orchestrator::with_thread(&tid, |t| {
-        t.messages.push(orchestrator::Message { by: "forge".into(), text: note.clone(), at: store::now_secs(), files: vec![], cards: card.into_iter().collect() });
+        t.messages.push(orchestrator::Message { by: "forge".into(), text: note.clone(), at: store::now_secs(), files: vec![], cards: card.into_iter().collect(), helper_turn: false });
         Ok(())
     })?;
     Ok(Json(json!({ "ok": true })))
