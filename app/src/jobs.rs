@@ -345,8 +345,13 @@ impl Jobs {
         if let Ok(entries) = std::fs::read_dir(jobs_dir()) {
             for entry in entries.flatten() {
                 if let Ok(mut job) = read_json(&entry.path()).and_then(|v| serde_json::from_value::<Job>(v).map_err(Into::into)) {
-                    if job.status == Status::Running && job.pid.is_none() {
+                    if job.status == Status::Running && job.pid.is_none() && log_path(&job.id, "out").exists() {
+                        // forge died between starting the agent and saving its pid: find it by the log it writes to.
+                        job.pid = pid_writing_to(&log_path(&job.id, "out"));
+                    }
+                    if job.status == Status::Running && job.pid.is_none() && !log_path(&job.id, "out").exists() {
                         // forge died while it set this job up: not the agent's failure (a team redoes it, no try spent).
+                        let _ = std::fs::remove_file(token_file(&job.id));
                         job.status = Status::Cancelled;
                         job.ended = Some(now_secs());
                         job.lines.push("[forge-app restarted before this job's agent started]".into());
@@ -364,8 +369,15 @@ impl Jobs {
             jobs.persist(id);
         }
         crate::team::spare_cancelled(&never_started);
-        let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running).cloned().collect();
+        // A job cancelled with its pid whose follow never finished (forge died within seconds of the stop) is followed
+        // to its end too, so its process, logs and token file are cleaned up; its status stays Cancelled.
+        let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running || (j.status == Status::Cancelled && j.pid.is_some() && log_path(&j.id, "out").exists())).cloned().collect();
         for job in resume {
+            if job.status == Status::Cancelled {
+                if let Some(pid) = job.pid.filter(|p| pid_alive(*p)) {
+                    unsafe_kill_group(pid);
+                }
+            }
             jobs.update(&job.id, |j| {
                 j.lines.truncate(j.pre_lines);
                 j.lines.push("[forge-app restarted: following this job again]".into());
@@ -500,25 +512,23 @@ impl Jobs {
         self.jobs.lock().unwrap().get(id).map(|j| j.repo.clone())
     }
 
+    /// Decided under the jobs lock, the same one spawn_process records a pid under, so a job is either cancelled before
+    /// it launches (spawn_process then kills what it just started) or killed by its pid; and written to disk at once, so a
+    /// restart right after still knows the stop was on purpose.
     pub fn cancel(&self, id: &str) -> Result<()> {
-        let Some(pid) = self.pids.lock().unwrap().get(id).copied() else {
-            // Still being set up: it never launches (start_agent checks before spawning).
-            let mut found = false;
-            self.update(id, |j| {
-                if j.status == Status::Running && j.pid.is_none() {
-                    j.status = Status::Cancelled;
-                    j.ended = Some(now_secs());
-                    found = true;
-                }
-            });
-            if !found {
-                bail!("job {id} is not running");
+        let pid = {
+            let mut all = self.jobs.lock().unwrap();
+            let Some(j) = all.get_mut(id).filter(|j| j.status == Status::Running) else { bail!("job {id} is not running") };
+            j.status = Status::Cancelled;
+            if j.pid.is_none() {
+                j.ended = Some(now_secs());
             }
-            self.persist(id);
-            return Ok(());
+            j.pid
         };
-        unsafe_kill_group(pid);
-        self.update(id, |j| j.status = Status::Cancelled);
+        if let Some(pid) = pid {
+            unsafe_kill_group(pid);
+        }
+        self.persist(id);
         Ok(())
     }
 
@@ -544,7 +554,9 @@ impl Jobs {
         self.update(id, |j| j.lines.push(line));
     }
 
+    /// A job that never launched: its tool token file goes too.
     fn fail(&self, id: &str, why: String) {
+        let _ = std::fs::remove_file(token_file(id));
         self.update(id, |j| {
             j.lines.push(format!("✗ {why}"));
             j.status = Status::Failed;
@@ -671,7 +683,7 @@ impl Jobs {
             (true, Some(&port)) => {
                 let token = crate::auth::random_hex(32);
                 self.update(&id, |j| j.tool_token = Some(crate::tools::hash_token(&token)));
-                let file = forge_home().join("app").join("agent-mcp").join(format!("{id}.json"));
+                let file = token_file(&id);
                 let config = if runtime == "opencode" { crate::tools::opencode_config(port, &token) } else { crate::tools::mcp_config(port, &token) };
                 if let Err(e) = write_private(&file, &config.to_string()) {
                     self.fail(&id, format!("could not write the tool config: {e:#}"));
@@ -729,9 +741,11 @@ impl Jobs {
             // Cancelled, or the owner stopped everything, while the clone was made: it never launches. A stopped team's
             // job is spared, so the team redoes it after Start without counting a failure.
             if me.job(&id).is_none_or(|j| j.status != Status::Running) {
+                let _ = std::fs::remove_file(token_file(&id));
                 return;
             }
             if stopped() && !spec.owner_turn {
+                let _ = std::fs::remove_file(token_file(&id));
                 crate::team::spare_cancelled(std::slice::from_ref(&id));
                 if me.cancel(&id).is_ok() {
                     me.log(&id, format!("✗ {STOPPED} before this agent started"));
@@ -771,14 +785,29 @@ impl Jobs {
         cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err)).process_group(0).kill_on_drop(false);
         let child = cmd.spawn().map_err(|e| anyhow!("could not start {program}: {e}"))?;
         let pid = child.id();
-        if let Some(pid) = pid {
-            self.pids.lock().unwrap().insert(id.to_string(), pid);
+        // Recorded under the jobs lock only if the job is still running: a cancel that landed since the caller's check
+        // (Stop with cancel) means it must not run, so it is killed at once and followed only to clean up.
+        let launched = {
+            let mut all = self.jobs.lock().unwrap();
+            match all.get_mut(id).filter(|j| j.status == Status::Running) {
+                Some(j) => {
+                    j.pid = pid;
+                    j.agent = agent;
+                    j.pre_lines = j.lines.len();
+                    if let Some(pid) = pid {
+                        self.pids.lock().unwrap().insert(id.to_string(), pid);
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if !launched {
+            if let Some(pid) = pid {
+                unsafe_kill_group(pid);
+            }
+            self.log(id, "✗ stopped before this agent started");
         }
-        self.update(id, |j| {
-            j.pid = pid;
-            j.agent = agent;
-            j.pre_lines = j.lines.len();
-        });
         self.persist(id);
         let me = self.clone();
         let jid = id.to_string();
@@ -927,7 +956,7 @@ impl Jobs {
         if agent {
             crate::sandbox::drop_agent_login(&id);
             // Its tool token is dead now (the job is no longer running); the file holding it goes too.
-            let _ = std::fs::remove_file(forge_home().join("app").join("agent-mcp").join(format!("{id}.json")));
+            let _ = std::fs::remove_file(token_file(&id));
         }
         if agent && app_settings()["notify"] != false {
             if let Some(j) = self.job(&id) {
@@ -1093,6 +1122,24 @@ fn logs_dir() -> PathBuf {
 
 fn log_path(id: &str, stream: &str) -> PathBuf {
     logs_dir().join(format!("{id}.{stream}"))
+}
+
+/// The tool server token config a job's runtime reads (see start_agent).
+fn token_file(id: &str) -> PathBuf {
+    forge_home().join("app").join("agent-mcp").join(format!("{id}.json"))
+}
+
+/// The process forge started with its stdout on `log`: the topmost of those writing to it (its children inherit it).
+fn pid_writing_to(log: &Path) -> Option<u32> {
+    let writers: Vec<(u32, u32)> = std::fs::read_dir("/proc").ok()?.flatten().filter_map(|e| {
+        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+        (std::fs::read_link(e.path().join("fd/1")).ok()? == log).then_some(())?;
+        // ppid is the 2nd field after the parenthesised command name.
+        let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+        let ppid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+        Some((pid, ppid))
+    }).collect();
+    writers.iter().find(|(_, ppid)| !writers.iter().any(|(p, _)| p == ppid)).map(|(pid, _)| *pid)
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -2093,6 +2140,98 @@ mod tests {
         let again = Jobs::load();
         assert_eq!(again.job(&j.id).unwrap().status, Status::Cancelled);
         unsafe { std::env::remove_var("FORGE_TEST_RUNTIME") };
+    }
+
+    /// A process that writes its pid to `file` and then sleeps, launched through spawn_process.
+    fn spawn_sleeper(jobs: &SharedJobs, id: &str, file: &Path) -> Result<()> {
+        let launch = Launch { program: "sh".into(), args: vec!["-c".into(), format!("echo $$ > {}; sleep 30; true", file.display())], agent: false, fence: None };
+        jobs.spawn_process(id, &Workspace { cwd: "/".into(), ..Default::default() }, launch, vec![])
+    }
+
+    fn read_pid(file: &Path) -> u32 {
+        for _ in 0..50 {
+            if let Some(p) = std::fs::read_to_string(file).ok().and_then(|t| t.trim().parse().ok()) {
+                return p;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("no pid in {file:?}");
+    }
+
+    #[test]
+    fn a_cancel_between_the_last_check_and_the_spawn_kills_the_agent_at_once() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let id = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        // Stop with cancel landed after start_agent's last check: the job is Cancelled with no pid when the spawn runs.
+        jobs.cancel(&id).unwrap();
+        let file = home.path().join("pid");
+        spawn_sleeper(&jobs, &id, &file).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        // Killed before or after it wrote its pid: either way no shell with its script is left.
+        let mark = file.to_string_lossy().into_owned();
+        let alive: Vec<String> = std::fs::read_dir("/proc").unwrap().flatten().filter(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&mark))).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        for p in &alive {
+            let _ = std::process::Command::new("kill").args(["-KILL", &format!("-{p}")]).status();
+        }
+        let j = jobs.job(&id).unwrap();
+        assert!(alive.is_empty(), "the cancelled agent kept running: {alive:?}");
+        assert_eq!((j.status, j.pid), (Status::Cancelled, None));
+    }
+
+    #[test]
+    fn a_cancel_of_a_running_agent_is_on_disk_at_once_and_a_restart_keeps_it_cancelled() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let id = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        let file = home.path().join("pid");
+        spawn_sleeper(&jobs, &id, &file).unwrap();
+        read_pid(&file);
+        jobs.cancel(&id).unwrap();
+        // forge killed -9 right now: what is on disk is what the restarted forge sees.
+        let on_disk: Job = serde_json::from_value(read_json(&jobs_dir().join(format!("{id}.json"))).unwrap()).unwrap();
+        assert_eq!(on_disk.status, Status::Cancelled, "the stop was not saved");
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let again = Jobs::load();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(again.job(&id).unwrap().status, Status::Cancelled);
+    }
+
+    #[test]
+    fn a_restart_between_spawn_and_saving_the_pid_finds_the_agent_and_follows_it() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        // On disk: running, no pid; its out log exists and a live process writes to it.
+        let jobs = Jobs::default();
+        let id = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        std::fs::create_dir_all(logs_dir()).unwrap();
+        let out = std::fs::File::create(log_path(&id, "out")).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").stdout(out).spawn().unwrap();
+        let again = Jobs::load();
+        let j = again.job(&id).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((j.status, j.pid), (Status::Running, Some(child.id())), "the running agent was orphaned");
+
+        // No out log: it never started; its tool token file goes with it.
+        let id2 = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        let token = forge_home().join("app").join("agent-mcp").join(format!("{id2}.json"));
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        std::fs::write(&token, "{}").unwrap();
+        let again = Jobs::load();
+        assert_eq!(again.job(&id2).unwrap().status, Status::Cancelled);
+        assert!(!token.exists(), "a never-started job's tool token file was left");
     }
 
     #[test]
