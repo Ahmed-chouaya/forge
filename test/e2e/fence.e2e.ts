@@ -1,25 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-
-function makeRepo(port: number): string {
-  const dir = mkdtempSync(join(tmpdir(), 'forge-e2e-fence-'));
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
-  git('init', '-q', '-b', 'main');
-  git('config', 'user.email', 't@t');
-  git('config', 'user.name', 't');
-  writeFileSync(join(dir, 'README.md'), 'original\n');
-  writeFileSync(join(dir, 'port.txt'), String(port));
-  writeFileSync(join(dir, 'forge.json'), JSON.stringify({ version: 2, checks: [], verifiers: [], method: { gate: true, ratchet: true, requireVerification: true, requireEvidence: true, protectConfig: true, sparks: false } }));
-  writeFileSync(join(dir, 'features.json'), JSON.stringify({ features: [] }));
-  git('add', '-A');
-  git('commit', '-qm', 'init');
-  return dir;
-}
+import { makeRepo } from './repo.ts';
 
 // A whole team task on scripted agents: the verifier tries to change a file and to reach forge's own API. Both fail
 // inside the fence, the verdict still arrives, and the worker's commit merges.
@@ -29,7 +13,7 @@ test('a fenced verifier cannot tamper with files or reach forge, and the task st
   const server = createServer((socket) => socket.end('hello'));
   await new Promise<void>((done) => server.listen(0, '0.0.0.0', () => done()));
   const port = (server.address() as { port: number }).port;
-  const repo = makeRepo(port);
+  const repo = makeRepo(`forge-e2e-fence-${Date.now()}`, { 'port.txt': String(port) });
   const added = await request.post(`${app.baseUrl}/api/repos`, { json: { path: repo }, headers });
   expect(added).toBeOK();
   const { id } = (await added.json()) as { id: number };

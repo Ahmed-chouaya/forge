@@ -1823,6 +1823,18 @@ mod tests {
         assert!(ok.status.success(), "git {args:?}: {}{}", String::from_utf8_lossy(&ok.stdout), String::from_utf8_lossy(&ok.stderr));
     }
 
+    /// A new repository on branch main with a committer set.
+    fn init_main(root: &Path) {
+        git_in(root, &["init", "-q", "-b", "main"]);
+        git_in(root, &["config", "user.email", "t@t"]);
+        git_in(root, &["config", "user.name", "t"]);
+    }
+
+    /// `git commit args` as a test committer.
+    fn commit(dir: &Path, args: &[&str]) {
+        git_in(dir, &[&["-c", "user.email=t@t", "-c", "user.name=t", "commit"], args].concat());
+    }
+
     #[test]
     fn clone_dir_copies_are_independent_and_never_slow() {
         let base = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
@@ -1951,7 +1963,7 @@ mod tests {
         let root = dir.path().join("repo");
         std::fs::create_dir(&root).unwrap();
         git_in(&root, &["init", "-q", "-b", "main"]);
-        git_in(&root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        commit(&root, &["-q", "--allow-empty", "-m", "init"]);
         git_in(dir.path(), &["clone", "-q", "--shared", root.to_str().unwrap(), "clone"]);
         let clone = dir.path().join("clone");
         // The agent plants a command in its clone's git config that forge's own git calls would run.
@@ -1981,13 +1993,13 @@ mod tests {
         git_in(&root, &["init", "-q", "-b", "main"]);
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         git_in(&root, &["add", "-A"]);
-        git_in(&root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        commit(&root, &["-qm", "init"]);
         let repo_s = root.to_string_lossy().into_owned();
         let ws = plan_worktree(&repo_s, "1795660454731-agent", "Swap").unwrap();
         create_worktree(&repo_s, &ws, |_| {}).unwrap();
         let wt = PathBuf::from(ws.worktree.clone().unwrap());
         std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
-        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "work"]);
+        commit(&wt, &["-qam", "work"]);
 
         // The worker's move: its git dir under another name, a gitfile in place of .git, and a command in its config
         // that plants a host command in the main repository's config (which forge's own git there would run).
@@ -2102,7 +2114,7 @@ mod tests {
         // A slow clone setup holds each job in "being set up": recorded, no process yet.
         write_json(&root.join("forge.json"), &json!({ "worktree": { "fence": false, "setup": "sleep 2" } })).unwrap();
         git_in(root, &["add", "-A"]);
-        git_in(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        commit(root, &["-qm", "init"]);
         let repo_s = root.to_string_lossy().into_owned();
         let jobs: SharedJobs = Arc::new(Jobs::default());
         let spec = || AgentSpec { model: "fake:worker-ok".into(), ..Default::default() };
@@ -2230,11 +2242,11 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
         git_in(root, &["init", "-q", "-b", "main"]);
-        git_in(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        commit(root, &["-q", "--allow-empty", "-m", "init"]);
         let wt = home.path().join("wt");
         let branch = "forge/1795660777009-legacy";
         git_in(root, &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()]);
-        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "work"]);
+        commit(&wt, &["-q", "--allow-empty", "-m", "work"]);
         let work = crate::store::git(&wt, &["rev-parse", "HEAD"]).unwrap();
         let jobs = Jobs::default();
         let repo_s = root.to_string_lossy().into_owned();
@@ -2253,7 +2265,7 @@ mod tests {
         let (_repo, repo_s, ws, jobs, id) = repo_with_task("1795660777010-agent");
         let (root, wt) = (Path::new(&repo_s), PathBuf::from(ws.worktree.clone().unwrap()));
         git_in(&wt, &["checkout", "-q", "-b", "side"]);
-        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "side work"]);
+        commit(&wt, &["-q", "--allow-empty", "-m", "side work"]);
         let side = crate::store::git(&wt, &["rev-parse", "HEAD"]).unwrap();
         // HEAD on a branch with no commit: it cannot be fetched.
         git_in(&wt, &["symbolic-ref", "HEAD", "refs/heads/nothing"]);
@@ -2261,7 +2273,7 @@ mod tests {
         assert!(wt.is_dir(), "the checkout was deleted although its commits could not be kept");
         git_in(&wt, &["checkout", "-q", "side"]);
         git_in(&wt, &["checkout", "-q", "-b", "other"]);
-        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "other work"]);
+        commit(&wt, &["-q", "--allow-empty", "-m", "other work"]);
         jobs.discard(&id).unwrap();
         assert!(!wt.exists());
         assert_eq!(crate::store::git(root, &["rev-parse", "-q", "--verify", &format!("refs/forge/kept/{id}-heads/side")]).as_deref(), Some(side.as_str()), "a branch other than HEAD was lost");
@@ -2297,7 +2309,7 @@ mod tests {
         std::fs::write(root.join("local.db"), "the owner's data").unwrap();
         std::fs::write(wt.join("local.db"), "fixture").unwrap();
         git_in(&wt, &["add", "-f", "local.db"]);
-        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fixture"]);
+        commit(&wt, &["-qm", "fixture"]);
         let merged = jobs.merge(&id, true, true);
         assert_eq!(std::fs::read_to_string(root.join("local.db")).unwrap(), "the owner's data", "the owner's ignored file was overwritten");
         let e = merged.unwrap_err().to_string();
@@ -2320,7 +2332,7 @@ mod tests {
         std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
         std::fs::write(root.join(".env"), "SECRET=planted\n").unwrap();
         git_in(root, &["add", "-A"]);
-        git_in(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        commit(root, &["-qm", "init"]);
         let repo_s = root.to_string_lossy().into_owned();
         let ws = plan_worktree(&repo_s, "1795660888888-agent", "Env mask").unwrap();
         create_worktree(&repo_s, &ws, |_| {}).unwrap();
@@ -2354,7 +2366,7 @@ mod tests {
         std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
         std::fs::write(root.join(".env"), "SECRET=planted\n").unwrap();
         git_in(root, &["add", "-A"]);
-        git_in(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        commit(root, &["-qm", "init"]);
         let repo_s = root.to_string_lossy().into_owned();
         let ws = plan_worktree(&repo_s, "1795660888889-agent", "Planted fsmonitor").unwrap();
         create_worktree(&repo_s, &ws, |_| {}).unwrap();
@@ -2378,9 +2390,7 @@ mod tests {
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
-        git_in(root, &["init", "-q", "-b", "main"]);
-        git_in(root, &["config", "user.email", "t@t"]);
-        git_in(root, &["config", "user.name", "t"]);
+        init_main(root);
         std::fs::write(root.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
@@ -2469,9 +2479,7 @@ mod tests {
     fn repo_with_task(job: &str) -> (tempfile::TempDir, String, Workspace, Jobs, String) {
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
-        git_in(root, &["init", "-q", "-b", "main"]);
-        git_in(root, &["config", "user.email", "t@t"]);
-        git_in(root, &["config", "user.name", "t"]);
+        init_main(root);
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         git_in(root, &["add", "-A"]);
         git_in(root, &["commit", "-qm", "init"]);
@@ -2481,7 +2489,7 @@ mod tests {
         let wt = PathBuf::from(ws.worktree.clone().unwrap());
         std::fs::write(wt.join("work.txt"), "work\n").unwrap();
         git_in(&wt, &["add", "-A"]);
-        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "work"]);
+        commit(&wt, &["-qm", "work"]);
         let jobs = Jobs::default();
         let id = jobs.insert(job.into(), &repo_s, "agent", "Task work", None, None, &ws);
         (repo, repo_s, ws, jobs, id)
@@ -2564,9 +2572,7 @@ mod tests {
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
-        git_in(root, &["init", "-q", "-b", "main"]);
-        git_in(root, &["config", "user.email", "t@t"]);
-        git_in(root, &["config", "user.name", "t"]);
+        init_main(root);
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         git_in(root, &["add", "-A"]);
         git_in(root, &["commit", "-qm", "init"]);
@@ -2711,9 +2717,7 @@ mod tests {
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
-        git_in(root, &["init", "-q", "-b", "main"]);
-        git_in(root, &["config", "user.email", "t@t"]);
-        git_in(root, &["config", "user.name", "t"]);
+        init_main(root);
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         git_in(root, &["add", "-A"]);
         git_in(root, &["commit", "-qm", "init"]);
@@ -2722,7 +2726,7 @@ mod tests {
         create_worktree(&repo_s, &ws, |_| {}).unwrap();
         let wt = PathBuf::from(ws.worktree.clone().unwrap());
         std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
-        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "agent work"]);
+        commit(&wt, &["-qam", "agent work"]);
         let sha = crate::store::git(&wt, &["rev-parse", "HEAD"]).unwrap();
         let jobs = Jobs::default();
         let id = jobs.insert("1795660454731-agent".into(), &repo_s, "agent", "Checked work", None, None, &ws);
