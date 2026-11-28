@@ -410,6 +410,16 @@ impl Jobs {
         self.jobs.lock().unwrap().values().find(|j| j.status == Status::Running && j.tool_token.as_deref() == Some(hash)).cloned()
     }
 
+    /// Stops every running job that uses forge's tool server, with the reason in its log.
+    pub fn stop_tool_jobs(&self, why: &str) {
+        let ids: Vec<String> = self.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running && j.tool_token.is_some()).map(|j| j.id.clone()).collect();
+        for id in ids {
+            self.log(&id, format!("✗ {why}"));
+            let _ = self.cancel(&id);
+            self.persist(&id);
+        }
+    }
+
     /// Every running agent job except the owner's own chat turns.
     pub fn running_agents_except_owner_turns(&self) -> Vec<String> {
         self.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running && j.agent && !(j.owner_turn && ["orchestrator", "lead-reply"].contains(&j.kind.as_str()))).map(|j| j.id.clone()).collect()
@@ -1040,7 +1050,8 @@ pub fn git_task_text(dir: &Path, repo: &Path, args: &[&str]) -> Option<String> {
 
 /// The fence an agent of this kind gets (see `sandbox`).
 /// - orchestrator: reads every registered repository (env files masked), writes only its own work folder;
-/// - read-only roles (lead, verifier, reviewers, research): their checkout through a throwaway overlay;
+/// - read-only roles (lead, verifier, reviewers, research): their checkout through a throwaway overlay, env files masked
+///   except for the verifier;
 /// - workers: their own clone (reading the main repository's objects), a pre-clone git worktree with the main .git's
 ///   config, hooks and refs locked, or the repository in place.
 pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> crate::sandbox::Fence {
@@ -1055,6 +1066,10 @@ pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> cra
         f.write = vec![PathBuf::from(&ws.cwd)];
     } else if read_only {
         f.overlay = vec![PathBuf::from(&ws.cwd)];
+        // A verifier keeps them: its `forge verify` and tests run inside this fence and start dev servers that need them.
+        if kind != "verify-agent" {
+            f.mask = crate::sandbox::env_files(Path::new(&ws.cwd));
+        }
         if ws.worktree.is_some() {
             f.read.push(root.join(".git"));
         }
@@ -1694,6 +1709,38 @@ mod tests {
         assert!(owner.is_ok(), "the owner's own chat turn still starts: {:?}", owner.err());
         set_stopped(false).unwrap();
         assert!(!stopped());
+    }
+
+    #[test]
+    fn env_files_are_masked_for_every_agent_but_workers_and_verifiers() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(root.join(".env"), "SECRET=planted\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let ws = plan_worktree(&repo_s, "1795660888888-agent", "Env mask").unwrap();
+        create_worktree(&repo_s, &ws, |_| {}).unwrap();
+        let in_place = Workspace { cwd: repo_s.clone(), ..Default::default() };
+        let reads = |kind: &str, read_only: bool, ws: &Workspace| {
+            let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "cat .env; true".into()], &[], Path::new(&ws.cwd), &fence_for(kind, read_only, &repo_s, ws), &[]);
+            String::from_utf8_lossy(&std::process::Command::new(prog).args(args).current_dir(&ws.cwd).output().unwrap().stdout).contains("planted")
+        };
+        for (kind, w) in [("lead", &in_place), ("lead-reply", &in_place), ("research", &in_place), ("research", &ws), ("review-agent", &ws)] {
+            assert!(!reads(kind, true, w), "{kind} in {} must not read .env", w.cwd);
+        }
+        assert!(reads("agent", false, &ws), "a worker reads its env files");
+        // Its `forge verify` and tests run inside its own fence (no FORGE_WRAP there) and start dev servers that need them.
+        assert!(reads("verify-agent", true, &ws), "a verifier reads them too");
+        remove_worktree(&repo_s, ws.worktree.as_deref().unwrap(), ws.branch.as_deref().unwrap(), true);
     }
 
     #[test]

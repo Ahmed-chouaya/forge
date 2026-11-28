@@ -61,6 +61,7 @@ function Card({ card, act, decide }: { card: ChatCard; act: (card: ChatCard, act
     const log = card.repoId !== null && card.id ? <a className="text-flame hover:underline" href={href.repo(card.repoId, "runs", card.id)}>Open its log</a> : null
     return <ActionCard glyph="done" eyebrow={`Read-only helper in ${card.repoName}`} title={card.title} tag={card.state === "ok" ? "Done" : "Stopped"} tagTone={card.state === "ok" ? "success" : "neutral"}>{card.note && <p className="text-muted">{card.note}</p>}{log}</ActionCard>
   }
+  if (card.kind === "refused") return <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title={card.title} tag="Refused" tagTone="danger"><p className="text-muted">{card.note}</p></ActionCard>
   if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={card.title} tag="Done" tagTone="success" />
   const tag = card.status ? ideaTag[card.status] : undefined
   const open = card.status === "idea" || card.status === "researched"

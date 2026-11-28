@@ -269,7 +269,7 @@ pub fn available() -> Result<(), String> {
     Ok(())
 }
 
-/// Git-ignored env files of a repository: the orchestrator must not read them.
+/// Git-ignored env files of a repository: no agent but a worker (and a verifier) may read them.
 pub fn env_files(repo: &Path) -> Vec<PathBuf> {
     let listed = crate::store::git(repo, &["ls-files", "--others", "--ignored", "--exclude-standard", "--", "*.env", "*.env.*", "**/.env", "**/.env.*", ".env", ".env.*"]).unwrap_or_default();
     listed.lines().filter(|l| !l.trim().is_empty()).map(|rel| repo.join(rel)).collect()
