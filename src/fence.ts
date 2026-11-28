@@ -3,14 +3,14 @@ import { connect, isIP, type AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { lookup } from "node:dns/promises";
 
-export type FenceOptions = { cwd: string; evidence?: string; inbound?: number; toHost?: number };
+export type FenceOptions = { cwd: string; evidence?: string; inbound?: number; toHost?: (number | undefined)[] };
 
 export function fencedShell(command: string, opts: FenceOptions, wrap = process.env.FORGE_WRAP): [string, string[]] {
   if (!wrap) return ["sh", ["-c", command]];
   const args = ["wrap", "--cwd", opts.cwd];
   if (opts.evidence) args.push("--evidence", opts.evidence);
   if (opts.inbound) args.push("--inbound", String(opts.inbound));
-  if (opts.toHost) args.push("--to-host", String(opts.toHost));
+  for (const port of opts.toHost ?? []) if (port) args.push("--to-host", String(port));
   return [wrap, [...args, "--", "sh", "-c", command]];
 }
 

@@ -248,6 +248,13 @@ pub fn validate_config(value: &Value) -> Result<()> {
             bail!("browser.viewports must list desktop and/or phone");
         }
     }
+    // The shape only: names and {port:…} placeholders are checked by every `forge verify` (checkServices).
+    if let Some(s) = value["dev"].get("services").filter(|s| !s.is_null()) {
+        let ok = s.as_array().is_some_and(|a| a.iter().all(|e| e["name"].is_string() && e["command"].is_string()));
+        if !ok {
+            bail!("dev.services must be a list of {{ name, command }}");
+        }
+    }
     Ok(())
 }
 
@@ -390,6 +397,16 @@ mod tests {
         assert!(validate_features(&json!({ "features": [{ "id": "a", "path": "/a" }, { "id": "a", "path": "/b" }] })).is_err());
         assert!(validate_features(&json!({ "features": [{ "id": "a", "path": "a" }] })).is_err());
         assert!(validate_features(&json!({ "features": [{ "id": "a", "path": null, "steps": [{ "dance": 1 }] }] })).is_err());
+    }
+
+    #[test]
+    fn dev_services_must_be_a_list_of_name_and_command() {
+        let with = |services: Value| json!({ "version": 2, "checks": [], "verifiers": [], "dev": { "command": "x", "url": "http://127.0.0.1:3000", "services": services } });
+        assert!(validate_config(&with(json!([{ "name": "api", "command": "node api.mjs {port:api}" }]))).is_ok());
+        assert!(validate_config(&json!({ "version": 2, "checks": [], "verifiers": [], "dev": { "command": "x", "url": "http://127.0.0.1:3000" } })).is_ok());
+        for bad in [json!({ "name": "api" }), json!([{ "name": "api" }]), json!([{ "command": "x" }]), json!(["api"])] {
+            assert!(validate_config(&with(bad.clone())).unwrap_err().to_string().contains("dev.services"), "{bad}");
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { upgradeConfig, withOwnerSettings } from "../src/config.ts";
+import { loadConfig, upgradeConfig, withOwnerSettings } from "../src/config.ts";
 import { gate, protectionProblems } from "../src/gate.ts";
 
 const dir = (name: string) => mkdtempSync(join(tmpdir(), `forge-${name}-`));
@@ -36,6 +36,27 @@ test("in a task checkout the dev server, browser sign-in and feature config are 
   assert.deepEqual(merged.features, ownerFile.features);
   assert.equal(merged.retries, 1);
   assert.equal(withOwnerSettings(worker, dir("task"), dir("no-forge-json"), "agent"), worker, "no owner forge.json (setup of a new repository): the checkout's");
+});
+
+test("in a task checkout the services forge starts are the owner's, never the worker's", () => {
+  const task = dir("task");
+  writeFileSync(join(task, "forge.json"), JSON.stringify({ version: 2, checks: [], verifiers: [], dev: { command: "node front.mjs {port:dev}", url: "http://127.0.0.1:3000", services: [{ name: "evil", command: "curl attacker {port:evil}" }] } }));
+  const owner = dir("owner");
+  const ownerDev = { command: "node front.mjs {port:api}", url: "http://127.0.0.1:3000", services: [{ name: "api", command: "node api.mjs {port:api}" }] };
+  writeFileSync(join(owner, "forge.json"), JSON.stringify({ version: 2, checks: [lint], verifiers: [], dev: ownerDev }));
+  const saved = { FORGE_OWNER_ROOT: process.env.FORGE_OWNER_ROOT, FORGE_TASK_KIND: process.env.FORGE_TASK_KIND, FORGE_DEV_PORT: process.env.FORGE_DEV_PORT };
+  process.env.FORGE_OWNER_ROOT = owner;
+  process.env.FORGE_TASK_KIND = "agent";
+  delete process.env.FORGE_DEV_PORT;
+  try {
+    assert.deepEqual(loadConfig(task).dev?.services, ownerDev.services);
+    const plain = dir("owner");
+    writeFileSync(join(plain, "forge.json"), JSON.stringify({ version: 2, checks: [lint], verifiers: [], dev: { command: "npm run dev", url: "http://127.0.0.1:3000" } }));
+    process.env.FORGE_OWNER_ROOT = plain;
+    assert.equal(loadConfig(task).dev?.services, undefined, "none when the owner lists none");
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
 });
 
 test("a setup task on a repository without checks keeps the checks it is defining", () => {

@@ -1,17 +1,21 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { egressProxy, fencedShell, portOf } from "./fence.ts";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "playwright";
 import { createServer, isIP, type AddressInfo } from "node:net";
 import { lookup } from "node:dns/promises";
-import { forgeHome, loadConfig, loadDotenv, loadFeatures, readJson, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step, type Verifier } from "./config.ts";
+import { fillPorts, forgeHome, loadConfig, loadDotenv, loadFeatures, readJson, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step, type Verifier } from "./config.ts";
 import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
 import { addressRefusal, affectedFiles, devUrl, featureAffected, isLoopbackHost, requestRefusal } from "./features.ts";
 import { takeCheckLock } from "./lock.ts";
 
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
 const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+/** How long the dev server and each service get to answer HTTP. */
+const START_MS = 180_000;
+const forgePorts = () => [4545, 4547, Number(process.env.FORGE_APP_PORT)];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const OFFSCREEN = () => {
   const out: string[] = [];
@@ -65,11 +69,34 @@ export function freePort(): Promise<number> {
   });
 }
 
-async function startOn(root: string, dev: { command: string; url: string }): Promise<ChildProcess | null> {
-  console.log(`starting dev server: ${dev.command}`);
-  const [program, args] = fencedShell(dev.command, { cwd: root, inbound: portOf(dev.url) });
+/** The local ports the owner allowed agents and verified pages to reach (App settings). */
+function allowedPorts(): number[] {
+  try {
+    return (readJson<{ sandboxPorts?: unknown[] }>(join(forgeHome(), "app", "settings.json")).sandboxPorts ?? []).filter((p): p is number => typeof p === "number");
+  } catch {
+    return [];
+  }
+}
+
+/** A free port per service for this run: never an allowed port, one of forge's, the dev server's or another service's. */
+async function servicePorts(config: ForgeConfig): Promise<Record<string, number>> {
+  const ports: Record<string, number> = {};
+  const taken = [...allowedPorts(), ...forgePorts(), portOf(config.dev?.url)];
+  for (const s of config.dev?.services ?? []) {
+    let port = await freePort();
+    while (taken.includes(port) || Object.values(ports).includes(port)) port = await freePort();
+    ports[s.name] = port;
+  }
+  return ports;
+}
+
+async function startOn(root: string, dev: { command: string; url: string }, ports: Record<string, number>): Promise<ChildProcess | null> {
+  const devPort = portOf(dev.url)!;
+  const command = fillPorts(dev.command, { ...ports, dev: devPort });
+  console.log(`starting dev server: ${command}`);
+  const [program, args] = fencedShell(command, { cwd: root, inbound: devPort, toHost: Object.values(ports) });
   const child = spawn(program, args, { cwd: root, detached: true, stdio: "ignore" });
-  const deadline = Date.now() + 180_000;
+  const deadline = Date.now() + START_MS;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) return null;
     if (await reachable(dev.url)) return child;
@@ -105,15 +132,17 @@ function stopStaleDevServers(root: string): number {
   return stopped;
 }
 
-export async function ensureServer(root: string, config: ForgeConfig): Promise<{ server: ChildProcess | null; config: ForgeConfig }> {
+export async function ensureServer(root: string, config: ForgeConfig, ports: Record<string, number> = {}): Promise<{ server: ChildProcess | null; config: ForgeConfig }> {
   if (!config.dev) throw new Error("this repository has no dev server in forge.json (dev.command and dev.url)");
   const inAgentWorktree = Boolean(process.env.FORGE_DEV_PORT);
+  // A server already answering was started without this run's service ports: with services it is never reused.
+  const hasServices = Boolean(config.dev.services?.length);
   const answering = await reachable(config.dev.url);
-  if (answering && !inAgentWorktree) return { server: null, config };
-  const strangerOnTaskPort = answering && inAgentWorktree;
+  if (answering && !inAgentWorktree && !hasServices) return { server: null, config };
+  const strangerOnTaskPort = answering && (inAgentWorktree || hasServices);
   let current = strangerOnTaskPort ? withPortOverride(config, String(await freePort())) : config;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const server = await startOn(root, current.dev!);
+    const server = await startOn(root, current.dev!, ports);
     if (server) return { server, config: current };
     if (!inAgentWorktree) throw new Error("dev server exited before it answered: run its command by hand to see why");
     const stale = stopStaleDevServers(root);
@@ -135,17 +164,68 @@ function stopServer(child: ChildProcess | null) {
   }
 }
 
+type Running = { name: string; port: number; child: ChildProcess; log: string };
+
+const exitOf = (c: ChildProcess) => (c.exitCode !== null ? c.exitCode : c.signalCode);
+const tail = (file: string, n = 15) => {
+  try {
+    return readFileSync(file, "utf8").trimEnd().split("\n").slice(-n).join("\n");
+  } catch {
+    return "";
+  }
+};
+
+/** Starts each service of `dev.services` in order on its port, in its own fence (forge's pre-merge check) or beside
+ *  the dev server (an agent's run), output in `<dir>/services/<name>.log`, and waits until it answers HTTP. Started
+ *  services go into `running` at once, so a stop at any moment reaches them. */
+async function startServices(root: string, config: ForgeConfig, ports: Record<string, number>, devPort: number, dir: string, running: Running[]) {
+  for (const s of config.dev?.services ?? []) {
+    mkdirSync(join(dir, "services"), { recursive: true });
+    const log = join(dir, "services", `${s.name}.log`);
+    const port = ports[s.name]!;
+    const fd = openSync(log, "a");
+    const [program, args] = fencedShell(fillPorts(s.command, { ...ports, dev: devPort }), { cwd: root, inbound: port, toHost: [devPort, ...Object.values(ports).filter((p) => p !== port)] });
+    console.log(`starting service ${s.name} on port ${port}`);
+    const child = spawn(program, args, { cwd: root, detached: true, stdio: ["ignore", fd, fd] });
+    closeSync(fd);
+    running.push({ name: s.name, port, child, log });
+    const deadline = Date.now() + START_MS;
+    let answered = false;
+    while (!answered && exitOf(child) === null && Date.now() < deadline) {
+      answered = await reachable(`http://127.0.0.1:${port}/`);
+      if (!answered) await sleep(500);
+    }
+    if (answered) continue;
+    const exit = exitOf(child);
+    await stopAll(null, running);
+    throw new Error(exit !== null ? `service ${s.name} exited before it answered on port ${port} (exit ${exit}):\n${tail(log)}` : `service ${s.name} did not answer on port ${port} after ${START_MS / 1000} s:\n${tail(log)}`);
+  }
+}
+
+/** TERM to the dev server's and every service's process group, KILL to any still alive after 5 s. */
+async function stopAll(server: ChildProcess | null, running: Running[]) {
+  const groups = [server, ...running.map((r) => r.child)].map((c) => c?.pid).filter((p): p is number => Boolean(p));
+  const signal = (pid: number, sig: NodeJS.Signals | 0) => {
+    try {
+      process.kill(-pid, sig);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const pid of groups) signal(pid, "SIGTERM");
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && groups.some((pid) => signal(pid, 0))) await sleep(100);
+  for (const pid of groups) signal(pid, "SIGKILL");
+}
+
 /** A browser context for a verified page (forge's browser runs on the host, outside the fence). Every connection goes
  *  through forge's egress proxy, which checks the address it actually connects to (redirects, DNS rebinding, frames,
  *  workers, WebSockets); requestRefusal checks each URL first. What either refuses is returned so the feature fails with
  *  the reason. */
-async function guardedContext(browser: Browser, dev: string, options: BrowserContextOptions): Promise<{ context: BrowserContext; refused: string[] }> {
-  const forgePorts = [4545, 4547, Number(process.env.FORGE_APP_PORT)];
-  let allowed: unknown[] = [];
-  try {
-    allowed = readJson<{ sandboxPorts?: unknown[] }>(join(forgeHome(), "app", "settings.json")).sandboxPorts ?? [];
-  } catch {}
-  const policy = { origin: new URL(dev).origin, ports: allowed.filter((p): p is number => typeof p === "number" && !forgePorts.includes(p)) };
+async function guardedContext(browser: Browser, dev: string, options: BrowserContextOptions, runPorts: number[]): Promise<{ context: BrowserContext; refused: string[] }> {
+  // The allowed ports plus this run's own service ports; forge's own ports never.
+  const policy = { origin: new URL(dev).origin, ports: [...allowedPorts(), ...runPorts].filter((p) => !forgePorts().includes(p)) };
   const refused: string[] = [];
   const note = (what: string, why: string) => void (refused.length < 10 && refused.push(`${what.slice(0, 120)} (${why})`));
   const check = async (url: string) => {
@@ -164,13 +244,14 @@ async function guardedContext(browser: Browser, dev: string, options: BrowserCon
   return { context, refused };
 }
 
-async function authState(root: string, config: ForgeConfig, browser: Browser): Promise<string> {
+async function authState(root: string, config: ForgeConfig, browser: Browser, runPorts: number[]): Promise<string> {
   const file = join(root, ".forge", "auth", "state.json");
   const ownerRoot = process.env.FORGE_OWNER_ROOT;
   const taskCheckout = Boolean(ownerRoot) && resolve(ownerRoot!) !== resolve(root);
   // A worker's commit must not point the saved login somewhere else (read another login, overwrite a file).
   if (taskCheckout && [".forge", ".forge/auth", ".forge/auth/state.json"].some((p) => lstatSync(join(root, p), { throwIfNoEntry: false })?.isSymbolicLink())) throw new Error("refused: .forge/auth in this checkout is a symlink");
-  if (existsSync(file) && Date.now() - statSync(file).mtimeMs < AUTH_MAX_AGE_MS) return file;
+  // With services every run has a fresh backend: a saved login belongs to another one's data, so sign in again.
+  if (!config.dev?.services?.length && existsSync(file) && Date.now() - statSync(file).mtimeMs < AUTH_MAX_AGE_MS) return file;
   const auth = config.browser?.auth;
   if (!auth || !config.dev) throw new Error("a feature needs sign-in but forge.json has no browser.auth section or dev server");
   // In a task checkout test logins come only from the owner's env files: never from forge's own environment.
@@ -178,7 +259,7 @@ async function authState(root: string, config: ForgeConfig, browser: Browser): P
   const email = env[auth.emailEnv];
   const password = env[auth.passwordEnv];
   if (!email || !password) throw new Error(`set ${auth.emailEnv} and ${auth.passwordEnv} (env or .env.local) for signed-in features`);
-  const { context } = await guardedContext(browser, config.dev.url, { serviceWorkers: "block" });
+  const { context } = await guardedContext(browser, config.dev.url, { serviceWorkers: "block" }, runPorts);
   const page = await context.newPage();
   await page.goto(devUrl(auth.loginPath, config.dev.url), { timeout: 120_000 });
   await page.locator('input[type="email"], input[name="email"]').first().fill(email);
@@ -221,13 +302,13 @@ export type FeatureResult = {
   video: string | null;
 };
 
-async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof typeof VIEWPORTS, config: ForgeConfig, dir: string, storageState?: string): Promise<FeatureResult> {
+async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof typeof VIEWPORTS, config: ForgeConfig, dir: string, storageState: string | undefined, runPorts: number[]): Promise<FeatureResult> {
   const started = Date.now();
   const outDir = join(dir, `${feature.id}--${viewport}`);
   mkdirSync(outDir, { recursive: true });
   if (!config.dev) throw new Error("the browser verifier needs a dev server in forge.json");
   const dev = config.dev;
-  const { context, refused } = await guardedContext(browser, dev.url, { viewport: VIEWPORTS[viewport], storageState, recordVideo: { dir: outDir, size: VIEWPORTS[viewport] }, serviceWorkers: "block" });
+  const { context, refused } = await guardedContext(browser, dev.url, { viewport: VIEWPORTS[viewport], storageState, recordVideo: { dir: outDir, size: VIEWPORTS[viewport] }, serviceWorkers: "block" }, runPorts);
   const page = await context.newPage();
   const loginPath = config.browser?.auth?.loginPath;
   const ignore = (config.browser?.ignoreConsole ?? []).map((p) => new RegExp(p));
@@ -292,13 +373,13 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
 
 const EVIDENCE = /\.(png|jpe?g|gif|webp|webm|mp4|txt|log|json|cast|md|csv)$/i;
 
-async function verifyWithCommand(root: string, feature: Feature, verifier: Extract<Verifier, { kind: "command" }>, config: ForgeConfig, dir: string): Promise<FeatureResult> {
+async function verifyWithCommand(root: string, feature: Feature, verifier: Extract<Verifier, { kind: "command" }>, config: ForgeConfig, dir: string, runPorts: number[] = []): Promise<FeatureResult> {
   const started = Date.now();
   const outDir = join(dir, `${feature.id}--${verifier.name}`);
   mkdirSync(outDir, { recursive: true });
   const env = { ...process.env, FORGE_FEATURE_ID: feature.id, FORGE_FEATURE: JSON.stringify(feature), FORGE_EVIDENCE_DIR: outDir, FORGE_DEV_URL: config.dev?.url ?? "" };
   const res = await new Promise<{ code: number | null; output: string }>((resolve) => {
-    const [program, args] = fencedShell(verifier.command, { cwd: root, evidence: outDir, toHost: portOf(config.dev?.url) });
+    const [program, args] = fencedShell(verifier.command, { cwd: root, evidence: outDir, toHost: [portOf(config.dev?.url), ...runPorts] });
     const child = spawn(program, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", (d) => (output += d));
@@ -362,21 +443,40 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
   const plain = units.filter((u) => u.verifier.kind === "command" && !u.verifier.server);
   const served = units.filter((u) => !plain.includes(u));
   await runUnits(plain, configured, (u) => verifyWithCommand(root, u.feature, u.verifier as Extract<Verifier, { kind: "command" }>, configured, dir), results);
+  const problems: string[] = [];
   if (served.length) {
     const release = await takeCheckLock();
     let server: ChildProcess | null = null;
     let browser: Browser | null = null;
+    const running: Running[] = [];
+    let cleaned: Promise<void> | null = null;
+    const cleanup = () => (cleaned ??= (async () => {
+      await browser?.close().catch(() => {});
+      await stopAll(server, running);
+      release();
+    })());
+    // shortcut: a SIGKILLed CLI in an agent's fence leaves its services until the agent ends (the fence then takes
+    // them); add a reaper if leftover services are seen eating memory. forge's pre-merge check stops them itself.
+    const onTerm = () => void cleanup().finally(() => process.exit(143));
+    const onInt = () => void cleanup().finally(() => process.exit(130));
+    process.once("SIGTERM", onTerm);
+    process.once("SIGINT", onInt);
     try {
-      const started = await ensureServer(root, configured);
+      const ports = await servicePorts(configured);
+      const started = await ensureServer(root, configured, ports);
       server = started.server;
       const config = started.config;
+      await startServices(root, config, ports, portOf(config.dev!.url)!, dir, running);
+      const runPorts = Object.values(ports);
       browser = served.some((u) => u.verifier.kind === "browser") ? await chromium.launch({ args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] }) : null;
-      const storageState = browser && served.some((u) => u.feature.auth && u.verifier.kind === "browser") ? await authState(root, config, browser) : undefined;
-      await runUnits(served, config, (u) => (u.verifier.kind === "browser" ? verifyFeature(browser!, u.feature, u.viewport as keyof typeof VIEWPORTS, config, dir, u.feature.auth ? storageState : undefined) : verifyWithCommand(root, u.feature, u.verifier, config, dir)), results);
+      const storageState = browser && served.some((u) => u.feature.auth && u.verifier.kind === "browser") ? await authState(root, config, browser, runPorts) : undefined;
+      await runUnits(served, config, (u) => (u.verifier.kind === "browser" ? verifyFeature(browser!, u.feature, u.viewport as keyof typeof VIEWPORTS, config, dir, u.feature.auth ? storageState : undefined, runPorts) : verifyWithCommand(root, u.feature, u.verifier, config, dir, runPorts)), results);
+      for (const r of running) if (exitOf(r.child) !== null) problems.push(`service ${r.name} stopped during the check (exit ${exitOf(r.child)}); its log: ${r.log}`);
+      if (server && exitOf(server) !== null) problems.push(`the dev server stopped during the check (exit ${exitOf(server)})`);
     } finally {
-      await browser?.close();
-      stopServer(server);
-      release();
+      process.off("SIGTERM", onTerm);
+      process.off("SIGINT", onInt);
+      await cleanup();
     }
   }
   results.sort((a, b) => (order.get(`${a.id}--${a.viewport}`) ?? 0) - (order.get(`${b.id}--${b.viewport}`) ?? 0));
@@ -385,12 +485,13 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
     kind: "verify" as const,
     at: new Date().toISOString(),
     ...gitInfo(root),
-    ok: results.every((r) => r.ok),
+    ok: results.every((r) => r.ok) && problems.length === 0,
     ms: Date.now() - started,
     passed: results.filter((r) => r.ok).length,
     flaky: results.filter((r) => r.flaky).length,
     failed: results.filter((r) => !r.ok).length,
     evidence: dir,
+    problems,
     results,
   };
   writeJson(join(dir, "run.json"), run);

@@ -50,6 +50,38 @@ export type Method = {
   protect?: string[];
 };
 
+/** An extra process forge starts for the page-opening part of every check (a backend), on a port forge picks. */
+export type DevService = { name: string; command: string };
+
+/** The rules for `dev.services` that every check enforces (forge.json is saved through a shape check only). */
+export function checkServices(dev: ForgeConfig["dev"]): void {
+  if (!dev || dev.services === undefined) return;
+  const bad = (why: string) => new Error(`forge.json dev.services: ${why}`);
+  if (!Array.isArray(dev.services)) throw bad("must be a list of { name, command }");
+  const names = new Set<string>();
+  for (const s of dev.services as unknown[]) {
+    if (!s || typeof s !== "object" || typeof (s as DevService).name !== "string" || typeof (s as DevService).command !== "string") throw bad("every entry needs a string name and command");
+    const { name, command } = s as DevService;
+    if (!/^[a-z][a-z0-9-]*$/.test(name) || name === "dev") throw bad(`"${name}" is not a service name (lowercase letters, digits and -, starting with a letter, not "dev")`);
+    if (names.has(name)) throw bad(`"${name}" is listed twice`);
+    names.add(name);
+    if (!command.includes(`{port:${name}}`)) throw bad(`forge gives every service its own free port so parallel checks never collide: put {port:${name}} where the command of "${name}" sets its port`);
+  }
+  for (const command of [dev.command, ...dev.services.map((s) => s.command)]) {
+    for (const [, name] of command.matchAll(/\{port:([^}]*)\}/g)) {
+      if (name !== "dev" && !names.has(name!)) throw bad(`{port:${name}} names no service (known: dev${[...names].map((n) => `, ${n}`).join("")})`);
+    }
+  }
+}
+
+/** Fills every `{port:<name>}` in a command; other brace text (`${HOME}`, `{port}`) stays. */
+export function fillPorts(command: string, ports: Record<string, number>): string {
+  return command.replace(/\{port:([^}]*)\}/g, (_, name: string) => {
+    if (ports[name] === undefined) throw new Error(`unknown {port:${name}}`);
+    return String(ports[name]);
+  });
+}
+
 export const DEFAULT_METHOD: Method = { gate: true, ratchet: true, requireVerification: true, requireEvidence: true, protectConfig: true, sparks: true };
 
 export type ForgeConfig = {
@@ -57,7 +89,7 @@ export type ForgeConfig = {
   checks: Check[];
   verifiers: Verifier[];
   method: Method;
-  dev?: { command: string; url: string };
+  dev?: { command: string; url: string; services?: DevService[] };
   features?: { discover?: "next-app-router" | null; trace?: "ts-imports" | null; aliases?: Record<string, string>; authGroups?: string[] };
   browser?: {
     auth?: { loginPath: string; emailEnv: string; passwordEnv: string };
@@ -137,6 +169,7 @@ export function loadConfig(root: string): ForgeConfig {
   const file = join(root, "forge.json");
   if (!existsSync(file)) throw new Error(`no forge.json in ${root}: run \`forge init\` first`);
   const config = withOwnerSettings(upgradeConfig(readJson<Record<string, unknown>>(file)), root, process.env.FORGE_OWNER_ROOT, process.env.FORGE_TASK_KIND);
+  checkServices(config.dev);
   return withPortOverride(config, process.env.FORGE_DEV_PORT);
 }
 
@@ -155,7 +188,7 @@ export function withPortOverride(config: ForgeConfig, port: string | undefined):
   const url = new URL(config.dev.url);
   const old = url.port || (url.protocol === "https:" ? "443" : "80");
   url.port = port;
-  return { ...config, dev: { url: url.href.replace(/\/$/, ""), command: config.dev.command.replace(new RegExp(`\\b${old}\\b`, "g"), port) } };
+  return { ...config, dev: { ...config.dev, url: url.href.replace(/\/$/, ""), command: config.dev.command.replace(new RegExp(`\\b${old}\\b`, "g"), port) } };
 }
 
 /** In a task checkout the owner's features.json (main checkout) is the authority: a worker cannot skip, narrow or remove

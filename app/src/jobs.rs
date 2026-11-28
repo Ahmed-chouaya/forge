@@ -1122,8 +1122,9 @@ impl Jobs {
                 bail!("{MERGE_WAIT}: the browser-check lock was taken meanwhile");
             }
             if !verify.status.success() {
-                let tail = String::from_utf8_lossy(&verify.stdout).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-                bail!("forge verified the work itself and it failed:\n{tail}");
+                // A thrown error (a dev server or service that never answered) is on stderr.
+                let tail = |b: &[u8]| String::from_utf8_lossy(b).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+                bail!("forge verified the work itself and it failed:\n{}\n{}", tail(&verify.stdout), tail(&verify.stderr));
             }
             let out = run(&["gate", "--merge"])?;
             if !out.status.success() {
@@ -1133,6 +1134,8 @@ impl Jobs {
             }
             Ok(())
         })();
+        // Nothing of the check (a service, a dev server a killed CLI left) outlives it.
+        stop_processes_in(&dir);
         if let Some(cmd) = worktree_hook(repo, "teardown") {
             let _ = run_hook(&cmd, &dir, &ws, repo);
         }
@@ -3219,7 +3222,7 @@ mod tests {
         let cli = ctl.join("forge-cli.sh");
         let script = format!(
             "#!/bin/sh\necho \"$1 $2 RUNS=$FORGE_RUNS_ROOT TASK=$FORGE_TASK_CHECKOUT WRAP=${{FORGE_WRAP:+set}} PUSHBLOCK=${{GIT_CONFIG_COUNT:+set}} PWD=$PWD\" >> {log}\n\
-             case $1 in verify) [ -f {c}/verify-fails ] && {{ echo 'verify broke'; exit 1; }} ;; gate) [ -f {c}/gate-fails ] && {{ echo '{{\"problems\": [\"no evidence\"]}}'; exit 1; }} ;; esac\nexit 0\n",
+             case $1 in verify) [ -f {c}/verify-fails ] && {{ echo 'verify broke'; exit 1; }}; [ -f {c}/verify-throws ] && {{ echo 'forge: service api exited before it answered' >&2; exit 1; }} ;; gate) [ -f {c}/gate-fails ] && {{ echo '{{\"problems\": [\"no evidence\"]}}'; exit 1; }} ;; esac\nexit 0\n",
             log = log.display(),
             c = ctl.display()
         );
@@ -3233,6 +3236,10 @@ mod tests {
         let err = jobs.merge(&id, false, true).unwrap_err().to_string();
         assert!(err.contains("forge verified the work itself and it failed") && err.contains("verify broke"), "{err}");
         std::fs::remove_file(ctl.join("verify-fails")).unwrap();
+        std::fs::write(ctl.join("verify-throws"), "").unwrap();
+        let err = jobs.merge(&id, false, true).unwrap_err().to_string();
+        assert!(err.contains("forge verified the work itself and it failed") && err.contains("service api exited before it answered"), "a reason only on stderr reaches the task card: {err}");
+        std::fs::remove_file(ctl.join("verify-throws")).unwrap();
         std::fs::write(ctl.join("gate-fails"), "").unwrap();
         let err = jobs.merge(&id, false, true).unwrap_err().to_string();
         assert!(err.contains("will not merge") && err.contains("no evidence"), "{err}");

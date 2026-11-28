@@ -121,6 +121,7 @@ async function main() {
       print(
         [`${run.ok ? "PASS" : "FAIL"} forge verify ${run.id}: ${run.passed} passed${run.flaky ? ` (${run.flaky} flaky)` : ""}, ${run.failed} failed (${(run.ms / 1000).toFixed(0)} s)`,
           `evidence: ${run.evidence}`,
+          ...run.problems,
           ...failed.map((r) => `\n${r.id} (${r.viewport}): ${r.problems.join("; ")}\n  evidence: ${r.evidence.map((f) => `${run.evidence}/${r.id}--${r.viewport}/${f}`).join(", ")}`),
         ].join("\n"),
         run,

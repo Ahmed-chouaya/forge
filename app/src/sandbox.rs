@@ -1007,6 +1007,29 @@ mod tests {
         }
     }
 
+    /// Forge's pre-merge check runs the dev server and each service in its own fence: one reaches another's forwarded
+    /// port through the host's loopback (`--to-host`), a fence without it cannot.
+    #[test]
+    fn a_fence_reaches_another_fences_inbound_port() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if available().is_err() {
+            return;
+        }
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let b = Fence { write: vec![dir.path().to_path_buf()], inbound_port: Some(port), ..Default::default() };
+        let (prog, args) = wrap("sh", &["-c".into(), format!("echo service-b > index.html; exec timeout 20 python3 -m http.server {port} --bind 127.0.0.1")], &[], dir.path(), &b);
+        let mut server = std::process::Command::new(prog).args(args).current_dir(dir.path()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        assert!(http_get("127.0.0.1", port).contains("service-b"), "fence B serves on the host's loopback");
+        let fetch = format!("python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:{port}/index.html', timeout=3).read().decode())\" 2>&1 || echo REFUSED");
+        let a = fenced(&Fence { host_ports: vec![port], ..Default::default() }, Path::new("/"), &fetch).unwrap().1;
+        let c = fenced(&Fence::default(), Path::new("/"), &fetch).unwrap().1;
+        let _ = server.kill();
+        let _ = server.wait();
+        assert!(a.contains("service-b"), "fence A with --to-host {port} gets the page: {a}");
+        assert!(!c.contains("service-b") && c.contains("REFUSED"), "fence C without it is refused: {c}");
+    }
+
     #[test]
     fn a_worker_keeps_its_writes_and_a_command_has_no_login() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());

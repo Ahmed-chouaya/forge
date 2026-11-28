@@ -11,9 +11,9 @@ test("without FORGE_WRAP a repository command runs as before", () => {
 });
 
 test("with FORGE_WRAP it goes through forge-app wrap with its evidence folder and ports", () => {
-  const [prog, args] = fencedShell("npm test", { cwd: "/r", evidence: "/e", inbound: 3000, toHost: 3000 }, "/bin/forge-app");
+  const [prog, args] = fencedShell("npm test", { cwd: "/r", evidence: "/e", inbound: 3000, toHost: [3000, undefined, 4100] }, "/bin/forge-app");
   assert.equal(prog, "/bin/forge-app");
-  assert.deepEqual(args, ["wrap", "--cwd", "/r", "--evidence", "/e", "--inbound", "3000", "--to-host", "3000", "--", "sh", "-c", "npm test"]);
+  assert.deepEqual(args, ["wrap", "--cwd", "/r", "--evidence", "/e", "--inbound", "3000", "--to-host", "3000", "--to-host", "4100", "--", "sh", "-c", "npm test"]);
   assert.equal(portOf("http://localhost:5173/x"), 5173);
   assert.equal(portOf("https://example.com"), 443);
 });

@@ -97,7 +97,7 @@ export type ForgeConfig = {
   checks: Check[]
   verifiers: Verifier[]
   method?: Partial<Method>
-  dev?: { command: string; url: string }
+  dev?: { command: string; url: string; services?: { name: string; command: string }[] }
   features?: { discover?: "next-app-router" | null; trace?: "ts-imports" | null; aliases?: Record<string, string>; authGroups?: string[] }
   browser?: { auth?: { loginPath: string; emailEnv: string; passwordEnv: string }; viewports?: ("desktop" | "phone")[]; ignoreConsole?: string[] }
   concurrency?: number

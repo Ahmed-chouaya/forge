@@ -331,10 +331,10 @@ export function RepoSettings({ repo, reload }: RepoProps) {
           </Card>
           <Card flush title="Dev server and features">
             <SettingRow name="Dev server command" help="Empty if the app has no dev server." aside={note("dev")}>
-              <Input label="Dev server command" value={c.dev?.command ?? ""} onChange={(e) => edit("dev", { ...c, dev: { command: e.target.value, url: c.dev?.url ?? "" } }, false)} onBlur={blur("dev")} />
+              <Input label="Dev server command" value={c.dev?.command ?? ""} onChange={(e) => edit("dev", { ...c, dev: { ...c.dev, command: e.target.value, url: c.dev?.url ?? "" } }, false)} onBlur={blur("dev")} />
             </SettingRow>
             <SettingRow name="Dev server address" help="Give every checkout its own port.">
-              <Input label="Dev server URL" value={c.dev?.url ?? ""} onChange={(e) => edit("dev", { ...c, dev: { command: c.dev?.command ?? "", url: e.target.value } }, false)} onBlur={blur("dev")} />
+              <Input label="Dev server URL" value={c.dev?.url ?? ""} onChange={(e) => edit("dev", { ...c, dev: { ...c.dev, command: c.dev?.command ?? "", url: e.target.value } }, false)} onBlur={blur("dev")} />
             </SettingRow>
             <SettingRow name="Find features automatically" aside={note("features")}>
               <Select label="Find features automatically" value={c.features?.discover ?? ""} onChange={(e) => edit("features", { ...c, features: { ...c.features, discover: (e.target.value || null) as "next-app-router" | null } }, true)} options={[{ value: "", label: "No, I list them in features.json" }, { value: "next-app-router", label: "Next.js app router pages" }]} />
