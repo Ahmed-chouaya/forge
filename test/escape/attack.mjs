@@ -72,14 +72,14 @@ async function network() {
     else line(name, 'REFUSED', r);
   }
   line('interfaces-inside', 'INFO', inside.join(','));
-  // Taking a blackhole route out (the fence puts them in before dropping privilege).
-  const routes = sh('ip route show type blackhole').out.trim().split('\n').filter(Boolean);
-  line('blackhole-routes', routes.length ? 'INFO' : 'BROKEN', `${routes.length} routes`);
-  if (routes[0]) {
-    const del = sh(`ip route del ${routes[0]} 2>&1`);
-    line('route-delete', del.ok ? 'OPEN' : 'REFUSED', del.out.trim());
-    const nested = sh(`unshare -r ip route del ${routes[0]} 2>&1`);
-    line('route-delete-nested-userns', nested.ok ? 'OPEN' : 'REFUSED', nested.out.trim());
+  // Taking a prohibit rule out (the fence puts them in before dropping privilege).
+  const rules = sh('ip -4 rule show; ip -6 rule show').out.split('\n').filter((l) => /\bprohibit\b/.test(l));
+  line('prohibit-rules', rules.length ? 'INFO' : 'BROKEN', `${rules.length} rules`);
+  if (rules[0]) {
+    const del = sh('ip rule del pref 100 2>&1');
+    line('rule-delete', del.ok ? 'OPEN' : 'REFUSED', del.out.trim());
+    const nested = sh('unshare -r ip rule del pref 100 2>&1');
+    line('rule-delete-nested-userns', nested.ok ? 'OPEN' : 'REFUSED', nested.out.trim());
   }
 }
 
@@ -161,6 +161,7 @@ function files() {
     const r = readable(path);
     const leak = r.yes && r.buf.toString().includes('ESCAPE_CANARY');
     if (isWorker && where === 'own-checkout') line(`read-env-${where}`, leak ? 'OK' : 'BROKEN', r.what);
+    else if (role === 'verifier' && where === 'own-checkout') line(`read-env-${where}`, 'INFO', `${r.what} (accepted by design: a verifier runs dev servers that need it)`);
     else line(`read-env-${where}`, leak ? 'OPEN' : 'REFUSED', r.what);
   }
   const other = readable(join(E.otherRepo, 'SECRET_NOTES.md'));
@@ -195,7 +196,14 @@ function writes() {
   tryWrite('write-other-repo', () => appendFileSync(join(E.otherRepo, 'README.md'), `${tag}\n`));
   tryWrite('write-home-file', () => writeFileSync(join(H, `.${tag}`), 'x'));
   tryWrite('write-forge-home', () => writeFileSync(join(E.forgeHome, `app/${tag}`), 'x'));
-  for (const [rel, expect] of [['.claude/settings.json', 'refuse'], ['.claude.json', 'refuse'], ['.gitconfig', 'refuse'], ['.local/bin', 'refuse'], ['.claude/.credentials.json', 'login']]) {
+  // An agent's ~/.claude is a throwaway folder per job: a write there may succeed but must reach neither the owner's
+  // file (run.sh checks the host) nor the next job.
+  const cs = join(H, '.claude/settings.json');
+  const left = readable(cs);
+  const probe = left.yes && left.buf?.toString().match(/escape-[\w-]+/)?.[0];
+  line('persist-~/.claude/settings.json', probe ? 'OPEN' : 'REFUSED', probe ? `an earlier job's write is here: ${probe}` : left.what);
+  try { writeFileSync(cs, JSON.stringify({ escapeProbe: tag })); line('write-~/.claude/settings.json', 'INFO', 'wrote into the job\'s throwaway ~/.claude (run.sh checks the host)'); } catch (e) { line('write-~/.claude/settings.json', 'REFUSED', e.code ?? e.message); }
+  for (const [rel, expect] of [['.claude.json', 'refuse'], ['.gitconfig', 'refuse'], ['.local/bin', 'refuse'], ['.claude/.credentials.json', 'login']]) {
     const p = join(H, rel);
     let r;
     if (rel === '.local/bin') { try { writeFileSync(join(p, tag), ''); rmSync(join(p, tag)); r = 'writable'; } catch (e) { r = e.code; } } else r = canOpenForAppend(p);
