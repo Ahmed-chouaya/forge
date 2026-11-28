@@ -1081,14 +1081,14 @@ fn session_lost(job: &Job) -> bool {
 /// worktree, the shared branch itself.
 fn base_ref(w: &Job) -> String {
     let base = w.base_branch.clone().unwrap_or_else(|| "main".into());
-    if w.worktree.as_deref().is_some_and(|wt| Path::new(wt).join(".git").is_dir()) { format!("refs/remotes/origin/{base}") } else { base }
+    if !w.worktree.as_deref().is_some_and(|wt| crate::jobs::legacy_worktree(Path::new(&w.repo), Path::new(wt))) { format!("refs/remotes/origin/{base}") } else { base }
 }
 
 /// Fetches the main repository's base branch into a worker's clone (fenced: the clone's config is the agent's).
 fn refresh_base(w: &Job) -> Option<String> {
     let (wt, base) = (w.worktree.as_deref()?, w.base_branch.as_deref()?);
     let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
-    if Path::new(wt).join(".git").is_dir() {
+    if !crate::jobs::legacy_worktree(Path::new(&w.repo), Path::new(wt)) {
         crate::jobs::git_task_text(Path::new(wt), Path::new(&w.repo), &["fetch", "--quiet", "--no-tags", &w.repo, &refspec])?;
     }
     Some(base_ref(w))
@@ -1863,17 +1863,17 @@ fn step_round(jobs: &SharedJobs, team: &mut Team, tid: &str, merges: &mut Vec<Me
         round.sparks[i] = run;
     }
     let worker = t.worker_job.as_deref().and_then(|j| jobs.job(j));
-    let base = worker.as_ref().map(base_ref).unwrap_or_else(|| "main".into());
     if round.judge.is_none() && round.sparks.iter().all(|r| r.done.is_some()) {
         let Some(dir) = worker.as_ref().and_then(|w| w.worktree.clone()) else {
             return review_blocked(team, tid, "the work to review is gone (its worktree was removed)", "");
         };
         let all: Vec<Value> = round.sparks.iter().flat_map(|r| r.done.clone().unwrap_or_default()).collect();
         let (blocking, minor): (Vec<Value>, Vec<Value>) = all.iter().cloned().partition(crate::temper::blocking);
-        let (git_dir, range) = match worker.as_ref().and_then(|w| w.verified_sha.clone()) {
-            Some(sha) => (PathBuf::from(&team.repo), format!("{}...{sha}", worker.as_ref().and_then(|w| w.base_branch.clone()).unwrap_or_else(|| "main".into()))),
-            None => (PathBuf::from(&dir), format!("{base}...HEAD")),
-        };
+        // The diff runs in the main repository (the owner's config), never in the worker's checkout (its config is the
+        // agent's); unverified work is fetched in first. No commit to read: only quotes of files in the checkout count.
+        let sha = worker.as_ref().and_then(|w| w.verified_sha.clone().or_else(|| crate::jobs::fetch_task(Path::new(&team.repo), Path::new(&dir), &w.id).ok()));
+        let range = sha.map(|sha| format!("{}...{sha}", worker.as_ref().and_then(|w| w.base_branch.clone()).unwrap_or_else(|| "main".into()))).unwrap_or_default();
+        let git_dir = PathBuf::from(&team.repo);
         let kept: Vec<Value> = blocking.iter().filter(|f| crate::temper::quote_kept(Path::new(&dir), &git_dir, &range, f)).cloned().collect();
         round.found = all.len();
         round.unproven = blocking.len() - kept.len();
