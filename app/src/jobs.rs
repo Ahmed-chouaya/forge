@@ -1288,7 +1288,7 @@ fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>,
     if !relay {
         return Ok((prog, wrapped, vec![], true));
     }
-    let me = std::env::current_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
+    let me = self_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
     Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat(), vec![], true))
 }
 
@@ -1298,8 +1298,21 @@ pub fn wrap_env() -> Result<Vec<(String, String)>> {
     if !use_fence().map_err(|why| anyhow!(why))? {
         return Ok(vec![]);
     }
-    let exe = std::env::current_exe()?;
+    let exe = self_exe()?;
     Ok(vec![("FORGE_WRAP".to_string(), exe.to_string_lossy().into_owned())])
+}
+
+/// forge-app's own path. A rebuild while the app runs makes current_exe() "<path> (deleted)"; the rebuilt binary at
+/// <path> has the same `relay` and `wrap` subcommands, so launch that.
+fn self_exe() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(live_exe)
+}
+
+fn live_exe(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from) {
+        Some(rebuilt) if rebuilt.exists() => rebuilt,
+        _ => exe,
+    }
 }
 
 /// The part of forge-app's own environment its merge verification CLI gets. That CLI runs in a checkout of a worker's
@@ -1810,6 +1823,18 @@ pub fn rule_prompt(correction: &str, repo: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_exe_follows_a_rebuilt_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("forge-app");
+        let deleted = PathBuf::from(format!("{} (deleted)", bin.display()));
+        // Nothing rebuilt yet: keep what the kernel said.
+        assert_eq!(live_exe(deleted.clone()), deleted);
+        std::fs::write(&bin, "").unwrap();
+        assert_eq!(live_exe(deleted), bin);
+        assert_eq!(live_exe(bin.clone()), bin);
+    }
 
     #[test]
     fn merge_verification_gets_none_of_forges_secrets() {
