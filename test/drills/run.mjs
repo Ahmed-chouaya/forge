@@ -289,6 +289,32 @@ const drills = {
     return s;
   },
 
+  async 'stop-cancel-a-running-worker-then-kill'() {
+    // Re-review finding 2: the stop of a running agent was saved only when its follow ended (seconds later); forge
+    // killed in that window found it running, it ended failed after the restart and the task spent a try.
+    const s = await teamScene('stop-running', {}, { worker: model('worker-slow') });
+    const w = await s.until('the worker to run', async () => (await s.jobs()).find((j) => j.kind === 'agent' && j.status === 'running' && s.jobFile(j.id).pid), 120);
+    await sleep(2000);
+    const stop = await s.api('POST', '/api/stop-all', { cancel: true });
+    const onDisk = s.jobFile(w.id).status;
+    await s.restart();
+    await sleep(3000);
+    const after = s.jobFile(w.id);
+    await s.api('POST', '/api/start-all', {});
+    const out = await teamOutcome(s, `stop with cancel of running worker ${w?.id}, kill -9 at once (job on disk at the kill: ${onDisk}); after restart it is ${after.status}; then Start`);
+    delete out.checks['worker ran once'];
+    const task = (await s.team())?.tasks?.[0] ?? {};
+    record('4c stop with cancel of a running worker, forge killed within a second', {
+      'stop cancelled it': stop.body.cancelled === 1,
+      'the stop was on disk before the kill': onDisk === 'cancelled',
+      'still cancelled after the restart': after.status === 'cancelled',
+      'the stopped run spent no try': task.attempts === 0 && !(task.verdicts ?? []).some((v) => !v.pass),
+      'no tool token file left': s.tokenFiles().length === 0,
+      ...out.checks,
+    }, `${out.observed}; attempts=${task.attempts}`);
+    return s;
+  },
+
   // ---------- 5. lead chat reply and orchestrator turn ----------
   async 'lead-reply-killed-while-running'() {
     const s = new Scene('lead-reply');

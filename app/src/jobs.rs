@@ -345,8 +345,13 @@ impl Jobs {
         if let Ok(entries) = std::fs::read_dir(jobs_dir()) {
             for entry in entries.flatten() {
                 if let Ok(mut job) = read_json(&entry.path()).and_then(|v| serde_json::from_value::<Job>(v).map_err(Into::into)) {
-                    if job.status == Status::Running && job.pid.is_none() {
+                    if job.status == Status::Running && job.pid.is_none() && log_path(&job.id, "out").exists() {
+                        // forge died between starting the agent and saving its pid: find it by the log it writes to.
+                        job.pid = pid_writing_to(&log_path(&job.id, "out"));
+                    }
+                    if job.status == Status::Running && job.pid.is_none() && !log_path(&job.id, "out").exists() {
                         // forge died while it set this job up: not the agent's failure (a team redoes it, no try spent).
+                        let _ = std::fs::remove_file(token_file(&job.id));
                         job.status = Status::Cancelled;
                         job.ended = Some(now_secs());
                         job.lines.push("[forge-app restarted before this job's agent started]".into());
@@ -364,8 +369,15 @@ impl Jobs {
             jobs.persist(id);
         }
         crate::team::spare_cancelled(&never_started);
-        let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running).cloned().collect();
+        // A job cancelled with its pid whose follow never finished (forge died within seconds of the stop) is followed
+        // to its end too, so its process, logs and token file are cleaned up; its status stays Cancelled.
+        let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running || (j.status == Status::Cancelled && j.pid.is_some() && log_path(&j.id, "out").exists())).cloned().collect();
         for job in resume {
+            if job.status == Status::Cancelled {
+                if let Some(pid) = job.pid.filter(|p| pid_alive(*p)) {
+                    unsafe_kill_group(pid);
+                }
+            }
             jobs.update(&job.id, |j| {
                 j.lines.truncate(j.pre_lines);
                 j.lines.push("[forge-app restarted: following this job again]".into());
@@ -496,29 +508,33 @@ impl Jobs {
         Ok(())
     }
 
+    /// Another running job in `job`'s checkout (a send-back or retry continues in the same clone).
+    fn busy_in(&self, job: &Job) -> Option<String> {
+        job.worktree.as_ref()?;
+        self.jobs.lock().unwrap().values().find(|j| j.id != job.id && j.status == Status::Running && j.worktree == job.worktree).map(|j| j.id.clone())
+    }
+
     pub fn repo_of(&self, id: &str) -> Option<String> {
         self.jobs.lock().unwrap().get(id).map(|j| j.repo.clone())
     }
 
+    /// Decided under the jobs lock, the same one spawn_process records a pid under, so a job is either cancelled before
+    /// it launches (spawn_process then kills what it just started) or killed by its pid; and written to disk at once, so a
+    /// restart right after still knows the stop was on purpose.
     pub fn cancel(&self, id: &str) -> Result<()> {
-        let Some(pid) = self.pids.lock().unwrap().get(id).copied() else {
-            // Still being set up: it never launches (start_agent checks before spawning).
-            let mut found = false;
-            self.update(id, |j| {
-                if j.status == Status::Running && j.pid.is_none() {
-                    j.status = Status::Cancelled;
-                    j.ended = Some(now_secs());
-                    found = true;
-                }
-            });
-            if !found {
-                bail!("job {id} is not running");
+        let pid = {
+            let mut all = self.jobs.lock().unwrap();
+            let Some(j) = all.get_mut(id).filter(|j| j.status == Status::Running) else { bail!("job {id} is not running") };
+            j.status = Status::Cancelled;
+            if j.pid.is_none() {
+                j.ended = Some(now_secs());
             }
-            self.persist(id);
-            return Ok(());
+            j.pid
         };
-        unsafe_kill_group(pid);
-        self.update(id, |j| j.status = Status::Cancelled);
+        if let Some(pid) = pid {
+            unsafe_kill_group(pid);
+        }
+        self.persist(id);
         Ok(())
     }
 
@@ -544,7 +560,9 @@ impl Jobs {
         self.update(id, |j| j.lines.push(line));
     }
 
+    /// A job that never launched: its tool token file goes too.
     fn fail(&self, id: &str, why: String) {
+        let _ = std::fs::remove_file(token_file(id));
         self.update(id, |j| {
             j.lines.push(format!("✗ {why}"));
             j.status = Status::Failed;
@@ -671,7 +689,7 @@ impl Jobs {
             (true, Some(&port)) => {
                 let token = crate::auth::random_hex(32);
                 self.update(&id, |j| j.tool_token = Some(crate::tools::hash_token(&token)));
-                let file = forge_home().join("app").join("agent-mcp").join(format!("{id}.json"));
+                let file = token_file(&id);
                 let config = if runtime == "opencode" { crate::tools::opencode_config(port, &token) } else { crate::tools::mcp_config(port, &token) };
                 if let Err(e) = write_private(&file, &config.to_string()) {
                     self.fail(&id, format!("could not write the tool config: {e:#}"));
@@ -729,9 +747,11 @@ impl Jobs {
             // Cancelled, or the owner stopped everything, while the clone was made: it never launches. A stopped team's
             // job is spared, so the team redoes it after Start without counting a failure.
             if me.job(&id).is_none_or(|j| j.status != Status::Running) {
+                let _ = std::fs::remove_file(token_file(&id));
                 return;
             }
             if stopped() && !spec.owner_turn {
+                let _ = std::fs::remove_file(token_file(&id));
                 crate::team::spare_cancelled(std::slice::from_ref(&id));
                 if me.cancel(&id).is_ok() {
                     me.log(&id, format!("✗ {STOPPED} before this agent started"));
@@ -771,14 +791,29 @@ impl Jobs {
         cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err)).process_group(0).kill_on_drop(false);
         let child = cmd.spawn().map_err(|e| anyhow!("could not start {program}: {e}"))?;
         let pid = child.id();
-        if let Some(pid) = pid {
-            self.pids.lock().unwrap().insert(id.to_string(), pid);
+        // Recorded under the jobs lock only if the job is still running: a cancel that landed since the caller's check
+        // (Stop with cancel) means it must not run, so it is killed at once and followed only to clean up.
+        let launched = {
+            let mut all = self.jobs.lock().unwrap();
+            match all.get_mut(id).filter(|j| j.status == Status::Running) {
+                Some(j) => {
+                    j.pid = pid;
+                    j.agent = agent;
+                    j.pre_lines = j.lines.len();
+                    if let Some(pid) = pid {
+                        self.pids.lock().unwrap().insert(id.to_string(), pid);
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if !launched {
+            if let Some(pid) = pid {
+                unsafe_kill_group(pid);
+            }
+            self.log(id, "✗ stopped before this agent started");
         }
-        self.update(id, |j| {
-            j.pid = pid;
-            j.agent = agent;
-            j.pre_lines = j.lines.len();
-        });
         self.persist(id);
         let me = self.clone();
         let jid = id.to_string();
@@ -927,7 +962,7 @@ impl Jobs {
         if agent {
             crate::sandbox::drop_agent_login(&id);
             // Its tool token is dead now (the job is no longer running); the file holding it goes too.
-            let _ = std::fs::remove_file(forge_home().join("app").join("agent-mcp").join(format!("{id}.json")));
+            let _ = std::fs::remove_file(token_file(&id));
         }
         if agent && app_settings()["notify"] != false {
             if let Some(j) = self.job(&id) {
@@ -957,6 +992,10 @@ impl Jobs {
         let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
         let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
         let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
+        // Its HEAD would be half-done work, and the cleanup after the merge would kill that job.
+        if let Some(busy) = self.busy_in(&job) {
+            bail!("{MERGE_WAIT}: {busy} is still working in this task's checkout");
+        }
         if job.review.as_deref().is_some_and(|r| r.starts_with("merged")) {
             // Forge may have died while cleaning up after it: finish that.
             remove_worktree(&job.repo, &worktree, &branch, false);
@@ -1005,6 +1044,18 @@ impl Jobs {
             bail!("{MERGE_WAIT}: {why}");
         }
         let subject = crate::store::git(repo, &["log", "-1", "--format=%s", &sha]).filter(|s| !s.is_empty()).unwrap_or_else(|| job.title.clone());
+        // A file the task adds must never replace the owner's git-ignored file at that path (a local database,
+        // .env.local): git's merge overwrites ignored files, and its --no-overwrite-ignore does nothing under ort (git
+        // 2.56). Untracked, not ignored files git refuses by itself.
+        let added = std::process::Command::new("git").args(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", &sha]).current_dir(repo).output()?;
+        if !added.status.success() {
+            bail!("could not list the files {branch} adds: {}", String::from_utf8_lossy(&added.stderr).trim());
+        }
+        let added = String::from_utf8_lossy(&added.stdout).into_owned();
+        let clash: Vec<&str> = added.split('\0').filter(|p| !p.is_empty() && repo.join(p).symlink_metadata().is_ok()).collect();
+        if !clash.is_empty() {
+            bail!("merging {branch} into {target} failed, nothing changed: the task commits {}, where the owner's checkout already has a file git ignores (kept as it is); the task must not commit it", clash.join(", "));
+        }
         let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-m", &format!("Merge {branch}: {subject}"), &sha]).current_dir(repo).output()?;
         if !out.status.success() {
             // Only forge's own merge: there was no merge in progress before it (checkout_busy).
@@ -1070,11 +1121,22 @@ impl Jobs {
     pub fn discard(&self, id: &str) -> Result<()> {
         let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
         if let (Some(worktree), Some(branch)) = (&job.worktree, &job.branch) {
-            // The clone holds the only copy of the worker's commits: keep them (`git log refs/forge/kept/<job>`),
-            // unless a branch already has them. Never deleted automatically.
+            if let Some(busy) = self.busy_in(&job) {
+                bail!("{busy} is still working in this task's checkout: stop it or wait for it first");
+            }
+            // The clone holds the only copy of the worker's commits: keep its HEAD (`git log refs/forge/kept/<job>`)
+            // and its branches (`refs/forge/kept/<job>-heads/*`; not its stashes), unless a branch other than the task's
+            // own (a legacy worktree's, deleted below) already has them. Never deleted automatically; if they cannot be
+            // kept, the checkout is not removed either.
             let (repo, kept) = (Path::new(&job.repo), format!("refs/forge/kept/{id}"));
-            if Path::new(worktree).is_dir() && fetch_head(repo, Path::new(worktree), &kept).is_ok() && crate::store::git(repo, &["rev-list", "-n1", &kept, "--not", "--branches"]).is_some_and(|s| s.is_empty()) {
-                let _ = std::process::Command::new("git").args(["update-ref", "-d", &kept]).current_dir(repo).output();
+            if Path::new(worktree).is_dir() {
+                fetch_refs(repo, Path::new(worktree), &[format!("+HEAD:{kept}"), format!("+refs/heads/*:{kept}-heads/*")]).map_err(|e| anyhow!("could not keep this task's commits, so its checkout {worktree} was left in place: {e:#}"))?;
+                let refs = crate::store::git(repo, &["for-each-ref", "--format=%(refname)", &kept, &format!("{kept}-heads/")]).unwrap_or_default();
+                for r in refs.lines() {
+                    if crate::store::git(repo, &["rev-list", "-n1", r, "--not", &format!("--exclude={branch}"), "--branches"]).is_some_and(|s| s.is_empty()) {
+                        let _ = std::process::Command::new("git").args(["update-ref", "-d", r]).current_dir(repo).output();
+                    }
+                }
             }
             remove_worktree(&job.repo, worktree, branch, true);
         }
@@ -1093,6 +1155,24 @@ fn logs_dir() -> PathBuf {
 
 fn log_path(id: &str, stream: &str) -> PathBuf {
     logs_dir().join(format!("{id}.{stream}"))
+}
+
+/// The tool server token config a job's runtime reads (see start_agent).
+fn token_file(id: &str) -> PathBuf {
+    forge_home().join("app").join("agent-mcp").join(format!("{id}.json"))
+}
+
+/// The process forge started with its stdout on `log`: the topmost of those writing to it (its children inherit it).
+fn pid_writing_to(log: &Path) -> Option<u32> {
+    let writers: Vec<(u32, u32)> = std::fs::read_dir("/proc").ok()?.flatten().filter_map(|e| {
+        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+        (std::fs::read_link(e.path().join("fd/1")).ok()? == log).then_some(())?;
+        // ppid is the 2nd field after the parenthesised command name.
+        let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+        let ppid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+        Some((pid, ppid))
+    }).collect();
+    writers.iter().find(|(_, ppid)| !writers.iter().any(|(p, _)| p == ppid)).map(|(pid, _)| *pid)
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -1569,14 +1649,19 @@ pub fn fetch_task(repo: &Path, clone: &Path, job: &str) -> Result<String> {
 }
 
 fn fetch_head(repo: &Path, clone: &Path, reference: &str) -> Result<String> {
+    fetch_refs(repo, clone, &[format!("+HEAD:{reference}")])?;
+    crate::store::git(repo, &["rev-parse", reference]).ok_or_else(|| anyhow!("the task's branch has no commit"))
+}
+
+fn fetch_refs(repo: &Path, clone: &Path, refspecs: &[String]) -> Result<()> {
     // Unfenced in the main repository: nothing its config could name runs (fsmonitor, hooks, a remote's upload-pack,
     // other transports, submodules, auto maintenance), in case that config was ever poisoned.
     let safe = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "protocol.allow=never", "protocol.file.allow=always", "fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0", "core.alternateRefsCommand="];
-    let out = std::process::Command::new("git").args(safe.iter().flat_map(|c| ["-c", c])).args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack=git-upload-pack"]).arg(clone).arg(format!("+HEAD:{reference}")).current_dir(repo).output()?;
+    let out = std::process::Command::new("git").args(safe.iter().flat_map(|c| ["-c", c])).args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack=git-upload-pack"]).arg(clone).args(refspecs).current_dir(repo).output()?;
     if !out.status.success() {
         bail!("could not read the task's branch: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    crate::store::git(repo, &["rev-parse", reference]).ok_or_else(|| anyhow!("the task's branch has no commit"))
+    Ok(())
 }
 
 /// Why the owner's main checkout cannot take a merge now: it would land on no branch, or a failed merge's abort
@@ -2095,6 +2180,182 @@ mod tests {
         unsafe { std::env::remove_var("FORGE_TEST_RUNTIME") };
     }
 
+    /// A process that writes its pid to `file` and then sleeps, launched through spawn_process.
+    fn spawn_sleeper(jobs: &SharedJobs, id: &str, file: &Path) -> Result<()> {
+        let launch = Launch { program: "sh".into(), args: vec!["-c".into(), format!("echo $$ > {}; sleep 30; true", file.display())], agent: false, fence: None };
+        jobs.spawn_process(id, &Workspace { cwd: "/".into(), ..Default::default() }, launch, vec![])
+    }
+
+    fn read_pid(file: &Path) -> u32 {
+        for _ in 0..50 {
+            if let Some(p) = std::fs::read_to_string(file).ok().and_then(|t| t.trim().parse().ok()) {
+                return p;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("no pid in {file:?}");
+    }
+
+    #[test]
+    fn a_cancel_between_the_last_check_and_the_spawn_kills_the_agent_at_once() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let id = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        // Stop with cancel landed after start_agent's last check: the job is Cancelled with no pid when the spawn runs.
+        jobs.cancel(&id).unwrap();
+        let file = home.path().join("pid");
+        spawn_sleeper(&jobs, &id, &file).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        // Killed before or after it wrote its pid: either way no shell with its script is left.
+        let mark = file.to_string_lossy().into_owned();
+        let alive: Vec<String> = std::fs::read_dir("/proc").unwrap().flatten().filter(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&mark))).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        for p in &alive {
+            let _ = std::process::Command::new("kill").args(["-KILL", &format!("-{p}")]).status();
+        }
+        let j = jobs.job(&id).unwrap();
+        assert!(alive.is_empty(), "the cancelled agent kept running: {alive:?}");
+        assert_eq!((j.status, j.pid), (Status::Cancelled, None));
+    }
+
+    #[test]
+    fn a_cancel_of_a_running_agent_is_on_disk_at_once_and_a_restart_keeps_it_cancelled() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let id = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        let file = home.path().join("pid");
+        spawn_sleeper(&jobs, &id, &file).unwrap();
+        read_pid(&file);
+        jobs.cancel(&id).unwrap();
+        // forge killed -9 right now: what is on disk is what the restarted forge sees.
+        let on_disk: Job = serde_json::from_value(read_json(&jobs_dir().join(format!("{id}.json"))).unwrap()).unwrap();
+        assert_eq!(on_disk.status, Status::Cancelled, "the stop was not saved");
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let again = Jobs::load();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(again.job(&id).unwrap().status, Status::Cancelled);
+    }
+
+    #[test]
+    fn a_restart_between_spawn_and_saving_the_pid_finds_the_agent_and_follows_it() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        // On disk: running, no pid; its out log exists and a live process writes to it.
+        let jobs = Jobs::default();
+        let id = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        std::fs::create_dir_all(logs_dir()).unwrap();
+        let out = std::fs::File::create(log_path(&id, "out")).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").stdout(out).spawn().unwrap();
+        let again = Jobs::load();
+        let j = again.job(&id).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((j.status, j.pid), (Status::Running, Some(child.id())), "the running agent was orphaned");
+
+        // No out log: it never started; its tool token file goes with it.
+        let id2 = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        let token = forge_home().join("app").join("agent-mcp").join(format!("{id2}.json"));
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        std::fs::write(&token, "{}").unwrap();
+        let again = Jobs::load();
+        assert_eq!(again.job(&id2).unwrap().status, Status::Cancelled);
+        assert!(!token.exists(), "a never-started job's tool token file was left");
+    }
+
+    #[test]
+    fn discarding_a_legacy_worktree_keeps_its_commits() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        git_in(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let wt = home.path().join("wt");
+        let branch = "forge/1795660777009-legacy";
+        git_in(root, &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()]);
+        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "work"]);
+        let work = crate::store::git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        let jobs = Jobs::default();
+        let repo_s = root.to_string_lossy().into_owned();
+        let ws = Workspace { cwd: wt.to_string_lossy().into_owned(), worktree: Some(wt.to_string_lossy().into_owned()), branch: Some(branch.into()), ..Default::default() };
+        let id = jobs.insert("1795660777009-agent".into(), &repo_s, "agent", "t", None, None, &ws);
+        jobs.discard(&id).unwrap();
+        assert!(crate::store::git(root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).is_none(), "the legacy branch is removed");
+        assert_eq!(crate::store::git(root, &["rev-parse", "-q", "--verify", &format!("refs/forge/kept/{id}")]).as_deref(), Some(work.as_str()), "the work is lost");
+    }
+
+    #[test]
+    fn discard_keeps_every_branch_of_the_clone_and_never_deletes_what_it_could_not_keep() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let (_repo, repo_s, ws, jobs, id) = repo_with_task("1795660777010-agent");
+        let (root, wt) = (Path::new(&repo_s), PathBuf::from(ws.worktree.clone().unwrap()));
+        git_in(&wt, &["checkout", "-q", "-b", "side"]);
+        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "side work"]);
+        let side = crate::store::git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        // HEAD on a branch with no commit: it cannot be fetched.
+        git_in(&wt, &["symbolic-ref", "HEAD", "refs/heads/nothing"]);
+        assert!(jobs.discard(&id).is_err(), "discard went on without keeping the work");
+        assert!(wt.is_dir(), "the checkout was deleted although its commits could not be kept");
+        git_in(&wt, &["checkout", "-q", "side"]);
+        git_in(&wt, &["checkout", "-q", "-b", "other"]);
+        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "other work"]);
+        jobs.discard(&id).unwrap();
+        assert!(!wt.exists());
+        assert_eq!(crate::store::git(root, &["rev-parse", "-q", "--verify", &format!("refs/forge/kept/{id}-heads/side")]).as_deref(), Some(side.as_str()), "a branch other than HEAD was lost");
+    }
+
+    #[test]
+    fn discard_and_merge_refuse_while_a_later_run_works_in_the_same_checkout() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let (_repo, repo_s, ws, jobs, id) = repo_with_task("1795660777011-agent");
+        jobs.update(&id, |j| j.status = Status::Ok);
+        // A send-back continues in the same clone.
+        let later = jobs.insert("1795660777012-agent".into(), &repo_s, "agent", "Send back", Some(id.clone()), None, &ws);
+        let discard = jobs.discard(&id);
+        assert!(Path::new(ws.worktree.as_deref().unwrap()).is_dir(), "the later run's checkout was deleted");
+        assert!(discard.is_err_and(|e| e.to_string().contains(&later)));
+        let merge = jobs.merge(&id, true, true);
+        assert!(merge.is_err_and(|e| e.to_string().contains(&later)), "merged the later run's half-done work");
+        assert!(Path::new(ws.worktree.as_deref().unwrap()).is_dir());
+    }
+
+    #[test]
+    fn a_merge_never_overwrites_the_owners_ignored_files() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let (_repo, repo_s, ws, jobs, id) = repo_with_task("1795660777013-agent");
+        let (root, wt) = (Path::new(&repo_s), PathBuf::from(ws.worktree.clone().unwrap()));
+        std::fs::write(root.join(".gitignore"), "local.db\n").unwrap();
+        git_in(root, &["add", ".gitignore"]);
+        git_in(root, &["commit", "-qm", "ignore the local db"]);
+        std::fs::write(root.join("local.db"), "the owner's data").unwrap();
+        std::fs::write(wt.join("local.db"), "fixture").unwrap();
+        git_in(&wt, &["add", "-f", "local.db"]);
+        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fixture"]);
+        let merged = jobs.merge(&id, true, true);
+        assert_eq!(std::fs::read_to_string(root.join("local.db")).unwrap(), "the owner's data", "the owner's ignored file was overwritten");
+        let e = merged.unwrap_err().to_string();
+        assert!(e.contains("local.db") && e.contains("ignores"), "{e}");
+        assert!(crate::store::git(root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_none());
+        assert!(wt.is_dir(), "the task's checkout stays for the worker to fix");
+    }
+
     #[test]
     fn env_files_are_masked_for_every_agent_but_workers_and_verifiers() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2398,6 +2659,7 @@ mod tests {
 
         // A task's second run works in its first run's clone: merging it leaves neither run's task ref behind.
         let (first, _, _) = task("3");
+        jobs.update(&first, |j| j.status = Status::Failed);
         let ws = { let j = jobs.job(&first).unwrap(); Workspace { cwd: j.worktree.clone().unwrap(), worktree: j.worktree, branch: j.branch, base: j.base, base_branch: j.base_branch, port: None } };
         let second = jobs.insert("1795660454739-agent".into(), &repo_s, "agent", "t", None, None, &ws);
         fetch_task(root, Path::new(ws.worktree.as_deref().unwrap()), &second).unwrap();
