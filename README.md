@@ -127,6 +127,6 @@ Corrections become rules in the repository's own tools: a rule for its linter (f
 
 ```sh
 npm test         # node:test (checks and formats, ratchet, gate protections, verifiers, presets, detection) + cargo test (app)
-npm run app:build
+npm run app:deploy && systemctl --user restart forge-app   # build, copy to the service's own ~/.local/share/forge/bin/forge-app, restart
 npm run typecheck
 ```

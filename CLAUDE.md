@@ -118,7 +118,7 @@ test.
 - CLI: Node 24 TypeScript run directly (`bin/forge.js`, `src/`), `npm link`ed as `forge`.
 - App: Rust axum (`app/`) serving the embedded React UI (`web/`) at http://127.0.0.1:4545, as the systemd user
   service `forge-app` (`KillMode=process`, so restarts never kill running agents).
-  Rebuild: `npm run app:build && systemctl --user restart forge-app`.
+  Deploy: `npm run app:deploy && systemctl --user restart forge-app` (the service runs its own copy, `~/.local/share/forge/bin/forge-app`).
 - Tests: `npm test` (node:test + cargo test). Typecheck the UI: `npx tsc --noEmit -p web`.
 - Teams (`app/src/team.rs`): lead plans read-only from the brief, workers in worktrees (`~/.forge/worktrees`),
   read-only verifier ends with `VERDICT: PASS|FAIL`, forge's gate merges. State in `~/.forge/app/teams/`, jobs in

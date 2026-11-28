@@ -1,0 +1,170 @@
+Q4: the full e2e suite, 3 runs in a row, each on a fresh .e2e/forge-home (deleted before the run).
+Tree: commit d2099c0 (evidence-gaps branch with main merged; only docs changed after it).
+Command: npx e2e run (e2e.config.ts: throwaway forge on a free port, scripted agents, no model).
+The screenshots the runs rewrite under evidence/ were restored afterwards.
+
+=== run 1: start 2026-11-28T14:29:19+01:00, fresh .e2e/forge-home ===
+
+ RUN  e2e v0.25.0 /home/milgraph/Projects/forge/.claude/worktrees/agent-aef6195023b884384
+      run 01a22258-9315-73de-ac2c-aaccb93aac64 · targets: web
+
+ ✓ target "web" command at http://127.0.0.1:33373/ ready 116ms
+   ✓ |web| test/e2e/delegate.e2e.ts > helpers report back and their turn cannot act 18.70s
+ ✓ |web| test/e2e/delegate.e2e.ts (1 test) 18.70s
+   ✓ |web| test/e2e/fence.e2e.ts > a fenced verifier cannot tamper with files or reach forge, and the task still merges 18.30s
+ ✓ |web| test/e2e/fence.e2e.ts (1 test) 18.30s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 1440 px every new piece fits, can be clicked and has no serious axe violations 24.47s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 1024 px every new piece fits, can be clicked and has no serious axe violations 3.83s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 390 px every new piece fits, can be clicked and has no serious axe violations 3.76s
+ ✓ |web| test/e2e/new-ui.e2e.ts (3 tests) 32.06s
+   ✓ |web| test/e2e/orchestrator-queue.e2e.ts > a message sent while the orchestrator replies is answered too 16.15s
+ ✓ |web| test/e2e/orchestrator-queue.e2e.ts (1 test) 16.15s
+   ✓ |web| test/e2e/orchestrator-tools.e2e.ts > the orchestrator acts through the API within its allowlist 18.34s
+ ✓ |web| test/e2e/orchestrator-tools.e2e.ts (1 test) 18.34s
+   ✓ |web| test/e2e/proposal.e2e.ts > the orchestrator proposes, the owner applies, declines, or finds it stale 16.56s
+ ✓ |web| test/e2e/proposal.e2e.ts (1 test) 16.56s
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 390 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 695ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 1024 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 733ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 1440 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 757ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > the model picker names itself with its visible text and opens from the keyboard 758ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > action cards with the same title get distinct region names 255ms
+ ✓ |web| test/e2e/pyre.e2e.ts (5 tests) 3.20s
+   ✓ |web| test/e2e/smoke.e2e.ts > the app opens 150ms
+ ✓ |web| test/e2e/smoke.e2e.ts (1 test) 150ms
+   ✓ |web| test/e2e/stop-all.e2e.ts > stop everything holds every team until the owner starts again 9.74s
+ ✓ |web| test/e2e/stop-all.e2e.ts (1 test) 9.74s
+   ✓ |web| test/e2e/team-review-settings.e2e.ts > Sparks: a reviewer model per team and a method switch per repository 444ms
+ ✓ |web| test/e2e/team-review-settings.e2e.ts (1 test) 444ms
+   ✓ |web| test/e2e/trusted-merge.e2e.ts > forge verifies a task itself and refuses work a lenient verifier passed 21.70s
+ ✓ |web| test/e2e/trusted-merge.e2e.ts (1 test) 21.70s
+   ✓ |web| test/e2e/verify-origin.e2e.ts > forge's own verification stays on the dev server whatever the worker's features.json says 22.16s
+   ✓ |web| test/e2e/verify-origin.e2e.ts > forge's own verification follows no redirect off the dev server and types none of forge's secrets 23.17s
+ ✓ |web| test/e2e/verify-origin.e2e.ts (2 tests) 45.32s
+
+ Test Files  12 passed (12)
+      Tests  19 passed (19)
+   Start at  14:29:20
+   Duration  201.21s (3m 21s, startup 116ms)
+Screenshots  .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/001-chat-action-card-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/002-proposal-open-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/003-proposal-applied-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/004-proposal-declined-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/005-proposal-stale-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/006-proposal-stale-on-load-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/007-helper-card-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/008-helper-message-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/009-helper-turn-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/010-proposal-loosen-dialog-1440.png
+             and 50 more (the report lists every artifact)
+
+=== run 1: exit 0 at 2026-11-28T14:32:41+01:00 ===
+=== run 2: start 2026-11-28T14:33:02+01:00, fresh .e2e/forge-home ===
+
+ RUN  e2e v0.25.0 /home/milgraph/Projects/forge/.claude/worktrees/agent-aef6195023b884384
+      run 01a2225b-f9b7-71b4-9067-b474d1a10725 · targets: web
+
+ ✓ target "web" command at http://127.0.0.1:34613/ ready 211ms
+   ✓ |web| test/e2e/delegate.e2e.ts > helpers report back and their turn cannot act 18.53s
+ ✓ |web| test/e2e/delegate.e2e.ts (1 test) 18.53s
+   ✓ |web| test/e2e/fence.e2e.ts > a fenced verifier cannot tamper with files or reach forge, and the task still merges 18.33s
+ ✓ |web| test/e2e/fence.e2e.ts (1 test) 18.33s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 1440 px every new piece fits, can be clicked and has no serious axe violations 24.51s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 1024 px every new piece fits, can be clicked and has no serious axe violations 3.85s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 390 px every new piece fits, can be clicked and has no serious axe violations 3.94s
+ ✓ |web| test/e2e/new-ui.e2e.ts (3 tests) 32.30s
+   ✓ |web| test/e2e/orchestrator-queue.e2e.ts > a message sent while the orchestrator replies is answered too 16.15s
+ ✓ |web| test/e2e/orchestrator-queue.e2e.ts (1 test) 16.15s
+   ✓ |web| test/e2e/orchestrator-tools.e2e.ts > the orchestrator acts through the API within its allowlist 18.30s
+ ✓ |web| test/e2e/orchestrator-tools.e2e.ts (1 test) 18.30s
+   ✓ |web| test/e2e/proposal.e2e.ts > the orchestrator proposes, the owner applies, declines, or finds it stale 16.56s
+ ✓ |web| test/e2e/proposal.e2e.ts (1 test) 16.56s
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 390 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 668ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 1024 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 714ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 1440 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 720ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > the model picker names itself with its visible text and opens from the keyboard 712ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > action cards with the same title get distinct region names 238ms
+ ✓ |web| test/e2e/pyre.e2e.ts (5 tests) 3.05s
+   ✓ |web| test/e2e/smoke.e2e.ts > the app opens 146ms
+ ✓ |web| test/e2e/smoke.e2e.ts (1 test) 146ms
+   ✓ |web| test/e2e/stop-all.e2e.ts > stop everything holds every team until the owner starts again 9.73s
+ ✓ |web| test/e2e/stop-all.e2e.ts (1 test) 9.73s
+   ✓ |web| test/e2e/team-review-settings.e2e.ts > Sparks: a reviewer model per team and a method switch per repository 427ms
+ ✓ |web| test/e2e/team-review-settings.e2e.ts (1 test) 427ms
+   ✓ |web| test/e2e/trusted-merge.e2e.ts > forge verifies a task itself and refuses work a lenient verifier passed 21.64s
+ ✓ |web| test/e2e/trusted-merge.e2e.ts (1 test) 21.64s
+   ✓ |web| test/e2e/verify-origin.e2e.ts > forge's own verification stays on the dev server whatever the worker's features.json says 21.94s
+   ✓ |web| test/e2e/verify-origin.e2e.ts > forge's own verification follows no redirect off the dev server and types none of forge's secrets 23.14s
+ ✓ |web| test/e2e/verify-origin.e2e.ts (2 tests) 45.08s
+
+ Test Files  12 passed (12)
+      Tests  19 passed (19)
+   Start at  14:33:03
+   Duration  200.87s (3m 21s, startup 211ms)
+Screenshots  .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/001-chat-action-card-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/002-proposal-open-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/003-proposal-applied-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/004-proposal-declined-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/005-proposal-stale-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/006-proposal-stale-on-load-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/007-helper-card-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/008-helper-message-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/009-helper-turn-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/010-proposal-loosen-dialog-1440.png
+             and 50 more (the report lists every artifact)
+
+=== run 2: exit 0 at 2026-11-28T14:36:24+01:00 ===
+=== run 3: start 2026-11-28T14:36:29+01:00, fresh .e2e/forge-home ===
+
+ RUN  e2e v0.25.0 /home/milgraph/Projects/forge/.claude/worktrees/agent-aef6195023b884384
+      run 01a2225f-21e8-765e-a710-bd357c1f8b6f · targets: web
+
+ ✓ target "web" command at http://127.0.0.1:40573/ ready 115ms
+   ✓ |web| test/e2e/delegate.e2e.ts > helpers report back and their turn cannot act 18.51s
+ ✓ |web| test/e2e/delegate.e2e.ts (1 test) 18.51s
+   ✓ |web| test/e2e/fence.e2e.ts > a fenced verifier cannot tamper with files or reach forge, and the task still merges 18.52s
+ ✓ |web| test/e2e/fence.e2e.ts (1 test) 18.52s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 1440 px every new piece fits, can be clicked and has no serious axe violations 24.35s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 1024 px every new piece fits, can be clicked and has no serious axe violations 3.92s
+   ✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 390 px every new piece fits, can be clicked and has no serious axe violations 3.84s
+ ✓ |web| test/e2e/new-ui.e2e.ts (3 tests) 32.10s
+   ✓ |web| test/e2e/orchestrator-queue.e2e.ts > a message sent while the orchestrator replies is answered too 16.15s
+ ✓ |web| test/e2e/orchestrator-queue.e2e.ts (1 test) 16.15s
+   ✓ |web| test/e2e/orchestrator-tools.e2e.ts > the orchestrator acts through the API within its allowlist 18.32s
+ ✓ |web| test/e2e/orchestrator-tools.e2e.ts (1 test) 18.32s
+   ✓ |web| test/e2e/proposal.e2e.ts > the orchestrator proposes, the owner applies, declines, or finds it stale 16.60s
+ ✓ |web| test/e2e/proposal.e2e.ts (1 test) 16.60s
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 390 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 712ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 1024 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 741ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 1440 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 783ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > the model picker names itself with its visible text and opens from the keyboard 796ms
+   ✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > action cards with the same title get distinct region names 246ms
+ ✓ |web| test/e2e/pyre.e2e.ts (5 tests) 3.28s
+   ✓ |web| test/e2e/smoke.e2e.ts > the app opens 192ms
+ ✓ |web| test/e2e/smoke.e2e.ts (1 test) 192ms
+   ✓ |web| test/e2e/stop-all.e2e.ts > stop everything holds every team until the owner starts again 9.81s
+ ✓ |web| test/e2e/stop-all.e2e.ts (1 test) 9.81s
+   ✓ |web| test/e2e/team-review-settings.e2e.ts > Sparks: a reviewer model per team and a method switch per repository 432ms
+ ✓ |web| test/e2e/team-review-settings.e2e.ts (1 test) 432ms
+   ✓ |web| test/e2e/trusted-merge.e2e.ts > forge verifies a task itself and refuses work a lenient verifier passed 21.45s
+ ✓ |web| test/e2e/trusted-merge.e2e.ts (1 test) 21.45s
+   ✓ |web| test/e2e/verify-origin.e2e.ts > forge's own verification stays on the dev server whatever the worker's features.json says 22.03s
+   ✓ |web| test/e2e/verify-origin.e2e.ts > forge's own verification follows no redirect off the dev server and types none of forge's secrets 23.15s
+ ✓ |web| test/e2e/verify-origin.e2e.ts (2 tests) 45.19s
+
+ Test Files  12 passed (12)
+      Tests  19 passed (19)
+   Start at  14:36:29
+   Duration  201.10s (3m 21s, startup 115ms)
+Screenshots  .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/001-chat-action-card-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/002-proposal-open-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/003-proposal-applied-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/004-proposal-declined-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/005-proposal-stale-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/006-proposal-stale-on-load-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/007-helper-card-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/008-helper-message-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/009-helper-turn-1440.png
+             .e2e/results/new-ui-the-new-forge-control-ui-fits-806f597cd234bc9e/attempt-1/screenshots/010-proposal-loosen-dialog-1440.png
+             and 50 more (the report lists every artifact)
+
+=== run 3: exit 0 at 2026-11-28T14:39:51+01:00 ===

@@ -387,6 +387,89 @@ mod file_tests {
         }
     }
 
+    /// A request as a browser sends it (no in-process extension), through the guard and the whole router.
+    async fn browser(jobs: &SharedJobs, method: &str, path: &str, headers: &[(&str, &str)], body: Option<Value>, peer: Option<&str>) -> (u16, String) {
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method(method).uri(path).header("content-type", "application/json");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        if let Some(p) = peer {
+            req = req.extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(p.parse().unwrap()));
+        }
+        let req = req.body(body.map_or(Body::empty(), |b| Body::from(b.to_string()))).unwrap();
+        let res = router(jobs.clone()).oneshot(req).await.unwrap();
+        let status = res.status().as_u16();
+        (status, String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).into_owned())
+    }
+
+    /// The web app's own guards: a web page cannot write (no x-forge header), and a DNS-rebinding page (a foreign Host)
+    /// or another machine cannot reach the API while remote access is off.
+    #[tokio::test]
+    async fn the_web_app_refuses_writes_without_its_header_and_foreign_hosts() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, proj) = home_with_project();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let local = ("host", "127.0.0.1:4545");
+        let body = json!({ "version": 2, "checks": [], "verifiers": [], "agent": { "instructions": "written" } });
+
+        let (status, text) = browser(&jobs, "PUT", "/api/repos/0/config", &[local], Some(body.clone()), None).await;
+        assert_eq!((status, text.as_str()), (403, "missing x-forge header"));
+        assert!(read_json(&proj.join("forge.json")).unwrap().get("agent").is_none(), "nothing was written");
+        assert_eq!(browser(&jobs, "PUT", "/api/repos/0/config", &[local, ("x-forge", "1")], Some(body), None).await.0, 200, "the app's own write passes");
+
+        assert!(!auth::enabled());
+        assert_eq!(browser(&jobs, "GET", "/api/settings", &[local], None, Some("127.0.0.1:50000")).await.0, 200);
+        for host in ["evil.example", "evil.example:4545", "127.0.0.1.evil.example:4545", "192.168.1.5:4545"] {
+            let (status, text) = browser(&jobs, "GET", "/api/settings", &[("host", host)], None, Some("127.0.0.1:50000")).await;
+            assert_eq!(status, 403, "{host}: {text}");
+            assert!(text.contains("remote access is off"), "{host}: {text}");
+        }
+        let (status, text) = browser(&jobs, "GET", "/api/settings", &[local], None, Some("192.168.1.9:50000")).await;
+        assert_eq!(status, 403, "another machine naming 127.0.0.1 in Host: {text}");
+    }
+
+    /// P3: an Apply racing a Settings save never overwrites the save with the whole file it merged.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn apply_never_overwrites_a_settings_save_made_at_the_same_time() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, proj) = home_with_project();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let thread = orchestrator::create_thread("change the checks", "", vec![]).unwrap();
+        let path = "/api/repos/proj/config";
+        for i in 0..40 {
+            let current = read_json(&proj.join("forge.json")).unwrap();
+            let patch = json!({ "checks": [{ "name": format!("p{i}"), "command": "true", "format": "exit" }] });
+            let card = orchestrator::Card::proposal(path, patch, json!({ "checks": current["checks"] }), tools::base_hash(&current, &["checks".into()]), "why");
+            let id = card.id.clone();
+            orchestrator::with_thread(&thread.id, |t| {
+                t.messages[0].cards.push(card);
+                Ok(())
+            })
+            .unwrap();
+            // The Settings page saves the whole file it loaded, with another key changed.
+            let mut saved = current.clone();
+            saved["agent"] = json!({ "instructions": format!("owner {i}") });
+            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            let (j1, b1, id1) = (jobs.clone(), barrier.clone(), id.clone());
+            let apply = tokio::spawn(async move {
+                b1.wait().await;
+                tools::call_api(&j1, None, "POST", &format!("/api/proposals/{id1}"), Some(&json!({ "decision": "apply" }))).await
+            });
+            let (j2, b2) = (jobs.clone(), barrier);
+            let save = tokio::spawn(async move {
+                b2.wait().await;
+                browser(&j2, "PUT", "/api/repos/0/config", &[("host", "127.0.0.1:4545"), ("x-forge", "1")], Some(saved), None).await
+            });
+            let (applied, saved) = (apply.await.unwrap(), save.await.unwrap());
+            assert_eq!(saved.0, 200, "{saved:?}");
+            let file = read_json(&proj.join("forge.json")).unwrap();
+            assert_eq!(file["agent"]["instructions"], format!("owner {i}"), "round {i}: the Settings save was lost (apply {applied:?})");
+            let state = orchestrator::find_card(&id).unwrap().1.state.unwrap();
+            assert!(state == "applied" || state == "stale", "round {i}: {state} {applied:?}");
+        }
+    }
+
     /// Run by `jobs::tests::the_fence_missing_is_a_refusal` with a bubblewrap too old to use on PATH.
     #[test]
     #[ignore]

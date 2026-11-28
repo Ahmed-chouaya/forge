@@ -158,15 +158,29 @@ fn agent_claude_json() -> Option<PathBuf> {
 /// fence): only the owner's access token, written by forge. One folder per job, so what one agent writes there (Claude
 /// Code puts its lock and staging files here) never reaches another; forge never reads it.
 pub fn agent_login_dir(job: &str) -> PathBuf {
-    let name: String = job.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    let dir = forge_home().join("app/agent-claude/login").join(if name.is_empty() { "default".into() } else { name });
+    let dir = login_path(job);
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
 
+fn login_path(job: &str) -> PathBuf {
+    let name: String = job.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    forge_home().join("app/agent-claude/login").join(if name.is_empty() { "default".into() } else { name })
+}
+
 /// A finished job's login folder goes away.
 pub fn drop_agent_login(job: &str) {
-    let _ = std::fs::remove_dir_all(agent_login_dir(job));
+    let _ = std::fs::remove_dir_all(login_path(job));
+}
+
+/// At startup: every login folder but the running jobs' goes away.
+pub fn drop_agent_logins_except(running: &[String]) {
+    let keep: Vec<PathBuf> = running.iter().map(|j| login_path(j)).collect();
+    for dir in std::fs::read_dir(forge_home().join("app/agent-claude/login")).into_iter().flatten().flatten().map(|e| e.path()) {
+        if !keep.contains(&dir) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// Where agent_login_dir appears inside the fence (~/.forge itself stays out of sight).

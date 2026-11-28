@@ -370,6 +370,7 @@ impl Jobs {
         // A job cancelled with its pid whose follow never finished (forge died within seconds of the stop) is followed
         // to its end too, so its process, logs and token file are cleaned up; its status stays Cancelled.
         let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running || (j.status == Status::Cancelled && j.pid.is_some() && log_path(&j.id, "out").exists())).cloned().collect();
+        crate::sandbox::drop_agent_logins_except(&resume.iter().map(|j| j.id.clone()).collect::<Vec<_>>());
         for job in resume {
             if job.status == Status::Cancelled {
                 if let Some(pid) = job.pid.filter(|p| pid_alive(*p)) {
@@ -571,6 +572,7 @@ impl Jobs {
     /// A job that never launched: its tool token file goes too.
     fn fail(&self, id: &str, why: String) {
         let _ = std::fs::remove_file(token_file(id));
+        crate::sandbox::drop_agent_login(id);
         self.update(id, |j| {
             j.lines.push(format!("✗ {why}"));
             j.status = Status::Failed;
@@ -2259,6 +2261,35 @@ mod tests {
         assert!(!token.exists(), "a never-started job's tool token file was left");
     }
 
+    /// Per-job login folders go at every job end: a job that failed to launch, and at startup every folder whose job
+    /// is not running (left by jobs that ended while forge was down, or by older forges).
+    #[test]
+    fn login_folders_of_ended_jobs_are_removed() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs = Jobs::default();
+        let failed = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        let failed_dir = crate::sandbox::agent_login_dir(&failed);
+        jobs.fail(&failed, "could not start claude".into());
+        assert!(!failed_dir.exists(), "a job that failed to launch kept its login folder");
+
+        // A running agent (its process writes to its log) keeps its folder; a leftover and the "default" one go.
+        let running = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        std::fs::create_dir_all(logs_dir()).unwrap();
+        let out = std::fs::File::create(log_path(&running, "out")).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").stdout(out).spawn().unwrap();
+        let (keep, stale, default) = (crate::sandbox::agent_login_dir(&running), crate::sandbox::agent_login_dir("1795660000000-agent"), crate::sandbox::agent_login_dir(""));
+        let again = Jobs::load();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(again.job(&running).unwrap().status, Status::Running);
+        assert!(keep.exists(), "a running job lost its login folder");
+        assert!(!stale.exists() && !default.exists(), "login folders of jobs that are not running were left");
+    }
+
     #[test]
     fn discarding_a_legacy_worktree_keeps_its_commits() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2796,6 +2827,69 @@ mod tests {
         assert!(!checkout.exists(), "forge's checkout is removed after the check");
         let expect = format!("RUNS={repo_s} TASK=1 WRAP=set PUSHBLOCK=set PWD={}", checkout.display());
         assert!(runs.contains(&format!("verify --changed {expect}")) && runs.contains(&format!("gate --merge {expect}")), "{runs}");
+    }
+
+    /// T6: the team loop's merge and the owner's Approve for the same task at the same moment: merged once, verified
+    /// once, and the second never starts working in the main checkout while the first runs.
+    #[test]
+    fn the_team_loop_and_the_owners_approve_merge_a_task_once() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        init_main(root);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let ws = plan_worktree(&repo_s, "1795660454741-agent", "Raced work").unwrap();
+        create_worktree(&repo_s, &ws, |_| {}).unwrap();
+        let wt = PathBuf::from(ws.worktree.clone().unwrap());
+        std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
+        commit(&wt, &["-qam", "agent work"]);
+        let sha = crate::store::git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        let jobs = Jobs::default();
+        let id = jobs.insert("1795660454741-agent".into(), &repo_s, "agent", "Raced work", None, None, &ws);
+        jobs.update(&id, |j| {
+            j.team = true;
+            j.verified_sha = Some(sha.clone());
+        });
+        // forge's own verify takes a second, so the two merges overlap; each run of it is logged with start and end.
+        let log = home.path().join("cli.log");
+        let cli = home.path().join("forge-cli.sh");
+        std::fs::write(&cli, format!("#!/bin/sh\necho \"start $1\" >> {l}\nsleep 1\necho \"end $1\" >> {l}\nexit 0\n", l = log.display())).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&cli).status().unwrap();
+        unsafe { std::env::set_var("FORGE_CLI", &cli) };
+        let barrier = std::sync::Barrier::new(2);
+        let (team_loop, approve) = std::thread::scope(|s| {
+            let a = s.spawn(|| {
+                barrier.wait();
+                jobs.merge(&id, false, false)
+            });
+            let b = s.spawn(|| {
+                barrier.wait();
+                jobs.merge(&id, false, true)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        unsafe { std::env::remove_var("FORGE_CLI") };
+        let results = [team_loop, approve];
+        let merged: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        let refused: Vec<String> = results.iter().filter_map(|r| r.as_ref().err().map(|e| e.to_string())).collect();
+        assert_eq!(merged.len(), 1, "{merged:?} {refused:?}");
+        assert!(merged[0].contains("into main"), "{merged:?}");
+        assert!(refused[0].contains("already merged"), "{refused:?}");
+        let merges = crate::store::git(root, &["log", "--merges", "--format=%P", "main"]).unwrap_or_default();
+        assert_eq!(merges.lines().filter(|l| l.split(' ').nth(1) == Some(sha.as_str())).count(), 1, "merged once: {merges}");
+        let runs = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(runs, "start verify\nend verify\nstart gate\nend gate\n", "verified once, nothing interleaved");
+        assert_eq!(crate::store::git(root, &["status", "--porcelain"]).unwrap_or_default(), "", "the main checkout is clean");
+        assert!(!root.join(".git/MERGE_HEAD").exists());
+        assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged"));
     }
 
     /// Runs the `fence_unavailable_inner` tests (here and in main.rs) in a child process whose PATH holds a bubblewrap
