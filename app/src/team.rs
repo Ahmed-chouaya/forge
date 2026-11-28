@@ -480,6 +480,9 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
     if load(repo).is_some() {
         bail!("this repository already has a team");
     }
+    if file_for(repo).exists() {
+        bail!("this repository's team file ({}) could not be read; forge keeps it as it is: fix or move it, then create the team", file_for(repo).display());
+    }
     if brief.trim().len() < 20 {
         bail!("write a brief of at least a sentence or two: what to build, for whom, and what matters");
     }
@@ -1090,6 +1093,12 @@ fn refresh_base(w: &Job) -> Option<String> {
     let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
     if !crate::jobs::legacy_worktree(Path::new(&w.repo), Path::new(wt)) {
         crate::jobs::git_task_text(Path::new(wt), Path::new(&w.repo), &["fetch", "--quiet", "--no-tags", &w.repo, &refspec])?;
+        // The clone now borrows the newer base's objects too: move its pin forward, never back past what it has.
+        let (repo, pin, head) = (Path::new(&w.repo), format!("refs/forge/bases/{}", Path::new(wt).file_name()?.to_string_lossy()), format!("refs/heads/{base}"));
+        let forward = crate::store::git(repo, &["rev-parse", "-q", "--verify", &pin]).is_none() || crate::store::git(repo, &["merge-base", "--is-ancestor", &pin, &head]).is_some();
+        if forward {
+            let _ = crate::store::git(repo, &["update-ref", &pin, &head]);
+        }
     }
     Some(base_ref(w))
 }
@@ -1962,7 +1971,7 @@ fn start_review_run(jobs: &SharedJobs, team: &mut Team, tid: &str, which: Option
 }
 
 fn merge(jobs: &SharedJobs, repo: &str, m: Merge) {
-    let result = jobs.merge(&m.job, false);
+    let result = jobs.merge(&m.job, false, false);
     let _ = with_team(repo, |team| {
         match result {
             Ok(msg) => {
@@ -1980,6 +1989,14 @@ fn merge(jobs: &SharedJobs, repo: &str, m: Merge) {
                 task.status = TaskStatus::Done;
                 task.finished = Some(now_secs());
                 team.event(format!("{} merged by the owner", m.task), Some(&m.job));
+            }
+            // Held (stopped, or the owner's checkout is busy): the task stays Merging and keeps its try; the next
+            // pass queues it again.
+            Err(e) if [crate::jobs::STOPPED, crate::jobs::MERGE_WAIT].iter().any(|p| format!("{e:#}").starts_with(p)) => {
+                let note = format!("waiting: {e:#} ({})", m.task);
+                if !team.events.iter().rev().take(20).any(|n| n.text == note) {
+                    team.event(note, None);
+                }
             }
             Err(e) => reject(team, &m.task, "gate", format!("{e:#}"), Some(m.job.clone())),
         }
@@ -2470,6 +2487,43 @@ mod tests {
         assert!(!team.health.is_empty(), "the same board raises an alert once the owner starts again");
         wait_or_pause(&mut team, "could not start a worker for T2".into(), &anyhow::anyhow!("disk full"));
         assert!(!team.running, "any other start failure pauses");
+    }
+
+    #[test]
+    fn a_held_merge_waits_without_spending_a_try() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        std::fs::create_dir_all(dir()).unwrap();
+        let mut team: Team = serde_json::from_value(json!({ "repo": "/r", "brief": "b", "running": true, "created": 0 })).unwrap();
+        let mut t = verifying_task("skip");
+        t.status = TaskStatus::Merging;
+        team.tasks.push(t);
+        save(&team).unwrap();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        jobs.put(serde_json::from_value(json!({ "id": "1-agent", "repo": "/r", "kind": "agent", "title": "Add totals", "status": "ok", "started": 0, "worktree": "/nowhere/1-agent", "branch": "forge/1-x" })).unwrap());
+        // A merge queued before the owner pressed Stop everything runs after it.
+        crate::jobs::set_stopped(true).unwrap();
+        merge(&jobs, "/r", Merge { task: "T1".into(), job: "1-agent".into() });
+        merge(&jobs, "/r", Merge { task: "T1".into(), job: "1-agent".into() });
+        crate::jobs::set_stopped(false).unwrap();
+        let team = load("/r").unwrap();
+        assert_eq!(team.tasks[0].status, TaskStatus::Merging, "it waits to merge");
+        assert_eq!(team.tasks[0].attempts, 0, "no try spent");
+        assert!(team.tasks[0].verdicts.iter().all(|v| v.pass), "no failed verdict");
+        assert_eq!(team.events.iter().filter(|e| e.text.contains(crate::jobs::STOPPED)).count(), 1, "one note, not one per pass");
+    }
+
+    #[test]
+    fn an_unreadable_team_file_is_never_overwritten() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        std::fs::create_dir_all(dir()).unwrap();
+        std::fs::write(file_for("/r"), "{ broken").unwrap();
+        let err = create("/r", "Build the sign-in screen for the owner's app.", Models::default(), false).unwrap_err().to_string();
+        assert!(err.contains("could not be read"), "{err}");
+        assert_eq!(std::fs::read_to_string(file_for("/r")).unwrap(), "{ broken");
     }
 
     fn verifying_task(tier: &str) -> Task {

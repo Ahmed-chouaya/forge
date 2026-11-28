@@ -562,7 +562,7 @@ async fn review_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath
             }
             if job.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()) {
                 let (j, jid) = (jobs.clone(), id.clone());
-                let msg = tokio::task::spawn_blocking(move || j.merge(&jid, false)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+                let msg = tokio::task::spawn_blocking(move || j.merge(&jid, false, true)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
                 return Ok(Json(json!({ "ok": true, "message": msg })));
             }
             jobs.set_review(&id, "approved")?;
@@ -570,7 +570,7 @@ async fn review_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath
         }
         "force-merge" => {
             let (j, jid) = (jobs.clone(), id.clone());
-            let msg = tokio::task::spawn_blocking(move || j.merge(&jid, true)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+            let msg = tokio::task::spawn_blocking(move || j.merge(&jid, true, true)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
             Ok(Json(json!({ "ok": true, "message": msg })))
         }
         "dismiss" => {

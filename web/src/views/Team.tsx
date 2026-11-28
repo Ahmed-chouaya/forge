@@ -364,7 +364,7 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
             {canRetry && <Button size="sm" onClick={() => void action("retry")}>{note.trim() ? "Try again with note" : "Try again"}</Button>}
             {canCancel && <Button size="sm" variant="ghost" onClick={() => void action("cancel")}>Cancel task</Button>}
           </div>
-          <p className="text-label text-muted">{canRetry ? `Try again gives it ${team.maxAttempts} new tries in the same worktree. ` : ""}{canCancel ? "Cancel drops it, and the lead plans around it." : ""}</p>
+          <p className="text-label text-muted">{canRetry ? `Try again gives it ${team.maxAttempts} new tries ${task.status === "cancelled" ? "on a fresh branch (the cancelled work is not reused)" : "in the same worktree"}. ` : ""}{canCancel ? "Cancel drops it, and the lead plans around it." : ""}</p>
         </div>
       )}
       <ErrorNote error={error} />
