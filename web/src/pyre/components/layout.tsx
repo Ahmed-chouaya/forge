@@ -8,12 +8,12 @@ export function AppShell({ brand = "Forge", sidebar, children, footer }: { brand
   const [open, setOpen] = useState(false)
   return (
     <div className="grid min-h-screen grid-cols-1 content-start md:grid-cols-[248px_minmax(0,1fr)]">
-      <div className="flex h-12 items-center justify-between border-b border-line px-4 md:hidden">
+      <header className="flex h-12 items-center justify-between border-b border-line px-4 md:hidden">
         <span className="flex items-center gap-2 font-display uppercase"><FireMark size={16} />{brand}</span>
         <button type="button" aria-expanded={open} aria-controls="pyre-sidebar" onClick={() => setOpen((o) => !o)} className="h-8 border border-line-strong bg-surface-2 px-3 font-display text-label uppercase focus-visible:outline-2 focus-visible:outline-flame">
           {open ? "Close" : "Menu"}
         </button>
-      </div>
+      </header>
       <aside id="pyre-sidebar" onClick={(e) => { if ((e.target as HTMLElement).closest("a,button")) setOpen(false) }} className={cn("flex-col gap-6 border-b border-line px-3 py-5 md:sticky md:top-0 md:flex md:h-screen md:border-r md:border-b-0", open ? "flex" : "hidden")}>
         <a href="#/" className="hidden items-center gap-2 px-3 font-display text-title uppercase focus-visible:outline-2 focus-visible:outline-flame md:flex"><FireMark size={18} />{brand}</a>
         {sidebar}
@@ -27,11 +27,12 @@ export function AppShell({ brand = "Forge", sidebar, children, footer }: { brand
 }
 
 export function SidebarSection({ label, children, className }: { label?: string; children: ReactNode; className?: string }) {
+  const Tag = label ? "nav" : "div"
   return (
-    <nav aria-label={label} className={cn("grid gap-px", className)}>
+    <Tag aria-label={label} className={cn("grid gap-px", className)}>
       {label && <span className="px-3 pb-1.5 text-label text-muted uppercase">{label}</span>}
       {children}
-    </nav>
+    </Tag>
   )
 }
 
@@ -120,10 +121,11 @@ export function Board({ columns, done }: { columns: BoardColumn[]; done?: { coun
         </div>
       ))}
       {done && (
-        <a href={done.href} aria-label={`Show ${done.count} done tasks`} className="grid w-14 content-start justify-items-center gap-2.5 border border-dashed border-line-strong py-3 text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-flame">
+        <a href={done.href} className="relative grid w-14 content-start justify-items-center gap-2.5 border border-dashed border-line-strong py-3 text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-flame">
           <Glyph state="done" />
-          <b className="text-success">{done.count}</b>
+          <b className="text-success">{done.count}</b>{" "}
           <span className="text-label [writing-mode:vertical-rl]">Done</span>
+          <span className="sr-only"> tasks: show them</span>
         </a>
       )}
     </section>
@@ -174,10 +176,10 @@ export function List({ label, children, className }: { label: string; children: 
   return <ul aria-label={label} className={cn("border border-line bg-surface", className)}>{children}</ul>
 }
 
-export function ActionCard({ glyph, eyebrow, title, tag, tagTone, tone = "plain", children, actions }: { glyph?: GlyphState; eyebrow?: string; title: string; tag?: string; tagTone?: BadgeTone; tone?: "plain" | "spark" | "ember"; children?: ReactNode; actions?: ReactNode }) {
+export function ActionCard({ glyph, eyebrow, title, tag, tagTone, tone = "plain", label, children, actions }: { glyph?: GlyphState; eyebrow?: string; title: string; tag?: string; tagTone?: BadgeTone; tone?: "plain" | "spark" | "ember"; label?: string; children?: ReactNode; actions?: ReactNode }) {
   const tones = { plain: "border-line", spark: "border-spark/50", ember: "border-ember bg-ember/5" }
   return (
-    <section aria-label={title} className={cn("grid max-w-160 gap-2.5 border bg-surface px-4 py-3.5", tones[tone])}>
+    <section aria-label={label ?? [eyebrow, title, tag].filter(Boolean).join(", ")} className={cn("grid max-w-160 gap-2.5 border bg-surface px-4 py-3.5", tones[tone])}>
       <div className="flex items-center gap-2.5">
         {glyph && <Glyph state={glyph} size="lg" />}
         <div className="grid min-w-0 grow">

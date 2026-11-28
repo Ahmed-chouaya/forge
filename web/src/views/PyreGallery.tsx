@@ -30,7 +30,9 @@ export function PyreGallery() {
     { ref: "claude:sonnet-5.5", runtime: "claude" as const, label: "sonnet 5.5" },
     { ref: "claude:haiku-5.5", runtime: "claude" as const, label: "haiku 5.5" },
     { ref: "opencode:big-pickle", runtime: "opencode" as const, label: "big-pickle", free: true },
+    { ref: "opencode:qwen3-coder-480b-a35b-instruct", runtime: "opencode" as const, label: "qwen3-coder-480b-a35b-instruct", free: true },
   ]
+  const [narrowModel, setNarrowModel] = useState("opencode:qwen3-coder-480b-a35b-instruct")
   const send = () => {
     if (!text.trim()) return
     setSent((s) => [text.trim(), ...s].slice(0, 3))
@@ -179,6 +181,19 @@ export function PyreGallery() {
           tools={<><AttachButton onFiles={() => {}} /><ModelMenu value={model} onChange={setModel} models={models} defaultLabel="claude:sonnet-5.5" footer="Switching keeps the chat. The next reply uses the new model." /></>}
           action={<Button size="sm" lit={false}>Send</Button>}
         />
+        <div className="grid max-w-80 gap-2">
+          <h3 className="text-label text-muted uppercase">In a narrow panel</h3>
+          <Composer
+            label="Message box in a narrow panel"
+            placeholder="Ask the lead"
+            value=""
+            onChange={() => {}}
+            onSubmit={() => {}}
+            tools={<><AttachButton onFiles={() => {}} /><ModelMenu value={narrowModel} onChange={setNarrowModel} models={models} /></>}
+            action={<Button size="sm" lit={false}>Send</Button>}
+          />
+          <p className="text-muted">The model name shortens; Send always stays whole.</p>
+        </div>
         <div className="flex flex-wrap items-center gap-4">
           <Tabs variant="segmented" label="Show" items={[{ id: "all", label: "All runs" }, { id: "checks", label: "Checks" }, { id: "agent", label: "Agent tasks", count: 2 }]} active={seg} onSelect={setSeg} />
         </div>
@@ -209,6 +224,7 @@ export function PyreGallery() {
           <ActionCard tone="spark" glyph="idea" eyebrow="Added to the Systms backlog" title="B14 Offline capture with sync later" tag="Not planned" actions={<><Button variant="secondary" size="sm">Plan it</Button><Button variant="secondary" size="sm">Research first</Button><Button variant="ghost" size="sm">Leave in backlog</Button></>}>
             <p className="text-muted">Touches the capture sheet and the inbox API. No code changes until you choose.</p>
           </ActionCard>
+          <ActionCard glyph="done" eyebrow="Research done for Systms" title="B14 Offline capture with sync later" tag="Researched" tagTone="spark" />
         </ChatMessage>
       </ChatThread>
 

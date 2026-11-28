@@ -44,13 +44,11 @@ export function Level({
       >
         {!Number.isInteger(value) && <span aria-hidden className="absolute bottom-0 h-[22px] w-0.5 bg-flame" style={{ left: `calc(11px + (100% - 24px) * ${value / Math.max(1, steps - 1)})` }} />}
         {Array.from({ length: steps }, (_, i) => (
-          <button
+          <span
             key={i}
-            type="button"
-            tabIndex={-1}
             aria-hidden
             onClick={() => set(i)}
-            className="flex h-full w-4 items-end justify-center"
+            className="flex h-full w-4 cursor-pointer items-end justify-center"
           >
             <span
               className={cn(
@@ -58,7 +56,7 @@ export function Level({
                 i === value ? "h-[22px] w-2.5 bg-flame shadow-[0_0_0_2px_var(--color-bg),0_0_0_3px_var(--color-flame)]" : i === recommended ? "h-4 w-0.5 bg-muted" : "h-2.5 w-0.5 bg-line-strong",
               )}
             />
-          </button>
+          </span>
         ))}
       </div>
       {ends && <div className="flex justify-between text-label text-muted"><span>{ends[0]}</span><span>{ends[1]}</span></div>}
