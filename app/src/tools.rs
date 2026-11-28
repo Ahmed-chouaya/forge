@@ -535,6 +535,7 @@ mod tests {
         assert!(check_request(&c, "GET", None, &Value::Null).is_err(), "the fallback route is never an agent's");
         assert!(resolve_path("/api/repos/0/team").unwrap_err().contains("folder name"));
         assert_eq!(resolve_path("/api/jobs").unwrap(), "/api/jobs");
+        assert!(resolve_path("/api/repos/no-such-repo-7f3a/team").unwrap_err().contains("no registered repository is called no-such-repo-7f3a"));
         assert!(proposal_target("/api/settings").is_err(), "app settings cannot be proposed");
     }
 
@@ -740,6 +741,13 @@ mod tests {
         .unwrap();
         let card = shown().await;
         assert_eq!(card["current"]["checks"][0]["name"], "tests", "a stored-stale card shows the value now too: {card}");
+        // An applied proposal is history: it is left as it was decided.
+        orchestrator::with_thread(&thread, |t| {
+            t.messages[0].cards[0].state = Some("applied".into());
+            Ok(())
+        })
+        .unwrap();
+        assert!(shown().await["current"].is_null(), "an applied card is not compared with today's settings");
     }
 
     /// H1: six parallel delegate calls in one chat start exactly three helpers, each with the $2 cap on its command.

@@ -2175,6 +2175,8 @@ mod tests {
         assert!(update_branch(&job).is_ok(), "a clean merge brings the branch up to date");
         assert_eq!(std::fs::read_to_string(wt.join("b.txt")).unwrap(), "other task\n");
         assert!(!nothing_to_merge(&job));
+        let pin = || crate::store::git(&root, &["rev-parse", "refs/forge/bases/wt"]);
+        assert_eq!(pin(), crate::store::git(&root, &["rev-parse", "main"]), "the clone's pin on the main repository's objects follows the base it fetched");
         // Uncommitted work in the clone: nothing is merged into it (the worker's changes are not mixed with main's).
         let head = crate::store::git(&wt, &["rev-parse", "HEAD"]);
         std::fs::write(root.join("c.txt"), "new\n").unwrap();
@@ -2183,6 +2185,7 @@ mod tests {
         std::fs::write(wt.join("a.txt"), "uncommitted, longer\n").unwrap();
         assert!(update_branch(&job).is_ok());
         assert_eq!(crate::store::git(&wt, &["rev-parse", "HEAD"]), head, "a dirty clone is left as it is");
+        assert_eq!(pin(), crate::store::git(&root, &["rev-parse", "main"]), "the pin moves forward with the base");
         assert!(!wt.join("c.txt").exists());
         git(&wt, &["checkout", "--", "a.txt"]);
         std::fs::write(root.join("a.txt"), "main\n").unwrap();
@@ -2564,6 +2567,59 @@ mod tests {
         assert_eq!(team.tasks[0].attempts, 0, "no try spent");
         assert!(team.tasks[0].verdicts.iter().all(|v| v.pass), "no failed verdict");
         assert_eq!(team.events.iter().filter(|e| e.text.contains(crate::jobs::STOPPED)).count(), 1, "one note, not one per pass");
+        // Not stopped and nothing to wait for: a failing merge is the gate's verdict, not a wait.
+        jobs.put(serde_json::from_value(json!({ "id": "1-agent", "repo": "/r", "kind": "agent", "title": "Add totals", "status": "ok", "started": 0 })).unwrap());
+        merge(&jobs, "/r", Merge { task: "T1".into(), job: "1-agent".into() });
+        let team = load("/r").unwrap();
+        assert!(team.tasks[0].verdicts.iter().any(|v| !v.pass && v.by == "gate"), "a failed merge was held instead of rejected");
+        // Meanwhile the owner merged it from the job's page: forge's own merge fails, and the task is done, not rejected.
+        jobs.put(serde_json::from_value(json!({ "id": "1-agent", "repo": "/r", "kind": "agent", "title": "Add totals", "status": "ok", "started": 0, "worktree": "/nowhere/1-agent", "branch": "forge/1-x", "review": "merged by the owner" })).unwrap());
+        merge(&jobs, "/r", Merge { task: "T1".into(), job: "1-agent".into() });
+        let team = load("/r").unwrap();
+        assert_eq!(team.tasks[0].status, TaskStatus::Done);
+        assert!(team.events.iter().any(|e| e.text == "T1 merged by the owner"), "{:?}", team.events.iter().map(|e| &e.text).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_merged_task_is_done_and_counts_toward_the_next_lead_run() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        std::fs::create_dir_all(dir()).unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let git = |d: &Path, a: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(a).current_dir(d).output().unwrap().status.success(), "git {a:?}");
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let ws = crate::jobs::plan_worktree(&repo_s, "1795660454742-agent", "Add totals").unwrap();
+        crate::jobs::create_worktree(&repo_s, &ws, |_| {}).unwrap();
+        let wt = PathBuf::from(ws.worktree.clone().unwrap());
+        std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
+        git(&wt, &["commit", "-qam", "totals"]);
+        let sha = crate::store::git(&wt, &["rev-parse", "HEAD"]);
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        jobs.put(Job { id: "1795660454742-agent".into(), repo: repo_s.clone(), kind: "agent".into(), title: "Add totals".into(), status: Status::Running, worktree: ws.worktree.clone(), branch: ws.branch.clone(), base: ws.base.clone(), base_branch: ws.base_branch.clone(), team: true, verified_sha: sha, ..Default::default() });
+        let mut team: Team = serde_json::from_value(json!({ "repo": repo_s, "brief": "b", "running": true, "created": 0, "mergedSinceLead": 2 })).unwrap();
+        let mut t = verifying_task("skip");
+        (t.status, t.worker_job) = (TaskStatus::Merging, Some("1795660454742-agent".into()));
+        team.tasks.push(t);
+        save(&team).unwrap();
+        let cli = home.path().join("forge-cli.sh");
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&cli).status().unwrap();
+        unsafe { std::env::set_var("FORGE_CLI", &cli) };
+        merge(&jobs, &repo_s, Merge { task: "T1".into(), job: "1795660454742-agent".into() });
+        unsafe { std::env::remove_var("FORGE_CLI") };
+        let team = load(&repo_s).unwrap();
+        assert_eq!(team.tasks[0].status, TaskStatus::Done, "{:?}", team.events.iter().map(|e| &e.text).collect::<Vec<_>>());
+        assert!(team.tasks[0].verdicts.iter().any(|v| v.pass && v.by == "gate"));
+        assert_eq!(team.merged_since_lead, 3, "each merge counts toward the lead's next look at the board");
     }
 
     #[test]

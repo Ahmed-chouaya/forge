@@ -2158,6 +2158,11 @@ mod tests {
             let j = jobs.job(id).unwrap();
             assert_eq!((j.status, j.pid), (Status::Cancelled, None), "{id} never launched after the stop");
         }
+        // Not stopped: the same kind of job launches.
+        let ran = jobs.start_agent(&repo_s, "agent", "c", None, None, spec(), |_| String::new()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let j = jobs.job(&ran).unwrap();
+        assert!(j.status != Status::Cancelled && j.pid.is_some(), "an agent started while not stopped did not launch: {:?} {:?}", j.status, j.lines);
 
         // forge died while a job was being set up: after the restart it was cancelled by the restart, not failed.
         let mut j = jobs.job(&waited).unwrap();
@@ -2259,6 +2264,91 @@ mod tests {
         let again = Jobs::load();
         assert_eq!(again.job(&id2).unwrap().status, Status::Cancelled);
         assert!(!token.exists(), "a never-started job's tool token file was left");
+    }
+
+    /// What a restart decides from each saved job: who keeps its pid, who is failed, cancelled, or followed again.
+    #[test]
+    fn a_restart_decides_each_job_from_its_pid_and_log() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        std::fs::create_dir_all(logs_dir()).unwrap();
+        let jobs = Jobs::default();
+        let mut live = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let saved = |status: Status, pid: Option<u32>, log: bool| {
+            let id = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+            jobs.update(&id, |j| (j.status, j.pid) = (status, pid));
+            jobs.persist(&id);
+            if log {
+                std::fs::write(log_path(&id, "out"), "").unwrap();
+            }
+            id
+        };
+        let live_with_log = saved(Status::Running, Some(live.id()), true);
+        let live_no_log = saved(Status::Running, Some(live.id()), false);
+        let dead_no_log = saved(Status::Running, Some(gone.id()), false);
+        let dead_with_log = saved(Status::Running, Some(gone.id()), true);
+        let done = saved(Status::Ok, Some(gone.id()), true);
+        let cancelled_no_pid = saved(Status::Cancelled, None, true);
+        let again = Jobs::load();
+        let _ = live.kill();
+        let _ = live.wait();
+        let followed = |id: &str| again.job(id).unwrap().lines.iter().any(|l| l.contains("following this job again"));
+        for id in [&live_with_log, &live_no_log] {
+            let j = again.job(id).unwrap();
+            assert_eq!((j.status, j.pid), (Status::Running, Some(live.id())), "a live agent keeps its pid and keeps running");
+        }
+        assert_eq!(again.job(&dead_no_log).unwrap().status, Status::Failed, "a dead agent that never wrote a log failed");
+        assert!(followed(&dead_with_log), "a dead agent with a log is followed to read its end");
+        let d = again.job(&done).unwrap();
+        assert_eq!((d.status, d.pid), (Status::Ok, Some(gone.id())), "an ended job is left as it was");
+        assert!(!followed(&done) && !followed(&cancelled_no_pid), "ended jobs, and a cancel with no process, are not followed again");
+    }
+
+    /// Only an agent runtime gets the owner's login copied in; repository commands and the test forge's scripted agents
+    /// do not.
+    #[test]
+    fn only_a_real_agent_fence_gets_the_owners_login() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let old_home = std::env::var_os("HOME");
+        unsafe {
+            std::env::set_var("FORGE_HOME", home.path());
+            std::env::set_var("HOME", home.path().join("owner"));
+            std::env::remove_var("FORGE_TEST_RUNTIME");
+        }
+        // A stand-in owner login (not a real token): what an agent's login folder gets a copy of.
+        std::fs::create_dir_all(home.path().join("owner/.claude")).unwrap();
+        std::fs::write(home.path().join("owner/.claude/.credentials.json"), r#"{"claudeAiOauth":{"accessToken":"not-a-real-token"}}"#).unwrap();
+        let login = |job: &str| {
+            let f = crate::sandbox::Fence { agent: !job.ends_with("git"), job: job.into(), ..Default::default() };
+            fenced_launch("true".into(), vec![], vec![], "/", &f, false).unwrap();
+            forge_home().join("app/agent-claude/login").join(job).join(".credentials.json").exists()
+        };
+        assert!(!login("1795660000001-git"), "a repository command got the owner's login");
+        assert!(login("1795660000002-agent"), "an agent got no login");
+        unsafe { std::env::set_var("FORGE_TEST_RUNTIME", "1") };
+        let scripted = login("1795660000003-agent");
+        unsafe {
+            std::env::remove_var("FORGE_TEST_RUNTIME");
+            if let Some(h) = old_home { std::env::set_var("HOME", h) }
+        }
+        assert!(!scripted, "a scripted test agent got the owner's login");
+    }
+
+    #[test]
+    fn stopping_twice_or_starting_twice_is_fine_but_a_stop_file_that_cannot_go_is_an_error() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        set_stopped(false).unwrap();
+        set_stopped(false).unwrap();
+        std::fs::create_dir_all(stopped_file()).unwrap();
+        assert!(set_stopped(false).is_err(), "Start must not report success while forge is still stopped");
     }
 
     /// Per-job login folders go at every job end: a job that failed to launch, and at startup every folder whose job
