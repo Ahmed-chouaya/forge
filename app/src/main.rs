@@ -10,6 +10,8 @@ mod store;
 mod team;
 mod temper;
 mod tools;
+#[cfg(test)]
+mod prop_tests;
 
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -222,6 +224,89 @@ mod file_tests {
         assert!(repo_file_path(root, "docs/run.sh").is_none(), "only types a browser shows safely");
         std::fs::write(root.join("docs/new.html"), "x").unwrap();
         assert!(repo_file_path(root, "docs/new.html").is_none(), "only committed or staged files");
+    }
+
+    /// A temporary FORGE_HOME with one registered project `proj` (forge.json version 2, no checks).
+    fn home_with_project() -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let proj = home.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        write_json(&proj.join("forge.json"), &json!({ "version": 2, "checks": [], "verifiers": [] })).unwrap();
+        store::set_repos(&[proj.to_string_lossy().into_owned()]).unwrap();
+        (home, proj)
+    }
+
+    #[tokio::test]
+    async fn a_stale_proposal_never_writes() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, proj) = home_with_project();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let thread = orchestrator::create_thread("change the checks", "", vec![]).unwrap();
+        let path = "/api/repos/proj/config";
+        let patch = json!({ "checks": [{ "name": "a", "command": "true", "format": "exit" }] });
+        let current = read_json(&proj.join("forge.json")).unwrap();
+        let fresh = orchestrator::Card::proposal(path, patch.clone(), json!({ "checks": [] }), tools::base_hash(&current, &["checks".into()]), "why");
+        let stale = orchestrator::Card::proposal(path, patch.clone(), json!({ "checks": [] }), "made from other settings".into(), "why");
+        let (fresh_id, stale_id) = (fresh.id.clone(), stale.id.clone());
+        orchestrator::with_thread(&thread.id, |t| {
+            t.messages[0].cards.extend([fresh, stale]);
+            Ok(())
+        })
+        .unwrap();
+        async fn decide_as_owner(jobs: &SharedJobs, id: &str, d: &str) -> (u16, Value) {
+            tools::call_api(jobs, None, "POST", &format!("/api/proposals/{id}"), Some(&json!({ "decision": d }))).await
+        }
+        let state = |id: &str| orchestrator::find_card(id).unwrap().1.state.unwrap();
+
+        let (status, body) = decide_as_owner(&jobs, &stale_id, "apply").await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("stale"), "{body}");
+        assert_eq!(state(&stale_id), "stale");
+        assert_eq!(read_json(&proj.join("forge.json")).unwrap()["checks"], json!([]), "a stale proposal changes nothing");
+
+        let (status, body) = decide_as_owner(&jobs, &fresh_id, "apply").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(state(&fresh_id), "applied");
+        assert_eq!(read_json(&proj.join("forge.json")).unwrap()["checks"], patch["checks"]);
+        assert_eq!(decide_as_owner(&jobs, &fresh_id, "apply").await.0, 409, "a decided proposal is not applied twice");
+    }
+
+    #[tokio::test]
+    async fn while_stopped_agents_start_no_checks_or_automations() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, _proj) = home_with_project();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        jobs::set_stopped(true).unwrap();
+        let agent = tools::Caller { thread: None, owner_turn: true, lead_repo: None };
+        let start = tools::call_api(&jobs, Some(agent.clone()), "POST", "/api/repos/0/jobs", Some(&json!({ "kind": "check" }))).await;
+        let run = tools::call_api(&jobs, Some(agent), "POST", "/api/schedules/s1/run", None).await;
+        jobs::set_stopped(false).unwrap();
+        assert_eq!(start.0, 409, "{}", start.1);
+        assert!(start.1["error"].as_str().unwrap().starts_with(jobs::STOPPED));
+        assert_eq!(run.0, 409, "{}", run.1);
+        assert!(run.1["error"].as_str().unwrap().starts_with(jobs::STOPPED));
+    }
+
+    #[tokio::test]
+    async fn an_agent_reaches_only_the_api() {
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let agent = tools::Caller { thread: None, owner_turn: true, lead_repo: None };
+        for path in ["/", "/index.html", "/assets/x.js"] {
+            assert_eq!(tools::call_api(&jobs, Some(agent.clone()), "GET", path, None).await.0, 403, "{path}");
+        }
+    }
+
+    /// Run by `jobs::tests::the_fence_missing_is_a_refusal` with a bubblewrap too old to use on PATH.
+    #[test]
+    #[ignore]
+    fn fence_unavailable_inner() {
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        // With the fence available, wrap_command would run the command and exit this process.
+        assert!(sandbox::available().is_err(), "run only with a bubblewrap that cannot be used on PATH");
+        let err = wrap_command(&["--".into(), "true".into()]).unwrap_err();
+        assert!(err.to_string().contains("the fence is not available"), "{err}");
     }
 }
 

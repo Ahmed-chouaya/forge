@@ -2140,6 +2140,16 @@ mod tests {
         assert!(update_branch(&job).is_ok(), "a clean merge brings the branch up to date");
         assert_eq!(std::fs::read_to_string(wt.join("b.txt")).unwrap(), "other task\n");
         assert!(!nothing_to_merge(&job));
+        // Uncommitted work in the clone: nothing is merged into it (the worker's changes are not mixed with main's).
+        let head = crate::store::git(&wt, &["rev-parse", "HEAD"]);
+        std::fs::write(root.join("c.txt"), "new\n").unwrap();
+        git(&root, &["add", "c.txt"]);
+        git(&root, &["commit", "-qm", "another"]);
+        std::fs::write(wt.join("a.txt"), "uncommitted, longer\n").unwrap();
+        assert!(update_branch(&job).is_ok());
+        assert_eq!(crate::store::git(&wt, &["rev-parse", "HEAD"]), head, "a dirty clone is left as it is");
+        assert!(!wt.join("c.txt").exists());
+        git(&wt, &["checkout", "--", "a.txt"]);
         std::fs::write(root.join("a.txt"), "main\n").unwrap();
         git(&root, &["commit", "-qam", "conflicting"]);
         assert_eq!(update_branch(&job).unwrap_err(), "a.txt", "a conflict names the files and leaves the branch as it was");
@@ -2337,6 +2347,36 @@ mod tests {
     }
 
     #[test]
+    fn only_the_owners_lines_make_a_lead_reply_an_owner_turn() {
+        let mut t = review_team();
+        let said = |by: &str| Said { by: by.into(), text: "x".into(), at: 0, files: vec![] };
+        let jobs = Jobs::default();
+        // Trimmed history, so line numbers do not start at 1.
+        for _ in 0..250 {
+            push_chat(&mut t, said("lead"));
+        }
+        t.chat_answered = Some(t.chat_total);
+        assert!(!owner_turn(&t) && !chat_due(&t) && !helpers_due(&jobs, &t));
+        push_chat(&mut t, said("orchestrator"));
+        assert!(chat_due(&t) && !owner_turn(&t), "the orchestrator's line needs an answer, but it is not the owner's");
+        t.chat_answered = Some(t.chat_total);
+        push_chat(&mut t, said("owner"));
+        assert!(owner_turn(&t) && chat_due(&t));
+        t.chat_answered = Some(t.chat_total);
+        assert!(!owner_turn(&t) && !chat_due(&t), "an answered owner line is not a new turn");
+        push_chat(&mut t, said("delegate"));
+        assert!(helpers_due(&jobs, &t) && !owner_turn(&t) && !chat_due(&t), "a helper's result is due, not an owner turn");
+        let mut running = job("h1", "research", "", None);
+        running.status = Status::Running;
+        jobs.put(running);
+        t.chat_delegates.push("h1".into());
+        assert!(!helpers_due(&jobs, &t), "the lead waits until every helper is done");
+        t.chat_answered = Some(t.chat_total);
+        t.chat_delegates.clear();
+        assert!(!helpers_due(&jobs, &t), "an answered helper result is not due again");
+    }
+
+    #[test]
     fn a_lead_reply_running_during_the_upgrade_is_not_answered_twice() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
@@ -2407,6 +2447,29 @@ mod tests {
         crate::jobs::set_stopped(false).unwrap();
         checks_passed(&mut team, "T1", &mut merges);
         assert_eq!(merges.len(), 1, "it merges once the owner starts again");
+    }
+
+    #[test]
+    fn while_stopped_teams_wait_and_health_alerts_stay_quiet() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let mut team: Team = serde_json::from_value(json!({ "repo": "/r", "brief": "b", "running": true, "created": 0 })).unwrap();
+        apply_plan(&mut team, &json!({ "tasks": [{ "key": "a", "title": "Sign-in" }, { "key": "b", "title": "Capture", "deps": ["a"] }] }), "j");
+        team.tasks[0].status = TaskStatus::Blocked;
+        crate::jobs::set_stopped(true).unwrap();
+        doctor(&jobs, &mut team);
+        let quiet = team.health.is_empty();
+        wait_or_pause(&mut team, "could not start a worker for T2".into(), &anyhow::anyhow!("{}: no new agents start", crate::jobs::STOPPED));
+        crate::jobs::set_stopped(false).unwrap();
+        assert!(quiet, "a stopped board is not a problem for the lead: {:?}", team.health);
+        assert!(team.running && team.paused_reason.is_none(), "a team the owner stopped waits instead of pausing");
+        assert!(team.events.last().unwrap().text.starts_with(&format!("waiting: {}", crate::jobs::STOPPED)));
+        doctor(&jobs, &mut team);
+        assert!(!team.health.is_empty(), "the same board raises an alert once the owner starts again");
+        wait_or_pause(&mut team, "could not start a worker for T2".into(), &anyhow::anyhow!("disk full"));
+        assert!(!team.running, "any other start failure pauses");
     }
 
     fn verifying_task(tier: &str) -> Task {

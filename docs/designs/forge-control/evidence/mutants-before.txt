@@ -1,0 +1,152 @@
+BEFORE: the tests on main at f7b389f (before the Q tests were added)
+cargo-mutants 27.1.0, 2026-11-28
+Scope: the decision functions, selected with --in-diff mutants-scope.diff (a diff that marks their lines):
+  tools.rs: allowed, check_request, forge_api, propose, delegate, own_delegate, caller_for
+  jobs.rs:  Jobs::merge, Jobs::verify_and_gate, fetch_task, stopped, fence_for, the stop check in Jobs::start_agent (line 570)
+  team.rs:  checks_passed, owner_turn, chat_due, helpers_due, update_branch, base_ref
+Command (from a full copy of the repository, so the crate's ../ paths resolve):
+  cargo mutants --in-diff mutants-scope.diff -j 3 --timeout 120 -- -- --skip cancelling_the_process_group_leaves_nothing_behind
+  (that sandbox.rs test failed once in cargo-mutants' unmutated baseline under parallel load and passes alone and in
+  plain cargo test runs; it is outside this scope: sandbox.rs is proven by the escape suite)
+
+131 mutants tested in 8m: 60 missed, 70 caught, 1 unviable
+Score: 70 caught / 130 viable = 53.8%  (missed 60, timeout 0, unviable 1)
+
+== MISSED (60)
+src/jobs.rs:884:24: delete ! in Jobs::merge
+src/jobs.rs:899:95: delete ! in Jobs::merge
+src/jobs.rs:915:9: replace Jobs::verify_and_gate -> Result<()> with Ok(())
+src/jobs.rs:929:56: replace && with || in Jobs::verify_and_gate
+src/jobs.rs:921:12: delete ! in Jobs::verify_and_gate
+src/jobs.rs:935:16: delete ! in Jobs::verify_and_gate
+src/jobs.rs:929:35: replace != with == in Jobs::verify_and_gate
+src/jobs.rs:929:61: replace != with == in Jobs::verify_and_gate
+src/jobs.rs:940:16: delete ! in Jobs::verify_and_gate
+src/jobs.rs:1050:41: delete field agent from struct crate::sandbox::Fence expression in fence_for
+src/jobs.rs:1050:54: delete field host_ports from struct crate::sandbox::Fence expression in fence_for
+src/team.rs:473:5: replace owner_turn -> bool with true
+src/team.rs:473:5: replace owner_turn -> bool with false
+src/team.rs:475:63: replace && with || in owner_turn
+src/team.rs:475:52: replace == with != in owner_turn
+src/team.rs:475:87: replace > with == in owner_turn
+src/team.rs:475:87: replace > with < in owner_turn
+src/team.rs:475:87: replace > with >= in owner_turn
+src/team.rs:475:83: replace + with - in owner_turn
+src/team.rs:475:72: replace + with - in owner_turn
+src/team.rs:475:83: replace + with * in owner_turn
+src/team.rs:475:72: replace + with * in owner_turn
+src/team.rs:1105:16: replace || with && in update_branch
+src/team.rs:1275:5: replace helpers_due -> bool with true
+src/team.rs:1275:5: replace helpers_due -> bool with false
+src/team.rs:1277:66: replace && with || in helpers_due
+src/team.rs:1277:102: replace && with || in helpers_due
+src/team.rs:1277:52: replace == with != in helpers_due
+src/team.rs:1277:90: replace > with == in helpers_due
+src/team.rs:1277:90: replace > with < in helpers_due
+src/team.rs:1277:86: replace + with * in helpers_due
+src/team.rs:1277:90: replace > with >= in helpers_due
+src/team.rs:1277:86: replace + with - in helpers_due
+src/team.rs:1277:133: replace == with != in helpers_due
+src/team.rs:1277:75: replace + with - in helpers_due
+src/team.rs:1277:75: replace + with * in helpers_due
+src/tools.rs:78:21: replace match guard body.is_null() with true in allowed
+src/tools.rs:78:21: replace match guard body.is_null() with false in allowed
+src/tools.rs:100:122: replace == with != in caller_for
+src/tools.rs:97:5: replace caller_for -> Option<Caller> with None
+src/tools.rs:168:35: replace || with && in forge_api
+src/tools.rs:168:58: replace || with && in forge_api
+src/tools.rs:171:15: replace != with == in forge_api
+src/tools.rs:185:24: replace && with || in forge_api
+src/tools.rs:182:44: delete ! in forge_api
+src/tools.rs:218:45: replace || with && in propose
+src/tools.rs:185:15: replace != with == in forge_api
+src/tools.rs:218:8: delete ! in propose
+src/tools.rs:218:63: replace != with == in propose
+src/tools.rs:226:23: replace && with || in propose
+src/tools.rs:226:60: replace && with || in propose
+src/tools.rs:226:13: replace == with != in propose
+src/tools.rs:226:49: replace != with == in propose
+src/tools.rs:226:65: replace != with == in propose
+src/tools.rs:245:56: replace != with == in delegate
+src/tools.rs:253:46: replace == with != in delegate
+src/tools.rs:252:51: delete ! in delegate
+src/tools.rs:255:153: delete ! in delegate
+src/tools.rs:262:97: replace == with != in own_delegate
+src/tools.rs:263:123: replace == with != in own_delegate
+
+== TIMEOUT (0)
+
+== UNVIABLE (1)
+src/tools.rs:97:5: replace caller_for -> Option<Caller> with Some(Default::default())
+
+== CAUGHT (70)
+src/jobs.rs:240:5: replace stopped -> bool with true
+src/jobs.rs:561:9: replace Jobs::start_agent -> Result<String> with Ok("xyzzy".into())
+src/jobs.rs:570:22: replace && with || in Jobs::start_agent
+src/jobs.rs:240:5: replace stopped -> bool with false
+src/jobs.rs:561:9: replace Jobs::start_agent -> Result<String> with Ok(String::new())
+src/jobs.rs:866:9: replace Jobs::merge -> Result<String> with Ok("xyzzy".into())
+src/jobs.rs:570:25: delete ! in Jobs::start_agent
+src/jobs.rs:866:9: replace Jobs::merge -> Result<String> with Ok(String::new())
+src/jobs.rs:879:79: delete ! in Jobs::merge
+src/jobs.rs:884:61: replace && with || in Jobs::merge
+src/jobs.rs:884:31: replace && with || in Jobs::merge
+src/jobs.rs:884:21: replace && with || in Jobs::merge
+src/jobs.rs:887:72: delete ! in Jobs::merge
+src/jobs.rs:888:25: replace != with == in Jobs::merge
+src/jobs.rs:893:107: replace == with != in Jobs::merge
+src/jobs.rs:896:12: delete ! in Jobs::merge
+src/jobs.rs:901:12: delete ! in Jobs::merge
+src/jobs.rs:1047:5: replace fence_for -> crate::sandbox::Fence with Default::default()
+src/jobs.rs:1377:5: replace fetch_task -> Result<String> with Ok(String::new())
+src/jobs.rs:1051:13: replace == with != in fence_for
+src/jobs.rs:1377:5: replace fetch_task -> Result<String> with Ok("xyzzy".into())
+src/jobs.rs:1379:8: delete ! in fetch_task
+src/team.rs:465:5: replace chat_due -> bool with true
+src/team.rs:467:91: replace && with || in chat_due
+src/team.rs:465:5: replace chat_due -> bool with false
+src/team.rs:467:64: replace || with && in chat_due
+src/team.rs:467:53: replace == with != in chat_due
+src/team.rs:467:72: replace == with != in chat_due
+src/team.rs:467:115: replace > with == in chat_due
+src/team.rs:467:115: replace > with < in chat_due
+src/team.rs:467:115: replace > with >= in chat_due
+src/team.rs:467:111: replace + with - in chat_due
+src/team.rs:467:111: replace + with * in chat_due
+src/team.rs:467:100: replace + with - in chat_due
+src/team.rs:467:100: replace + with * in chat_due
+src/team.rs:1083:5: replace base_ref -> String with String::new()
+src/team.rs:1083:5: replace base_ref -> String with "xyzzy".into()
+src/team.rs:1101:5: replace update_branch -> std::result::Result<(), String> with Ok(())
+src/team.rs:1104:92: replace != with == in update_branch
+src/team.rs:1105:8: delete ! in update_branch
+src/team.rs:1105:19: delete ! in update_branch
+src/team.rs:1790:12: delete ! in checks_passed
+src/team.rs:1790:62: replace == with != in checks_passed
+src/team.rs:1787:5: replace checks_passed with ()
+src/tools.rs:70:15: replace == with != in allowed
+src/tools.rs:73:57: replace && with || in allowed
+src/tools.rs:70:5: replace allowed -> Result<(), String> with Ok(())
+src/tools.rs:73:47: replace == with != in allowed
+src/tools.rs:73:70: replace == with != in allowed
+src/tools.rs:77:42: delete ! in allowed
+src/tools.rs:82:24: replace match guard values.contains(&v) with true in allowed
+src/tools.rs:82:24: replace match guard values.contains(&v) with false in allowed
+src/tools.rs:166:5: replace forge_api -> Result<Value, String> with Ok(Default::default())
+src/tools.rs:168:8: delete ! in forge_api
+src/tools.rs:171:24: replace && with || in forge_api
+src/tools.rs:177:56: replace || with && in forge_api
+src/tools.rs:176:54: replace == with != in forge_api
+src/tools.rs:171:27: delete ! in forge_api
+src/tools.rs:177:51: replace == with != in forge_api
+src/tools.rs:178:28: replace || with && in forge_api
+src/tools.rs:178:19: replace != with == in forge_api
+src/tools.rs:178:31: delete ! in forge_api
+src/tools.rs:212:5: replace propose -> Result<Value, String> with Ok(Default::default())
+src/tools.rs:241:8: delete ! in delegate
+src/tools.rs:241:5: replace delegate -> Result<Value, String> with Ok(Default::default())
+src/tools.rs:261:5: replace own_delegate -> Result<(), String> with Ok(())
+src/tools.rs:386:5: replace check_request -> Result<(), String> with Ok(())
+src/tools.rs:387:24: replace && with || in check_request
+src/tools.rs:387:15: replace != with == in check_request
+src/tools.rs:387:27: delete ! in check_request

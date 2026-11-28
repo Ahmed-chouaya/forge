@@ -543,4 +543,116 @@ mod tests {
         assert_eq!(base_hash(&a, &keys), base_hash(&b, &keys), "a change elsewhere does not make it stale");
         assert_ne!(base_hash(&a, &["dev".to_string()]), base_hash(&b, &["dev".to_string()]));
     }
+
+    /// Two registered projects, `alpha` (a git repository) and `beta`, in a temporary FORGE_HOME.
+    fn two_projects(home: &std::path::Path) -> Vec<String> {
+        unsafe { std::env::set_var("FORGE_HOME", home) };
+        let repos: Vec<String> = ["alpha", "beta"].iter().map(|n| home.join(n).to_string_lossy().into_owned()).collect();
+        for r in &repos {
+            std::fs::create_dir_all(r).unwrap();
+            crate::store::write_json(&std::path::Path::new(r).join("forge.json"), &json!({ "version": 2, "checks": [], "verifiers": [] })).unwrap();
+        }
+        let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(&repos[0]).output().unwrap().status.success(), "git {a:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        crate::store::set_repos(&repos).unwrap();
+        repos
+    }
+
+    #[tokio::test]
+    async fn a_running_jobs_token_is_its_caller() {
+        let jobs: SharedJobs = std::sync::Arc::new(crate::jobs::Jobs::default());
+        for (id, kind, token) in [("j1", "lead-reply", "lead-token"), ("j2", "orchestrator", "orch-token")] {
+            jobs.put(serde_json::from_value(json!({ "id": id, "repo": "/r", "kind": kind, "title": "t", "status": "running", "started": 0, "ended": null, "toolToken": hash_token(token), "ownerTurn": true })).unwrap());
+        }
+        let app = axum::Router::new().route("/mcp", axum::routing::post(mcp)).with_state(jobs.clone());
+        let tools_for = |token: &str| {
+            let req = Request::builder().method("POST").uri("/mcp").header("content-type", "application/json").header("authorization", format!("Bearer {token}"));
+            app.clone().oneshot(req.body(Body::from(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string())).unwrap())
+        };
+        let names = |v: Value| v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        for (token, proposes) in [("lead-token", false), ("orch-token", true)] {
+            let res = tools_for(token).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let body: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+            assert_eq!(names(body).contains(&"propose".to_string()), proposes, "{token}: a lead's chat gets no propose tool");
+        }
+        assert!(caller_for(&jobs, "lead-token").unwrap().lead_repo.is_some() && caller_for(&jobs, "orch-token").unwrap().lead_repo.is_none());
+    }
+
+    #[tokio::test]
+    async fn forge_api_and_propose_refuse_what_is_not_theirs() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        two_projects(home.path());
+        let jobs: SharedJobs = std::sync::Arc::new(crate::jobs::Jobs::default());
+        let thread = orchestrator::create_thread("hi", "", vec![]).unwrap().id;
+        let owner = Caller { thread: Some(thread.clone()), owner_turn: true, lead_repo: None };
+        let not_owner = Caller { owner_turn: false, ..owner.clone() };
+        let cards = || orchestrator::load_thread(&thread).unwrap().pending_cards.len();
+
+        for path in ["/x", "/api/../api/jobs", "/api/jobs?x=1"] {
+            assert!(forge_api(&jobs, &owner, &json!({ "method": "GET", "path": path })).await.unwrap_err().contains("/api/ route"), "{path}");
+        }
+        assert!(forge_api(&jobs, &not_owner, &json!({ "method": "POST", "path": "/api/repos/alpha/backlog", "body": { "title": "x" } })).await.unwrap_err().contains("owner started"));
+        assert_eq!(forge_api(&jobs, &not_owner, &json!({ "method": "GET", "path": "/api/jobs" })).await.unwrap()["status"], 200, "reading needs no owner turn");
+        assert_eq!(cards(), 0, "a read leaves no card");
+        let added = forge_api(&jobs, &owner, &json!({ "method": "POST", "path": "/api/repos/alpha/backlog", "body": { "title": "Idea from the chat", "note": "n" } })).await.unwrap();
+        assert_eq!(added["status"], 200, "{added}");
+        assert_eq!(cards(), 1, "a write shows as a card in the chat");
+        let backlog = forge_api(&jobs, &owner, &json!({ "method": "GET", "path": "/api/repos/alpha/backlog" })).await.unwrap();
+        assert!(backlog.to_string().contains("Idea from the chat"), "the body reached the route: {backlog}");
+
+        let propose_to = |path: &str, patch: Value| {
+            let (jobs, owner, args) = (jobs.clone(), owner.clone(), json!({ "path": path, "patch": patch, "why": "w" }));
+            async move { propose(&jobs, &owner, &args).await }
+        };
+        assert!(propose_to("/api/repos/alpha/team/chat", json!({ "text": "x" })).await.unwrap_err().contains("propose takes"));
+        assert!(propose_to("/api/settings", json!({ "model": "x" })).await.unwrap_err().contains("propose takes"));
+        assert!(propose_to("/api/repos/alpha/config", json!({ "checks": [] })).await.unwrap()["proposal"].is_string());
+        assert!(propose_to("/api/repos/alpha/team", json!({ "brief": "b", "models": {} })).await.is_ok(), "a team's brief and models can be proposed");
+        assert!(propose_to("/api/repos/alpha/team", json!({ "models": {} })).await.is_ok());
+        assert!(propose_to("/api/repos/alpha/team", json!({ "brief": "b", "autoMerge": true })).await.unwrap_err().contains("only brief and models"));
+    }
+
+    #[tokio::test]
+    async fn helpers_belong_to_the_chat_that_started_them() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let repos = two_projects(home.path());
+        let jobs: SharedJobs = std::sync::Arc::new(crate::jobs::Jobs::default());
+        let owner = Caller { thread: None, owner_turn: true, lead_repo: None };
+        let lead_beta = Caller { thread: Some(format!("lead:{}", repos[1])), owner_turn: true, lead_repo: Some(repos[1].clone()) };
+        assert!(delegate(&jobs, &lead_beta, &json!({ "repo": "alpha", "task": "look" })).await.unwrap_err().contains("own project only"));
+
+        unsafe { std::env::set_var("FORGE_TEST_RUNTIME", "1") };
+        let started = delegate(&jobs, &owner, &json!({ "repo": "alpha", "task": "find the bug", "title": "Bug hunt", "model": "fake:child-1s", "isolation": "scratch" })).await;
+        unsafe { std::env::remove_var("FORGE_TEST_RUNTIME") };
+        let id = started.unwrap()["delegate"].as_str().unwrap().to_string();
+        let job = jobs.job(&id).unwrap();
+        assert_eq!(job.title, "Helper: Bug hunt");
+        assert_eq!(job.model.as_deref(), Some("fake:child-1s"));
+        assert!(job.worktree.is_some(), "isolation scratch gives the helper a throwaway copy");
+        let _ = jobs.cancel(&id);
+
+        crate::team::create(&repos[1], "a brief that is long enough to be accepted", crate::team::Models::default(), false).unwrap();
+        crate::team::with_team(&repos[1], |t| {
+            t.chat_delegates.push("d1".into());
+            Ok(())
+        })
+        .unwrap();
+        assert!(own_delegate(&lead_beta, "d1").is_ok() && own_delegate(&lead_beta, "d2").is_err());
+        let thread = orchestrator::create_thread("hi", "", vec![]).unwrap().id;
+        orchestrator::with_thread(&thread, |t| {
+            t.delegates.push("d3".into());
+            Ok(())
+        })
+        .unwrap();
+        let chat = Caller { thread: Some(thread), owner_turn: true, lead_repo: None };
+        assert!(own_delegate(&chat, "d3").is_ok() && own_delegate(&chat, "d1").is_err());
+    }
 }

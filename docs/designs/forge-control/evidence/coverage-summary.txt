@@ -1,0 +1,149 @@
+Coverage of forge-app's cargo tests (Q2), 2026-11-28
+Tool: cargo-llvm-cov 0.9.2 with rustup stable (rustc 1.98.1) + llvm-tools-preview
+  (the system rustc 1.99.1 from Fedora ships no llvm-tools; tests and mutants ran on it, coverage on rustup's stable).
+Command: cd app && cargo llvm-cov --summary-only ; cargo llvm-cov report --text (line counts below come from it)
+Child processes count too: the fence-missing tests run in a child copy of the test binary whose PATH holds a
+bubblewrap too old to use, and LLVM_PROFILE_FILE carries into it.
+Only cargo tests are measured; the e2e suite (a release binary driven by Node) is not in these numbers.
+
+== Q2 branches: each is executed by the named test (count = times the line ran)
+
+== Allowlist refusals (tools::allowed, check_request, agent_guard)
+src/tools.rs:71  count=704  GET outside READ refused
+    test: prop_tests::allowed_matches_the_allowlist; tools::tests::owner_only_routes_stay_owner_only
+    | return if READ.contains(&matched) { Ok(()) } else { Err(format!("GET {matched} is not open to agents")) };
+    | ^274            ^430
+src/tools.rs:73  count=85.5k  method+route not in ALLOW
+    test: prop_tests::allowed_matches_the_allowlist; tools::tests::owner_only_routes_stay_owner_only
+    | let rule = ALLOW.iter().find(|a| a.method == method && a.pattern == matched).ok_or_else(|| format!("{method} {matched} is owner-only: propose the chan
+    | ^8.11k ^13.5k       ^13.5k                         ^30.6k                ^13.5k        ^5.39k                                                                                    ^5.39k
+src/tools.rs:77  count=4.05k  Only(keys): an extra key
+    test: prop_tests::only_never_lets_an_extra_key_through; tools::tests::body_rules_hold
+    | Some(o) => o.keys().find(|k| !keys.contains(&k.as_str())).map_or(Ok(()), |k| Err(format!("{method} {matched}: \"{k}\" is owner-only"))),
+    | ^4.03k^4.03k   ^4.03k                                ^4.03k ^4.03k          ^4.02k
+src/tools.rs:79  count=26  Only(keys): body not an object
+    test: prop_tests::only_rules_take_an_empty_body_but_no_other_shape
+    | None => Err("the body must be a JSON object".into()),
+src/tools.rs:83  count=4.02k  FieldIn: another value or missing
+    test: prop_tests::field_in_never_lets_another_value_through; tools::tests::body_rules_hold
+    | v => Err(format!("{method} {matched}: {field} {} is owner-only (allowed: {})", v.unwrap_or("(missing)"), values.join(", "))),
+src/tools.rs:386  count=8.01k  check_request: no matched route
+    test: tools::tests::writes_need_an_owner_turn_and_numbers_are_not_names; prop_tests::check_request_needs_an_owner_turn_for_writes
+    | let Some(matched) = matched else { return Err("not an API route".into()) };
+    | ^4.00k                           ^4.00k
+src/main.rs:1347  count=1  agent_guard turns a refusal into 403
+    test: tools::tests::the_tool_server_refuses_strangers_and_unknown_routes (PUT /api/settings -> 403)
+    | return ApiError(StatusCode::FORBIDDEN, why).into_response();
+src/main.rs:1319  count=3  guard: an agent outside /api/
+    test: file_tests::an_agent_reaches_only_the_api
+    | return (StatusCode::FORBIDDEN, "agents call only the API").into_response();
+
+== Token checks (tools::mcp, caller_for)
+src/tools.rs:325  count=1  Origin header refused
+    test: tools::tests::the_tool_server_refuses_strangers_and_unknown_routes
+    | return (StatusCode::FORBIDDEN, "no browser requests").into_response();
+src/tools.rs:98  count=1  missing token
+    test: tools::tests::the_tool_server_refuses_strangers_and_unknown_routes
+    | return None;
+src/tools.rs:329  count=2  missing or unknown token -> 401
+    test: tools::tests::the_tool_server_refuses_strangers_and_unknown_routes
+    | return (StatusCode::UNAUTHORIZED, "unknown or finished job").into_response();
+src/tools.rs:100  count=5  a running job's token is its caller
+    test: tools::tests::a_running_jobs_token_is_its_caller
+    | jobs.tool_caller(&hash_token(token)).map(|j| Caller { thread: j.thread, owner_turn: j.owner_turn, lead_repo: (j.kind == "lead-reply").then_some(j.repo
+    | ^4                    ^4                       ^4                       ^4        ^4      ^4
+
+== owner_turn refusals
+src/tools.rs:172  count=1  forge_api write without an owner turn
+    test: tools::tests::forge_api_and_propose_refuse_what_is_not_theirs
+    | return Err("writes need a turn the owner started".into());
+src/tools.rs:242  count=1  delegate without an owner turn
+    test: tools::tests::a_lead_reads_only_its_own_project_and_never_writes
+    | return Err("delegating needs a turn the owner started".into());
+src/tools.rs:388  count=1.84k  check_request write without an owner turn
+    test: tools::tests::writes_need_an_owner_turn_and_numbers_are_not_names; prop_tests::check_request_needs_an_owner_turn_for_writes
+    | return Err("writes need a turn the owner started".into());
+
+== Verified-commit check (jobs::Jobs::merge, verify_and_gate)
+src/jobs.rs:885  count=1  team task without a verified commit
+    test: jobs::tests::worktree_task_lifecycle_merges_and_cleans_up
+    | bail!("forge has no record of which commit the verifier checked; send the task back to verify it again");
+src/jobs.rs:889  count=1  branch moved after the verdict
+    test: jobs::tests::worktree_task_lifecycle_merges_and_cleans_up
+    | bail!("the branch is not the commit the verifier passed ({} now, {} verified): the worker changed it after the verdict", &sha[..sha.len().min(10)], &v
+src/jobs.rs:937  count=1  forge's own verify fails
+    test: jobs::tests::forge_verifies_the_commit_itself_before_it_merges
+    | bail!("forge verified the work itself and it failed:\n{tail}");
+src/jobs.rs:943  count=1  forge's own gate fails
+    test: jobs::tests::forge_verifies_the_commit_itself_before_it_merges
+    | bail!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n"));
+
+== Stale-proposal check (main.rs decide_proposal / apply_proposal)
+src/main.rs:1177  count=1  apply_proposal: base hash changed
+    test: file_tests::a_stale_proposal_never_writes
+    | return Err(ApiError(StatusCode::CONFLICT, "the proposal is stale: these settings changed since it was made".into()));
+src/main.rs:1160  count=1  decide_proposal marks the card stale
+    test: file_tests::a_stale_proposal_never_writes
+    | Err(e) if e.0 == StatusCode::CONFLICT => "stale",
+src/main.rs:1152  count=1  a decided proposal is not applied twice
+    test: file_tests::a_stale_proposal_never_writes
+    | return Err(ApiError(StatusCode::CONFLICT, "this proposal was already decided".into()));
+
+== Stop checks
+src/jobs.rs:571  count=2  start_agent
+    test: jobs::tests::while_stopped_no_agent_starts_except_the_owners_chat
+    | bail!("{STOPPED}: no new agents start until the owner presses Start again");
+src/team.rs:1789  count=2  checks_passed: nothing merges
+    test: team::tests::nothing_merges_while_stopped_and_the_task_waits
+    | let note = format!("waiting: {}; {tid} merges when the owner starts again", crate::jobs::STOPPED);
+src/team.rs:869  count=5  a refused start makes the team wait, not pause
+    test: team::tests::while_stopped_teams_wait_and_health_alerts_stay_quiet
+    | if !text.starts_with(crate::jobs::WEEKLY_WAIT) && !text.starts_with(crate::jobs::STOPPED) {
+    | ^3
+src/team.rs:1438  count=1  doctor: health alerts stay quiet
+    test: team::tests::while_stopped_teams_wait_and_health_alerts_stay_quiet
+    | return;
+src/sched.rs:250  count=1  scheduler skips due automations
+    test: sched::tests::while_stopped_due_automations_are_skipped
+    | x.last_note = Some(format!("skipped: {}", crate::jobs::STOPPED));
+src/main.rs:429  count=1  start_job for an agent
+    test: file_tests::while_stopped_agents_start_no_checks_or_automations
+    | return Err(ApiError(StatusCode::CONFLICT, jobs::STOPPED.into()));
+src/main.rs:712  count=1  run_schedule for an agent
+    test: file_tests::while_stopped_agents_start_no_checks_or_automations
+    | return Err(ApiError(StatusCode::CONFLICT, jobs::STOPPED.into()));
+
+== Fence-unavailable refusal
+src/jobs.rs:1085  count=3  fenced_launch (agents, hooks, fenced git)
+    test: jobs::tests::the_fence_missing_is_a_refusal -> jobs::tests::fence_unavailable_inner (child process)
+    | return if settings["allowUnfenced"] == true { Err(None) } else { Err(Some(format!("the fence is not available ({why}): install bubblewrap and passt, o
+    | ^1                 ^2
+src/jobs.rs:1103  count=1  wrap_env (forge CLI runs)
+    test: jobs::tests::the_fence_missing_is_a_refusal -> jobs::tests::fence_unavailable_inner
+    | bail!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings");
+src/main.rs:1500  count=1  forge-app wrap
+    test: jobs::tests::the_fence_missing_is_a_refusal -> file_tests::fence_unavailable_inner
+    | sandbox::available().map_err(|why| anyhow::anyhow!("the fence is not available: {why}"))?;
+
+Every listed branch is executed by a cargo test.
+
+
+== Whole-crate summary
+test result: ok. 83 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 6.98s
+Filename                      Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+auth.rs                           219                13    94.06%          22                 2    90.91%          92                 4    95.65%           0                 0         -
+jobs.rs                          4425              1573    64.45%         283               139    50.88%        1630               614    62.33%           0                 0         -
+keys.rs                           287                19    93.38%          18                 2    88.89%         101                 9    91.09%           0                 0         -
+main.rs                          3414              2458    28.00%         305               238    21.97%        1333               960    27.98%           0                 0         -
+mine.rs                           380                99    73.95%          32                16    50.00%         138                40    71.01%           0                 0         -
+orchestrator.rs                  1281               860    32.86%         129                88    31.78%         486               322    33.74%           0                 0         -
+runtime.rs                        539               184    65.86%          34                12    64.71%         202                59    70.79%           0                 0         -
+sandbox.rs                       1278               182    85.76%         110                33    70.00%         427                63    85.25%           0                 0         -
+sched.rs                          777               326    58.04%          63                31    50.79%         308               130    57.79%           0                 0         -
+store.rs                         1083               521    51.89%         103                54    47.57%         409               199    51.34%           0                 0         -
+team.rs                          5847              2224    61.96%         397               176    55.67%        2115               802    62.08%           0                 0         -
+temper.rs                         514                76    85.21%          38                 6    84.21%         171                20    88.30%           0                 0         -
+tools.rs                         1594               197    87.64%         103                15    85.44%         514                59    88.52%           0                 0         -
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL                           21638              8732    59.65%        1637               812    50.40%        7926              3281    58.60%           0                 0         -
