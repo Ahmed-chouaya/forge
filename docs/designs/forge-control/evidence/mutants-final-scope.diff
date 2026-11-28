@@ -1,5 +1,5 @@
---- a/src/tools.rs
-+++ b/src/tools.rs
+--- a/app/src/tools.rs
++++ b/app/src/tools.rs
 @@ -68,0 +69,1 @@
 +pub fn allowed(method: &str, matched: &str, body: &Value) -> Result<(), String> {
 @@ -69,0 +70,1 @@
@@ -306,8 +306,8 @@
 +    allowed(method, matched, body)
 @@ -461,0 +462,1 @@
 +}
---- a/src/jobs.rs
-+++ b/src/jobs.rs
+--- a/app/src/jobs.rs
++++ b/app/src/jobs.rs
 @@ -238,0 +239,1 @@
 +pub fn stopped() -> bool {
 @@ -239,0 +240,1 @@
@@ -946,94 +946,94 @@
 +    }
 @@ -1288,0 +1289,1 @@
 +    let (prog, wrapped) = crate::sandbox::wrap(&program, &args, &env, Path::new(cwd), f);
-@@ -1289,0 +1290,1 @@
-+    if !relay {
 @@ -1290,0 +1291,1 @@
-+        return Ok((prog, wrapped, vec![], true));
++    if !relay || cfg!(test) {
 @@ -1291,0 +1292,1 @@
-+    }
++        return Ok((prog, wrapped, vec![], true));
 @@ -1292,0 +1293,1 @@
-+    let me = self_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
++    }
 @@ -1293,0 +1294,1 @@
-+    Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat(), vec![], true))
++    let me = self_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
 @@ -1294,0 +1295,1 @@
++    Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat(), vec![], true))
+@@ -1295,0 +1296,1 @@
 +}
-@@ -1308,0 +1309,1 @@
-+fn self_exe() -> std::io::Result<PathBuf> {
 @@ -1309,0 +1310,1 @@
-+    std::env::current_exe().map(live_exe)
-@@ -1310,0 +1311,1 @@
-+}
-@@ -1312,0 +1313,1 @@
-+fn live_exe(exe: PathBuf) -> PathBuf {
-@@ -1313,0 +1314,1 @@
-+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from) {
-@@ -1314,0 +1315,1 @@
-+        Some(rebuilt) if rebuilt.exists() => rebuilt,
++fn self_exe() -> std::io::Result<PathBuf> {
 @@ -1315,0 +1316,1 @@
-+        _ => exe,
++    std::env::current_exe().map(live_exe)
 @@ -1316,0 +1317,1 @@
-+    }
-@@ -1317,0 +1318,1 @@
 +}
+@@ -1318,0 +1319,1 @@
++fn live_exe(exe: PathBuf) -> PathBuf {
+@@ -1319,0 +1320,1 @@
++    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from) {
+@@ -1320,0 +1321,1 @@
++        Some(rebuilt) if rebuilt.exists() => rebuilt,
+@@ -1321,0 +1322,1 @@
++        _ => exe,
 @@ -1322,0 +1323,1 @@
-+fn merge_cli_env(own: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
++    }
 @@ -1323,0 +1324,1 @@
++}
+@@ -1328,0 +1329,1 @@
++fn merge_cli_env(own: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+@@ -1329,0 +1330,1 @@
 +    const KEEP: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH"];
-@@ -1324,0 +1325,1 @@
+@@ -1330,0 +1331,1 @@
 +    own.filter(|(k, _)| KEEP.contains(&k.as_str()) || k.starts_with("FORGE_")).collect()
-@@ -1325,0 +1326,1 @@
+@@ -1331,0 +1332,1 @@
 +}
-@@ -1605,0 +1606,1 @@
+@@ -1611,0 +1612,1 @@
 +pub fn fetch_task(repo: &Path, clone: &Path, job: &str) -> Result<String> {
-@@ -1606,0 +1607,1 @@
+@@ -1612,0 +1613,1 @@
 +    fetch_head(repo, clone, &format!("refs/forge/tasks/{job}"))
-@@ -1607,0 +1608,1 @@
+@@ -1613,0 +1614,1 @@
 +}
-@@ -1627,0 +1628,1 @@
-+fn checkout_busy(repo: &Path) -> Option<String> {
-@@ -1628,0 +1629,1 @@
-+    let name = repo.display();
-@@ -1629,0 +1630,1 @@
-+    let Some(git_dir) = crate::store::git(repo, &["rev-parse", "--absolute-git-dir"]) else { return Some(format!("forge could not read the git state of {name}")) };
-@@ -1630,0 +1631,1 @@
-+    if let Some(op) = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"].iter().find(|f| Path::new(&git_dir).join(f).exists()) {
-@@ -1631,0 +1632,1 @@
-+        return Some(format!("{name} is in the middle of a git operation ({op}); finish or abort it, and forge merges after"));
-@@ -1632,0 +1633,1 @@
-+    }
 @@ -1633,0 +1634,1 @@
-+    if crate::store::git(repo, &["symbolic-ref", "-q", "HEAD"]).is_none() {
++fn checkout_busy(repo: &Path) -> Option<String> {
 @@ -1634,0 +1635,1 @@
-+        return Some(format!("{name} has no branch checked out (detached HEAD); check out the branch forge merges into"));
++    let name = repo.display();
 @@ -1635,0 +1636,1 @@
-+    }
++    let Some(git_dir) = crate::store::git(repo, &["rev-parse", "--absolute-git-dir"]) else { return Some(format!("forge could not read the git state of {name}")) };
 @@ -1636,0 +1637,1 @@
-+    if crate::store::git(repo, &["-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=no"]).is_none_or(|s| !s.is_empty()) {
++    if let Some(op) = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"].iter().find(|f| Path::new(&git_dir).join(f).exists()) {
 @@ -1637,0 +1638,1 @@
-+        return Some(format!("{name} has uncommitted changes; commit or stash them, and forge merges when the checkout is clean"));
++        return Some(format!("{name} is in the middle of a git operation ({op}); finish or abort it, and forge merges after"));
 @@ -1638,0 +1639,1 @@
 +    }
 @@ -1639,0 +1640,1 @@
-+    None
++    if crate::store::git(repo, &["symbolic-ref", "-q", "HEAD"]).is_none() {
 @@ -1640,0 +1641,1 @@
-+}
++        return Some(format!("{name} has no branch checked out (detached HEAD); check out the branch forge merges into"));
+@@ -1641,0 +1642,1 @@
++    }
+@@ -1642,0 +1643,1 @@
++    if crate::store::git(repo, &["-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=no"]).is_none_or(|s| !s.is_empty()) {
+@@ -1643,0 +1644,1 @@
++        return Some(format!("{name} has uncommitted changes; commit or stash them, and forge merges when the checkout is clean"));
+@@ -1644,0 +1645,1 @@
++    }
+@@ -1645,0 +1646,1 @@
++    None
 @@ -1646,0 +1647,1 @@
++}
+@@ -1652,0 +1653,1 @@
 +    let legacy = legacy_worktree(root, Path::new(worktree));
-@@ -1647,0 +1648,1 @@
+@@ -1653,0 +1654,1 @@
 +    for r in [format!("refs/forge/tasks/{job}"), format!("refs/forge/bases/{job}")] {
-@@ -1648,0 +1649,1 @@
+@@ -1654,0 +1655,1 @@
 +        let _ = std::process::Command::new("git").args(["update-ref", "-d", &r]).current_dir(root).output();
-@@ -1649,0 +1650,1 @@
+@@ -1655,0 +1656,1 @@
 +    }
-@@ -1665,0 +1666,1 @@
+@@ -1671,0 +1672,1 @@
 +    if legacy {
-@@ -1666,0 +1667,1 @@
+@@ -1672,0 +1673,1 @@
 +        let _ = std::process::Command::new("git").args(["branch", if force_branch { "-D" } else { "-d" }, branch]).current_dir(root).output();
-@@ -1667,0 +1668,1 @@
+@@ -1673,0 +1674,1 @@
 +    }
---- a/src/team.rs
-+++ b/src/team.rs
+--- a/app/src/team.rs
++++ b/app/src/team.rs
 @@ -466,0 +467,1 @@
 +fn unanswered(team: &Team) -> impl Iterator<Item = &Said> {
 @@ -467,0 +468,1 @@

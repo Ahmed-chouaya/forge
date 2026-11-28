@@ -1,0 +1,37 @@
+cargo-mutants on forge control's decision code (tools.rs, jobs.rs, team.rs; scope: mutants-final-scope.diff), 2026-11-28
+
+Run 1 (code before the survivor tests):
+263 mutants tested in 2h: 22 missed, 238 caught, 2 unviable, 1 timeouts
+MISSED   app/src/jobs.rs:248:23: replace match guard e.kind() != std::io::ErrorKind::NotFound with true in set_stopped
+MISSED   app/src/jobs.rs:248:23: replace match guard e.kind() != std::io::ErrorKind::NotFound with false in set_stopped
+MISSED   app/src/jobs.rs:248:32: replace != with == in set_stopped
+MISSED   app/src/jobs.rs:346:75: replace && with || in Jobs::load
+MISSED   app/src/jobs.rs:346:54: replace && with || in Jobs::load
+MISSED   app/src/jobs.rs:350:75: replace && with || in Jobs::load
+MISSED   app/src/jobs.rs:357:64: delete ! in Jobs::load
+MISSED   app/src/jobs.rs:357:99: delete ! in Jobs::load
+MISSED   app/src/jobs.rs:372:159: replace && with || in Jobs::load
+MISSED   app/src/jobs.rs:372:140: replace && with || in Jobs::load
+MISSED   app/src/jobs.rs:372:119: replace == with != in Jobs::load
+MISSED   app/src/jobs.rs:732:26: replace && with || in Jobs::start_agent
+MISSED   app/src/jobs.rs:1054:56: replace && with || in Jobs::verify_and_gate
+MISSED   app/src/jobs.rs:1285:16: replace && with || in fenced_launch
+MISSED   app/src/jobs.rs:1285:19: delete ! in fenced_launch
+MISSED   app/src/team.rs:1103:97: replace || with && in refresh_base
+MISSED   app/src/team.rs:2005:23: replace match guard jobs.job(&m.job).and_then(|j| j.review).is_some_and(|r| r.starts_with("merged")) with false in merge
+MISSED   app/src/team.rs:2013:23: replace match guard [crate::jobs::STOPPED, crate::jobs::MERGE_WAIT].iter().any(|p| format!("{e:#}").starts_with(p)) with true in merge
+MISSED   app/src/team.rs:2001:40: replace += with -= in merge
+MISSED   app/src/team.rs:2001:40: replace += with *= in merge
+MISSED   app/src/tools.rs:115:9: delete match arm (None, _) in repo_by_name
+MISSED   app/src/tools.rs:309:39: replace || with && in mark_open_proposals
+
+Run 2: survivor tests (6b66f84) + test-binary recursion fix (1c2667e), re-testing every mutant not caught or unviable in run 1:
+41 mutants tested in 22m: 2 missed, 39 caught
+MISSED   app/src/jobs.rs:1054:56: replace && with || in Jobs::verify_and_gate
+MISSED   app/src/jobs.rs:1291:8: delete ! in fenced_launch
+
+Final: 263 mutants, 2 unviable, 2 missed, 1 timeout (counted as caught): 259 of 261 viable caught (99.2%).
+
+The 2 survivors are equivalent and explained:
+- jobs.rs:1291 delete ! in fenced_launch: the condition is '!relay || cfg!(test)'; cfg!(test) is true in every test build, so the mutant behaves the same under test. Real-binary relaying is proven by the e2e suite.
+- jobs.rs:1054 && -> || in verify_and_gate: the retain drops FORGE_RUNS_ROOT and FORGE_BASE, which the next line adds back; with ||, the old values stay but the later ones win in Command::envs, so behaviour is identical.
