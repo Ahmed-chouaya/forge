@@ -396,641 +396,641 @@
 +        crate::team::spare_cancelled(&never_started);
 @@ -371,0 +372,1 @@
 +        let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running || (j.status == Status::Cancelled && j.pid.is_some() && log_path(&j.id, "out").exists())).cloned().collect();
-@@ -531,0 +532,1 @@
-+    pub fn cancel(&self, id: &str) -> Result<()> {
 @@ -532,0 +533,1 @@
-+        let pid = {
++    pub fn cancel(&self, id: &str) -> Result<()> {
 @@ -533,0 +534,1 @@
-+            let mut all = self.jobs.lock().unwrap();
++        let pid = {
 @@ -534,0 +535,1 @@
-+            let Some(j) = all.get_mut(id).filter(|j| j.status == Status::Running) else { bail!("job {id} is not running") };
-@@ -535,0 +536,1 @@
-+            j.status = Status::Cancelled;
-@@ -536,0 +537,1 @@
-+            if j.pid.is_none() {
-@@ -537,0 +538,1 @@
-+                j.ended = Some(now_secs());
-@@ -538,0 +539,1 @@
-+            }
-@@ -539,0 +540,1 @@
-+            j.pid
-@@ -540,0 +541,1 @@
-+        };
-@@ -541,0 +542,1 @@
-+        if let Some(pid) = pid {
-@@ -542,0 +543,1 @@
-+            unsafe_kill_group(pid);
-@@ -543,0 +544,1 @@
-+        }
-@@ -544,0 +545,1 @@
-+        self.persist(id);
-@@ -545,0 +546,1 @@
-+        Ok(())
-@@ -546,0 +547,1 @@
-+    }
-@@ -629,0 +630,1 @@
-+        if stopped() && !spec.owner_turn {
-@@ -630,0 +631,1 @@
-+            bail!("{STOPPED}: no new agents start until the owner presses Start again");
-@@ -631,0 +632,1 @@
-+        }
-@@ -725,0 +726,1 @@
-+            if me.job(&id).is_none_or(|j| j.status != Status::Running) {
-@@ -726,0 +727,1 @@
-+                let _ = std::fs::remove_file(token_file(&id));
-@@ -727,0 +728,1 @@
-+                return;
-@@ -728,0 +729,1 @@
-+            }
-@@ -729,0 +730,1 @@
-+            if stopped() && !spec.owner_turn {
-@@ -730,0 +731,1 @@
-+                let _ = std::fs::remove_file(token_file(&id));
-@@ -731,0 +732,1 @@
-+                crate::team::spare_cancelled(std::slice::from_ref(&id));
-@@ -732,0 +733,1 @@
-+                if me.cancel(&id).is_ok() {
-@@ -733,0 +734,1 @@
-+                    me.log(&id, format!("✗ {STOPPED} before this agent started"));
-@@ -734,0 +735,1 @@
-+                    me.persist(&id);
-@@ -735,0 +736,1 @@
-+                }
-@@ -736,0 +737,1 @@
-+                return;
-@@ -737,0 +738,1 @@
-+            }
-@@ -766,0 +767,1 @@
-+        let launched = {
-@@ -767,0 +768,1 @@
 +            let mut all = self.jobs.lock().unwrap();
-@@ -768,0 +769,1 @@
-+            match all.get_mut(id).filter(|j| j.status == Status::Running) {
-@@ -769,0 +770,1 @@
-+                Some(j) => {
-@@ -770,0 +771,1 @@
-+                    j.pid = pid;
-@@ -771,0 +772,1 @@
-+                    j.agent = agent;
-@@ -772,0 +773,1 @@
-+                    j.pre_lines = j.lines.len();
-@@ -773,0 +774,1 @@
-+                    if let Some(pid) = pid {
-@@ -774,0 +775,1 @@
-+                        self.pids.lock().unwrap().insert(id.to_string(), pid);
-@@ -775,0 +776,1 @@
-+                    }
-@@ -776,0 +777,1 @@
-+                    true
-@@ -777,0 +778,1 @@
-+                }
-@@ -778,0 +779,1 @@
-+                None => false,
-@@ -779,0 +780,1 @@
+@@ -535,0 +536,1 @@
++            let Some(j) = all.get_mut(id).filter(|j| j.status == Status::Running) else { bail!("job {id} is not running") };
+@@ -536,0 +537,1 @@
++            j.status = Status::Cancelled;
+@@ -537,0 +538,1 @@
++            if j.pid.is_none() {
+@@ -538,0 +539,1 @@
++                j.ended = Some(now_secs());
+@@ -539,0 +540,1 @@
 +            }
-@@ -780,0 +781,1 @@
+@@ -540,0 +541,1 @@
++            j.pid
+@@ -541,0 +542,1 @@
 +        };
-@@ -781,0 +782,1 @@
-+        if !launched {
-@@ -782,0 +783,1 @@
-+            if let Some(pid) = pid {
-@@ -783,0 +784,1 @@
-+                unsafe_kill_group(pid);
-@@ -784,0 +785,1 @@
-+            }
-@@ -785,0 +786,1 @@
-+            self.log(id, "✗ stopped before this agent started");
-@@ -942,0 +943,1 @@
-+    pub fn merge(&self, id: &str, force: bool, owner: bool) -> Result<String> {
-@@ -943,0 +944,1 @@
-+        let repo_lock = {
-@@ -944,0 +945,1 @@
-+            let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
-@@ -945,0 +946,1 @@
-+            MERGE_LOCKS.lock().unwrap().entry(job.repo).or_default().clone()
-@@ -946,0 +947,1 @@
-+        };
-@@ -947,0 +948,1 @@
-+        // One merge at a time per repository: the team loop and the owner's buttons share the main checkout.
-@@ -948,0 +949,1 @@
-+        let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
-@@ -949,0 +950,1 @@
-+        let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
-@@ -950,0 +951,1 @@
-+        let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
-@@ -951,0 +952,1 @@
-+        // Its HEAD would be half-done work, and the cleanup after the merge would kill that job.
-@@ -952,0 +953,1 @@
-+        if let Some(busy) = self.busy_in(&job) {
-@@ -953,0 +954,1 @@
-+            bail!("{MERGE_WAIT}: {busy} is still working in this task's checkout");
-@@ -954,0 +955,1 @@
+@@ -542,0 +543,1 @@
++        if let Some(pid) = pid {
+@@ -543,0 +544,1 @@
++            unsafe_kill_group(pid);
+@@ -544,0 +545,1 @@
 +        }
-@@ -955,0 +956,1 @@
-+        if job.review.as_deref().is_some_and(|r| r.starts_with("merged")) {
-@@ -956,0 +957,1 @@
-+            // Forge may have died while cleaning up after it: finish that.
-@@ -957,0 +958,1 @@
-+            remove_worktree(&job.repo, &worktree, &branch, false);
-@@ -958,0 +959,1 @@
-+            drop_task_ref(Path::new(&job.repo), id);
-@@ -959,0 +960,1 @@
-+            bail!("this task is already merged");
-@@ -960,0 +961,1 @@
-+        }
-@@ -961,0 +962,1 @@
-+        // A merge queued before Stop everything waits; the owner's own Approve or override still runs.
-@@ -962,0 +963,1 @@
-+        if !owner && stopped() {
-@@ -963,0 +964,1 @@
-+            bail!("{STOPPED}: this merge waits until the owner starts again");
-@@ -964,0 +965,1 @@
-+        }
-@@ -965,0 +966,1 @@
-+        let repo = Path::new(&job.repo);
-@@ -966,0 +967,1 @@
-+        if let Some(why) = checkout_busy(repo) {
-@@ -967,0 +968,1 @@
-+            bail!("{MERGE_WAIT}: {why}");
-@@ -968,0 +969,1 @@
-+        }
-@@ -969,0 +970,1 @@
-+        let wt = Path::new(&worktree);
-@@ -970,0 +971,1 @@
-+        if git_task_text(wt, repo, &["status", "--porcelain"]).is_none_or(|s| !s.is_empty()) {
-@@ -971,0 +972,1 @@
-+            bail!("the agent left uncommitted changes in its worktree (or its status could not be read); send it back and ask it to commit");
-@@ -972,0 +973,1 @@
-+        }
-@@ -973,0 +974,1 @@
-+        let sha = fetch_task(repo, wt, id)?;
-@@ -974,0 +975,1 @@
-+        // Worktrees from before own clones never recorded the commit; forge still verifies them itself below.
-@@ -975,0 +976,1 @@
-+        if job.team && !force && job.verified_sha.is_none() && !legacy_worktree(repo, wt) {
-@@ -976,0 +977,1 @@
-+            bail!("forge has no record of which commit the verifier checked; send the task back to verify it again");
-@@ -977,0 +978,1 @@
-+        }
-@@ -978,0 +979,1 @@
-+        if let Some(verified) = job.verified_sha.as_deref().filter(|_| !force) {
-@@ -979,0 +980,1 @@
-+            if verified != sha {
-@@ -980,0 +981,1 @@
-+                bail!("the branch is not the commit the verifier passed ({} now, {} verified): the worker changed it after the verdict", &sha[..sha.len().min(10)], &verified[..verified.len().min(10)]);
-@@ -981,0 +982,1 @@
-+            }
-@@ -982,0 +983,1 @@
-+        }
-@@ -983,0 +984,1 @@
-+        let target = crate::store::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-@@ -984,0 +985,1 @@
-+        // Forge died between `git merge` and recording it: record it now instead of judging (and rejecting) it again.
-@@ -985,0 +986,1 @@
-+        if merged_into_head(repo, &sha) {
-@@ -986,0 +987,1 @@
-+            self.update(id, |j| j.review = Some("merged".into()));
-@@ -987,0 +988,1 @@
-+            self.persist(id);
-@@ -988,0 +989,1 @@
-+            remove_worktree(&job.repo, &worktree, &branch, false);
-@@ -989,0 +990,1 @@
-+            drop_task_ref(repo, id);
-@@ -990,0 +991,1 @@
-+            return Ok(format!("{branch} was already merged into {target}"));
-@@ -991,0 +992,1 @@
-+        }
-@@ -992,0 +993,1 @@
-+        if crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{sha}")]).unwrap_or_default() == "0" {
-@@ -993,0 +994,1 @@
-+            bail!("{branch} has no commits that {target} does not already have");
-@@ -994,0 +995,1 @@
-+        }
-@@ -995,0 +996,1 @@
-+        if !force {
-@@ -996,0 +997,1 @@
-+            self.verify_and_gate(&job, &sha)?;
-@@ -997,0 +998,1 @@
-+        }
-@@ -998,0 +999,1 @@
-+        // Again: forge's own verification takes minutes, and the owner may have started something meanwhile.
-@@ -999,0 +1000,1 @@
-+        if let Some(why) = checkout_busy(repo) {
-@@ -1000,0 +1001,1 @@
-+            bail!("{MERGE_WAIT}: {why}");
-@@ -1001,0 +1002,1 @@
-+        }
-@@ -1002,0 +1003,1 @@
-+        let subject = crate::store::git(repo, &["log", "-1", "--format=%s", &sha]).filter(|s| !s.is_empty()).unwrap_or_else(|| job.title.clone());
-@@ -1003,0 +1004,1 @@
-+        // A file the task adds must never replace the owner's git-ignored file at that path (a local database,
-@@ -1004,0 +1005,1 @@
-+        // .env.local): git's merge overwrites ignored files, and its --no-overwrite-ignore does nothing under ort (git
-@@ -1005,0 +1006,1 @@
-+        // 2.56). Untracked, not ignored files git refuses by itself.
-@@ -1006,0 +1007,1 @@
-+        let added = std::process::Command::new("git").args(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", &sha]).current_dir(repo).output()?;
-@@ -1007,0 +1008,1 @@
-+        if !added.status.success() {
-@@ -1008,0 +1009,1 @@
-+            bail!("could not list the files {branch} adds: {}", String::from_utf8_lossy(&added.stderr).trim());
-@@ -1009,0 +1010,1 @@
-+        }
-@@ -1010,0 +1011,1 @@
-+        let added = String::from_utf8_lossy(&added.stdout).into_owned();
-@@ -1011,0 +1012,1 @@
-+        let clash: Vec<&str> = added.split('\0').filter(|p| !p.is_empty() && repo.join(p).symlink_metadata().is_ok()).collect();
-@@ -1012,0 +1013,1 @@
-+        if !clash.is_empty() {
-@@ -1013,0 +1014,1 @@
-+            bail!("merging {branch} into {target} failed, nothing changed: the task commits {}, where the owner's checkout already has a file git ignores (kept as it is); the task must not commit it", clash.join(", "));
-@@ -1014,0 +1015,1 @@
-+        }
-@@ -1015,0 +1016,1 @@
-+        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-m", &format!("Merge {branch}: {subject}"), &sha]).current_dir(repo).output()?;
-@@ -1016,0 +1017,1 @@
-+        if !out.status.success() {
-@@ -1017,0 +1018,1 @@
-+            // Only forge's own merge: there was no merge in progress before it (checkout_busy).
-@@ -1018,0 +1019,1 @@
-+            if crate::store::git(repo, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some() {
-@@ -1019,0 +1020,1 @@
-+                let _ = std::process::Command::new("git").args(["merge", "--abort"]).current_dir(repo).status();
-@@ -1020,0 +1021,1 @@
-+            }
-@@ -1021,0 +1022,1 @@
-+            bail!("merging {branch} into {target} failed, nothing changed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-@@ -1022,0 +1023,1 @@
-+        }
-@@ -1023,0 +1024,1 @@
-+        // Recorded before the cleanup (seconds: teardown hook), so a crash in between cannot make it look unmerged.
-@@ -1024,0 +1025,1 @@
-+        self.update(id, |j| j.review = Some(if force { "merged by owner override".into() } else { "merged".into() }));
-@@ -1025,0 +1026,1 @@
+@@ -545,0 +546,1 @@
 +        self.persist(id);
-@@ -1026,0 +1027,1 @@
-+        remove_worktree(&job.repo, &worktree, &branch, false);
-@@ -1027,0 +1028,1 @@
-+        drop_task_ref(repo, id);
-@@ -1028,0 +1029,1 @@
-+        Ok(format!("merged {branch} into {target}"))
-@@ -1029,0 +1030,1 @@
-+    }
-@@ -1034,0 +1035,1 @@
-+    fn verify_and_gate(&self, job: &Job, sha: &str) -> Result<()> {
-@@ -1035,0 +1036,1 @@
-+        let repo = Path::new(&job.repo);
-@@ -1036,0 +1037,1 @@
-+        let dir = merge_dir(repo, &job.id);
-@@ -1037,0 +1038,1 @@
-+        // A verify from before a forge restart (its CLI outlives forge) must not keep running beside this one.
-@@ -1038,0 +1039,1 @@
-+        stop_processes_in(&dir);
-@@ -1039,0 +1040,1 @@
-+        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
-@@ -1040,0 +1041,1 @@
-+        let _ = std::fs::remove_dir_all(&dir);
-@@ -1041,0 +1042,1 @@
-+        std::fs::create_dir_all(dir.parent().unwrap())?;
-@@ -1042,0 +1043,1 @@
-+        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach"]).arg(&dir).arg(sha).current_dir(repo).output()?;
-@@ -1043,0 +1044,1 @@
-+        if !out.status.success() {
-@@ -1044,0 +1045,1 @@
-+            bail!("could not make forge's verification checkout: {}", String::from_utf8_lossy(&out.stderr).trim());
-@@ -1045,0 +1046,1 @@
-+        }
-@@ -1046,0 +1047,1 @@
-+        let ws = Workspace { cwd: dir.to_string_lossy().into_owned(), worktree: Some(dir.to_string_lossy().into_owned()), branch: None, base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
-@@ -1047,0 +1048,1 @@
-+        let result = (|| -> Result<()> {
-@@ -1048,0 +1049,1 @@
-+            fill_checkout(repo, &dir, &ws, &|_| {})?;
-@@ -1049,0 +1050,1 @@
-+            let merge_base = crate::store::git(repo, &["merge-base", "HEAD", sha]).unwrap_or_else(|| sha.to_string());
-@@ -1050,0 +1051,1 @@
-+            let mut env = agent_env_for(&job.repo, &ws, &job.kind);
-@@ -1051,0 +1052,1 @@
-+            env.retain(|(k, _)| k != "FORGE_RUNS_ROOT" && k != "FORGE_BASE");
-@@ -1052,0 +1053,1 @@
-+            env.extend([("FORGE_RUNS_ROOT".to_string(), job.repo.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
-@@ -1053,0 +1054,1 @@
-+            env.extend(wrap_env()?);
-@@ -1054,0 +1055,1 @@
-+            let (prog, cli) = forge_cli();
-@@ -1055,0 +1056,1 @@
-+            let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output();
-@@ -1056,0 +1057,1 @@
-+            let verify = run(&["verify", "--changed"])?;
-@@ -1057,0 +1058,1 @@
-+            if !verify.status.success() {
-@@ -1058,0 +1059,1 @@
-+                let tail = String::from_utf8_lossy(&verify.stdout).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-@@ -1059,0 +1060,1 @@
-+                bail!("forge verified the work itself and it failed:\n{tail}");
-@@ -1060,0 +1061,1 @@
-+            }
-@@ -1061,0 +1062,1 @@
-+            let out = run(&["gate", "--merge"])?;
-@@ -1062,0 +1063,1 @@
-+            if !out.status.success() {
-@@ -1063,0 +1064,1 @@
-+                let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
-@@ -1064,0 +1065,1 @@
-+                let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
-@@ -1065,0 +1066,1 @@
-+                bail!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n"));
-@@ -1066,0 +1067,1 @@
-+            }
-@@ -1067,0 +1068,1 @@
-+            Ok(())
-@@ -1068,0 +1069,1 @@
-+        })();
-@@ -1069,0 +1070,1 @@
-+        if let Some(cmd) = worktree_hook(repo, "teardown") {
-@@ -1070,0 +1071,1 @@
-+            let _ = run_hook(&cmd, &dir, &ws, repo);
-@@ -1071,0 +1072,1 @@
-+        }
-@@ -1072,0 +1073,1 @@
-+        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
-@@ -1073,0 +1074,1 @@
-+        let _ = std::fs::remove_dir_all(&dir);
-@@ -1074,0 +1075,1 @@
-+        result
-@@ -1075,0 +1076,1 @@
-+    }
-@@ -1077,0 +1078,1 @@
-+    pub fn discard(&self, id: &str) -> Result<()> {
-@@ -1078,0 +1079,1 @@
-+        let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
-@@ -1079,0 +1080,1 @@
-+        if let (Some(worktree), Some(branch)) = (&job.worktree, &job.branch) {
-@@ -1080,0 +1081,1 @@
-+            if let Some(busy) = self.busy_in(&job) {
-@@ -1081,0 +1082,1 @@
-+                bail!("{busy} is still working in this task's checkout: stop it or wait for it first");
-@@ -1082,0 +1083,1 @@
-+            }
-@@ -1083,0 +1084,1 @@
-+            // The clone holds the only copy of the worker's commits: keep its HEAD (`git log refs/forge/kept/<job>`)
-@@ -1084,0 +1085,1 @@
-+            // and its branches (`refs/forge/kept/<job>-heads/*`; not its stashes), unless a branch other than the task's
-@@ -1085,0 +1086,1 @@
-+            // own (a legacy worktree's, deleted below) already has them. Never deleted automatically; if they cannot be
-@@ -1086,0 +1087,1 @@
-+            // kept, the checkout is not removed either.
-@@ -1087,0 +1088,1 @@
-+            let (repo, kept) = (Path::new(&job.repo), format!("refs/forge/kept/{id}"));
-@@ -1088,0 +1089,1 @@
-+            if Path::new(worktree).is_dir() {
-@@ -1089,0 +1090,1 @@
-+                fetch_refs(repo, Path::new(worktree), &[format!("+HEAD:{kept}"), format!("+refs/heads/*:{kept}-heads/*")]).map_err(|e| anyhow!("could not keep this task's commits, so its checkout {worktree} was left in place: {e:#}"))?;
-@@ -1090,0 +1091,1 @@
-+                let refs = crate::store::git(repo, &["for-each-ref", "--format=%(refname)", &kept, &format!("{kept}-heads/")]).unwrap_or_default();
-@@ -1091,0 +1092,1 @@
-+                for r in refs.lines() {
-@@ -1092,0 +1093,1 @@
-+                    if crate::store::git(repo, &["rev-list", "-n1", r, "--not", &format!("--exclude={branch}"), "--branches"]).is_some_and(|s| s.is_empty()) {
-@@ -1093,0 +1094,1 @@
-+                        let _ = std::process::Command::new("git").args(["update-ref", "-d", r]).current_dir(repo).output();
-@@ -1094,0 +1095,1 @@
-+                    }
-@@ -1095,0 +1096,1 @@
-+                }
-@@ -1096,0 +1097,1 @@
-+            }
-@@ -1097,0 +1098,1 @@
-+            remove_worktree(&job.repo, worktree, branch, true);
-@@ -1098,0 +1099,1 @@
-+        }
-@@ -1099,0 +1100,1 @@
-+        self.update(id, |j| j.review = Some("discarded".into()));
-@@ -1100,0 +1101,1 @@
-+        self.persist(id);
-@@ -1101,0 +1102,1 @@
+@@ -546,0 +547,1 @@
 +        Ok(())
+@@ -547,0 +548,1 @@
++    }
+@@ -631,0 +632,1 @@
++        if stopped() && !spec.owner_turn {
+@@ -632,0 +633,1 @@
++            bail!("{STOPPED}: no new agents start until the owner presses Start again");
+@@ -633,0 +634,1 @@
++        }
+@@ -727,0 +728,1 @@
++            if me.job(&id).is_none_or(|j| j.status != Status::Running) {
+@@ -728,0 +729,1 @@
++                let _ = std::fs::remove_file(token_file(&id));
+@@ -729,0 +730,1 @@
++                return;
+@@ -730,0 +731,1 @@
++            }
+@@ -731,0 +732,1 @@
++            if stopped() && !spec.owner_turn {
+@@ -732,0 +733,1 @@
++                let _ = std::fs::remove_file(token_file(&id));
+@@ -733,0 +734,1 @@
++                crate::team::spare_cancelled(std::slice::from_ref(&id));
+@@ -734,0 +735,1 @@
++                if me.cancel(&id).is_ok() {
+@@ -735,0 +736,1 @@
++                    me.log(&id, format!("✗ {STOPPED} before this agent started"));
+@@ -736,0 +737,1 @@
++                    me.persist(&id);
+@@ -737,0 +738,1 @@
++                }
+@@ -738,0 +739,1 @@
++                return;
+@@ -739,0 +740,1 @@
++            }
+@@ -768,0 +769,1 @@
++        let launched = {
+@@ -769,0 +770,1 @@
++            let mut all = self.jobs.lock().unwrap();
+@@ -770,0 +771,1 @@
++            match all.get_mut(id).filter(|j| j.status == Status::Running) {
+@@ -771,0 +772,1 @@
++                Some(j) => {
+@@ -772,0 +773,1 @@
++                    j.pid = pid;
+@@ -773,0 +774,1 @@
++                    j.agent = agent;
+@@ -774,0 +775,1 @@
++                    j.pre_lines = j.lines.len();
+@@ -775,0 +776,1 @@
++                    if let Some(pid) = pid {
+@@ -776,0 +777,1 @@
++                        self.pids.lock().unwrap().insert(id.to_string(), pid);
+@@ -777,0 +778,1 @@
++                    }
+@@ -778,0 +779,1 @@
++                    true
+@@ -779,0 +780,1 @@
++                }
+@@ -780,0 +781,1 @@
++                None => false,
+@@ -781,0 +782,1 @@
++            }
+@@ -782,0 +783,1 @@
++        };
+@@ -783,0 +784,1 @@
++        if !launched {
+@@ -784,0 +785,1 @@
++            if let Some(pid) = pid {
+@@ -785,0 +786,1 @@
++                unsafe_kill_group(pid);
+@@ -786,0 +787,1 @@
++            }
+@@ -787,0 +788,1 @@
++            self.log(id, "✗ stopped before this agent started");
+@@ -944,0 +945,1 @@
++    pub fn merge(&self, id: &str, force: bool, owner: bool) -> Result<String> {
+@@ -945,0 +946,1 @@
++        let repo_lock = {
+@@ -946,0 +947,1 @@
++            let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+@@ -947,0 +948,1 @@
++            MERGE_LOCKS.lock().unwrap().entry(job.repo).or_default().clone()
+@@ -948,0 +949,1 @@
++        };
+@@ -949,0 +950,1 @@
++        // One merge at a time per repository: the team loop and the owner's buttons share the main checkout.
+@@ -950,0 +951,1 @@
++        let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
+@@ -951,0 +952,1 @@
++        let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+@@ -952,0 +953,1 @@
++        let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
+@@ -953,0 +954,1 @@
++        // Its HEAD would be half-done work, and the cleanup after the merge would kill that job.
+@@ -954,0 +955,1 @@
++        if let Some(busy) = self.busy_in(&job) {
+@@ -955,0 +956,1 @@
++            bail!("{MERGE_WAIT}: {busy} is still working in this task's checkout");
+@@ -956,0 +957,1 @@
++        }
+@@ -957,0 +958,1 @@
++        if job.review.as_deref().is_some_and(|r| r.starts_with("merged")) {
+@@ -958,0 +959,1 @@
++            // Forge may have died while cleaning up after it: finish that.
+@@ -959,0 +960,1 @@
++            remove_worktree(&job.repo, &worktree, &branch, false);
+@@ -960,0 +961,1 @@
++            drop_task_ref(Path::new(&job.repo), id);
+@@ -961,0 +962,1 @@
++            bail!("this task is already merged");
+@@ -962,0 +963,1 @@
++        }
+@@ -963,0 +964,1 @@
++        // A merge queued before Stop everything waits; the owner's own Approve or override still runs.
+@@ -964,0 +965,1 @@
++        if !owner && stopped() {
+@@ -965,0 +966,1 @@
++            bail!("{STOPPED}: this merge waits until the owner starts again");
+@@ -966,0 +967,1 @@
++        }
+@@ -967,0 +968,1 @@
++        let repo = Path::new(&job.repo);
+@@ -968,0 +969,1 @@
++        if let Some(why) = checkout_busy(repo) {
+@@ -969,0 +970,1 @@
++            bail!("{MERGE_WAIT}: {why}");
+@@ -970,0 +971,1 @@
++        }
+@@ -971,0 +972,1 @@
++        let wt = Path::new(&worktree);
+@@ -972,0 +973,1 @@
++        if git_task_text(wt, repo, &["status", "--porcelain"]).is_none_or(|s| !s.is_empty()) {
+@@ -973,0 +974,1 @@
++            bail!("the agent left uncommitted changes in its worktree (or its status could not be read); send it back and ask it to commit");
+@@ -974,0 +975,1 @@
++        }
+@@ -975,0 +976,1 @@
++        let sha = fetch_task(repo, wt, id)?;
+@@ -976,0 +977,1 @@
++        // Worktrees from before own clones never recorded the commit; forge still verifies them itself below.
+@@ -977,0 +978,1 @@
++        if job.team && !force && job.verified_sha.is_none() && !legacy_worktree(repo, wt) {
+@@ -978,0 +979,1 @@
++            bail!("forge has no record of which commit the verifier checked; send the task back to verify it again");
+@@ -979,0 +980,1 @@
++        }
+@@ -980,0 +981,1 @@
++        if let Some(verified) = job.verified_sha.as_deref().filter(|_| !force) {
+@@ -981,0 +982,1 @@
++            if verified != sha {
+@@ -982,0 +983,1 @@
++                bail!("the branch is not the commit the verifier passed ({} now, {} verified): the worker changed it after the verdict", &sha[..sha.len().min(10)], &verified[..verified.len().min(10)]);
+@@ -983,0 +984,1 @@
++            }
+@@ -984,0 +985,1 @@
++        }
+@@ -985,0 +986,1 @@
++        let target = crate::store::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+@@ -986,0 +987,1 @@
++        // Forge died between `git merge` and recording it: record it now instead of judging (and rejecting) it again.
+@@ -987,0 +988,1 @@
++        if merged_into_head(repo, &sha) {
+@@ -988,0 +989,1 @@
++            self.update(id, |j| j.review = Some("merged".into()));
+@@ -989,0 +990,1 @@
++            self.persist(id);
+@@ -990,0 +991,1 @@
++            remove_worktree(&job.repo, &worktree, &branch, false);
+@@ -991,0 +992,1 @@
++            drop_task_ref(repo, id);
+@@ -992,0 +993,1 @@
++            return Ok(format!("{branch} was already merged into {target}"));
+@@ -993,0 +994,1 @@
++        }
+@@ -994,0 +995,1 @@
++        if crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{sha}")]).unwrap_or_default() == "0" {
+@@ -995,0 +996,1 @@
++            bail!("{branch} has no commits that {target} does not already have");
+@@ -996,0 +997,1 @@
++        }
+@@ -997,0 +998,1 @@
++        if !force {
+@@ -998,0 +999,1 @@
++            self.verify_and_gate(&job, &sha)?;
+@@ -999,0 +1000,1 @@
++        }
+@@ -1000,0 +1001,1 @@
++        // Again: forge's own verification takes minutes, and the owner may have started something meanwhile.
+@@ -1001,0 +1002,1 @@
++        if let Some(why) = checkout_busy(repo) {
+@@ -1002,0 +1003,1 @@
++            bail!("{MERGE_WAIT}: {why}");
+@@ -1003,0 +1004,1 @@
++        }
+@@ -1004,0 +1005,1 @@
++        let subject = crate::store::git(repo, &["log", "-1", "--format=%s", &sha]).filter(|s| !s.is_empty()).unwrap_or_else(|| job.title.clone());
+@@ -1005,0 +1006,1 @@
++        // A file the task adds must never replace the owner's git-ignored file at that path (a local database,
+@@ -1006,0 +1007,1 @@
++        // .env.local): git's merge overwrites ignored files, and its --no-overwrite-ignore does nothing under ort (git
+@@ -1007,0 +1008,1 @@
++        // 2.56). Untracked, not ignored files git refuses by itself.
+@@ -1008,0 +1009,1 @@
++        let added = std::process::Command::new("git").args(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", &sha]).current_dir(repo).output()?;
+@@ -1009,0 +1010,1 @@
++        if !added.status.success() {
+@@ -1010,0 +1011,1 @@
++            bail!("could not list the files {branch} adds: {}", String::from_utf8_lossy(&added.stderr).trim());
+@@ -1011,0 +1012,1 @@
++        }
+@@ -1012,0 +1013,1 @@
++        let added = String::from_utf8_lossy(&added.stdout).into_owned();
+@@ -1013,0 +1014,1 @@
++        let clash: Vec<&str> = added.split('\0').filter(|p| !p.is_empty() && repo.join(p).symlink_metadata().is_ok()).collect();
+@@ -1014,0 +1015,1 @@
++        if !clash.is_empty() {
+@@ -1015,0 +1016,1 @@
++            bail!("merging {branch} into {target} failed, nothing changed: the task commits {}, where the owner's checkout already has a file git ignores (kept as it is); the task must not commit it", clash.join(", "));
+@@ -1016,0 +1017,1 @@
++        }
+@@ -1017,0 +1018,1 @@
++        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-m", &format!("Merge {branch}: {subject}"), &sha]).current_dir(repo).output()?;
+@@ -1018,0 +1019,1 @@
++        if !out.status.success() {
+@@ -1019,0 +1020,1 @@
++            // Only forge's own merge: there was no merge in progress before it (checkout_busy).
+@@ -1020,0 +1021,1 @@
++            if crate::store::git(repo, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some() {
+@@ -1021,0 +1022,1 @@
++                let _ = std::process::Command::new("git").args(["merge", "--abort"]).current_dir(repo).status();
+@@ -1022,0 +1023,1 @@
++            }
+@@ -1023,0 +1024,1 @@
++            bail!("merging {branch} into {target} failed, nothing changed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+@@ -1024,0 +1025,1 @@
++        }
+@@ -1025,0 +1026,1 @@
++        // Recorded before the cleanup (seconds: teardown hook), so a crash in between cannot make it look unmerged.
+@@ -1026,0 +1027,1 @@
++        self.update(id, |j| j.review = Some(if force { "merged by owner override".into() } else { "merged".into() }));
+@@ -1027,0 +1028,1 @@
++        self.persist(id);
+@@ -1028,0 +1029,1 @@
++        remove_worktree(&job.repo, &worktree, &branch, false);
+@@ -1029,0 +1030,1 @@
++        drop_task_ref(repo, id);
+@@ -1030,0 +1031,1 @@
++        Ok(format!("merged {branch} into {target}"))
+@@ -1031,0 +1032,1 @@
++    }
+@@ -1036,0 +1037,1 @@
++    fn verify_and_gate(&self, job: &Job, sha: &str) -> Result<()> {
+@@ -1037,0 +1038,1 @@
++        let repo = Path::new(&job.repo);
+@@ -1038,0 +1039,1 @@
++        let dir = merge_dir(repo, &job.id);
+@@ -1039,0 +1040,1 @@
++        // A verify from before a forge restart (its CLI outlives forge) must not keep running beside this one.
+@@ -1040,0 +1041,1 @@
++        stop_processes_in(&dir);
+@@ -1041,0 +1042,1 @@
++        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
+@@ -1042,0 +1043,1 @@
++        let _ = std::fs::remove_dir_all(&dir);
+@@ -1043,0 +1044,1 @@
++        std::fs::create_dir_all(dir.parent().unwrap())?;
+@@ -1044,0 +1045,1 @@
++        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach"]).arg(&dir).arg(sha).current_dir(repo).output()?;
+@@ -1045,0 +1046,1 @@
++        if !out.status.success() {
+@@ -1046,0 +1047,1 @@
++            bail!("could not make forge's verification checkout: {}", String::from_utf8_lossy(&out.stderr).trim());
+@@ -1047,0 +1048,1 @@
++        }
+@@ -1048,0 +1049,1 @@
++        let ws = Workspace { cwd: dir.to_string_lossy().into_owned(), worktree: Some(dir.to_string_lossy().into_owned()), branch: None, base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
+@@ -1049,0 +1050,1 @@
++        let result = (|| -> Result<()> {
+@@ -1050,0 +1051,1 @@
++            fill_checkout(repo, &dir, &ws, &|_| {})?;
+@@ -1051,0 +1052,1 @@
++            let merge_base = crate::store::git(repo, &["merge-base", "HEAD", sha]).unwrap_or_else(|| sha.to_string());
+@@ -1052,0 +1053,1 @@
++            let mut env = agent_env_for(&job.repo, &ws, &job.kind);
+@@ -1053,0 +1054,1 @@
++            env.retain(|(k, _)| k != "FORGE_RUNS_ROOT" && k != "FORGE_BASE");
+@@ -1054,0 +1055,1 @@
++            env.extend([("FORGE_RUNS_ROOT".to_string(), job.repo.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
+@@ -1055,0 +1056,1 @@
++            env.extend(wrap_env()?);
+@@ -1056,0 +1057,1 @@
++            let (prog, cli) = forge_cli();
+@@ -1057,0 +1058,1 @@
++            let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output();
+@@ -1058,0 +1059,1 @@
++            let verify = run(&["verify", "--changed"])?;
+@@ -1059,0 +1060,1 @@
++            if !verify.status.success() {
+@@ -1060,0 +1061,1 @@
++                let tail = String::from_utf8_lossy(&verify.stdout).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+@@ -1061,0 +1062,1 @@
++                bail!("forge verified the work itself and it failed:\n{tail}");
+@@ -1062,0 +1063,1 @@
++            }
+@@ -1063,0 +1064,1 @@
++            let out = run(&["gate", "--merge"])?;
+@@ -1064,0 +1065,1 @@
++            if !out.status.success() {
+@@ -1065,0 +1066,1 @@
++                let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
+@@ -1066,0 +1067,1 @@
++                let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
+@@ -1067,0 +1068,1 @@
++                bail!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n"));
+@@ -1068,0 +1069,1 @@
++            }
+@@ -1069,0 +1070,1 @@
++            Ok(())
+@@ -1070,0 +1071,1 @@
++        })();
+@@ -1071,0 +1072,1 @@
++        if let Some(cmd) = worktree_hook(repo, "teardown") {
+@@ -1072,0 +1073,1 @@
++            let _ = run_hook(&cmd, &dir, &ws, repo);
+@@ -1073,0 +1074,1 @@
++        }
+@@ -1074,0 +1075,1 @@
++        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
+@@ -1075,0 +1076,1 @@
++        let _ = std::fs::remove_dir_all(&dir);
+@@ -1076,0 +1077,1 @@
++        result
+@@ -1077,0 +1078,1 @@
++    }
+@@ -1079,0 +1080,1 @@
++    pub fn discard(&self, id: &str) -> Result<()> {
+@@ -1080,0 +1081,1 @@
++        let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+@@ -1081,0 +1082,1 @@
++        if let (Some(worktree), Some(branch)) = (&job.worktree, &job.branch) {
+@@ -1082,0 +1083,1 @@
++            if let Some(busy) = self.busy_in(&job) {
+@@ -1083,0 +1084,1 @@
++                bail!("{busy} is still working in this task's checkout: stop it or wait for it first");
+@@ -1084,0 +1085,1 @@
++            }
+@@ -1085,0 +1086,1 @@
++            // The clone holds the only copy of the worker's commits: keep its HEAD (`git log refs/forge/kept/<job>`)
+@@ -1086,0 +1087,1 @@
++            // and its branches (`refs/forge/kept/<job>-heads/*`; not its stashes), unless a branch other than the task's
+@@ -1087,0 +1088,1 @@
++            // own (a legacy worktree's, deleted below) already has them. Never deleted automatically; if they cannot be
+@@ -1088,0 +1089,1 @@
++            // kept, the checkout is not removed either.
+@@ -1089,0 +1090,1 @@
++            let (repo, kept) = (Path::new(&job.repo), format!("refs/forge/kept/{id}"));
+@@ -1090,0 +1091,1 @@
++            if Path::new(worktree).is_dir() {
+@@ -1091,0 +1092,1 @@
++                fetch_refs(repo, Path::new(worktree), &[format!("+HEAD:{kept}"), format!("+refs/heads/*:{kept}-heads/*")]).map_err(|e| anyhow!("could not keep this task's commits, so its checkout {worktree} was left in place: {e:#}"))?;
+@@ -1092,0 +1093,1 @@
++                let refs = crate::store::git(repo, &["for-each-ref", "--format=%(refname)", &kept, &format!("{kept}-heads/")]).unwrap_or_default();
+@@ -1093,0 +1094,1 @@
++                for r in refs.lines() {
+@@ -1094,0 +1095,1 @@
++                    if crate::store::git(repo, &["rev-list", "-n1", r, "--not", &format!("--exclude={branch}"), "--branches"]).is_some_and(|s| s.is_empty()) {
+@@ -1095,0 +1096,1 @@
++                        let _ = std::process::Command::new("git").args(["update-ref", "-d", r]).current_dir(repo).output();
+@@ -1096,0 +1097,1 @@
++                    }
+@@ -1097,0 +1098,1 @@
++                }
+@@ -1098,0 +1099,1 @@
++            }
+@@ -1099,0 +1100,1 @@
++            remove_worktree(&job.repo, worktree, branch, true);
+@@ -1100,0 +1101,1 @@
++        }
+@@ -1101,0 +1102,1 @@
++        self.update(id, |j| j.review = Some("discarded".into()));
 @@ -1102,0 +1103,1 @@
++        self.persist(id);
+@@ -1103,0 +1104,1 @@
++        Ok(())
+@@ -1104,0 +1105,1 @@
 +    }
-@@ -1199,0 +1200,1 @@
-+pub fn legacy_worktree(repo: &Path, wt: &Path) -> bool {
-@@ -1200,0 +1201,1 @@
-+    let Ok(wt) = wt.canonicalize() else { return false };
 @@ -1201,0 +1202,1 @@
-+    let Ok(entries) = std::fs::read_dir(repo.join(".git/worktrees")) else { return false };
++pub fn legacy_worktree(repo: &Path, wt: &Path) -> bool {
 @@ -1202,0 +1203,1 @@
-+    entries.flatten().any(|e| {
++    let Ok(wt) = wt.canonicalize() else { return false };
 @@ -1203,0 +1204,1 @@
-+        std::fs::read_to_string(e.path().join("gitdir")).is_ok_and(|g| Path::new(g.trim()).parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == wt))
++    let Ok(entries) = std::fs::read_dir(repo.join(".git/worktrees")) else { return false };
 @@ -1204,0 +1205,1 @@
-+    })
++    entries.flatten().any(|e| {
 @@ -1205,0 +1206,1 @@
++        std::fs::read_to_string(e.path().join("gitdir")).is_ok_and(|g| Path::new(g.trim()).parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == wt))
+@@ -1206,0 +1207,1 @@
++    })
+@@ -1207,0 +1208,1 @@
 +}
-@@ -1221,0 +1222,1 @@
-+pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> crate::sandbox::Fence {
-@@ -1222,0 +1223,1 @@
-+    let root = Path::new(repo);
 @@ -1223,0 +1224,1 @@
-+    // Agents keep their own run records in their checkout (FORGE_RUNS_ROOT). Forge's merge trusts only the runs it
++pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> crate::sandbox::Fence {
 @@ -1224,0 +1225,1 @@
-+    // makes itself in its merge checkout, right before the gate (Jobs::verify_and_gate).
++    let root = Path::new(repo);
 @@ -1225,0 +1226,1 @@
-+    let mut f = crate::sandbox::Fence { agent: true, host_ports: crate::sandbox::allowed_ports(&app_settings()), ..Default::default() };
++    // Agents keep their own run records in their checkout (FORGE_RUNS_ROOT). Forge's merge trusts only the runs it
 @@ -1226,0 +1227,1 @@
-+    if kind == "orchestrator" {
++    // makes itself in its merge checkout, right before the gate (Jobs::verify_and_gate).
 @@ -1227,0 +1228,1 @@
-+        let repos: Vec<PathBuf> = crate::store::list_repos().into_iter().map(PathBuf::from).collect();
++    let mut f = crate::sandbox::Fence { agent: true, host_ports: crate::sandbox::allowed_ports(&app_settings()), ..Default::default() };
 @@ -1228,0 +1229,1 @@
-+        f.mask = repos.iter().flat_map(|r| crate::sandbox::env_files(r)).collect();
++    if kind == "orchestrator" {
 @@ -1229,0 +1230,1 @@
-+        f.read = repos;
++        let repos: Vec<PathBuf> = crate::store::list_repos().into_iter().map(PathBuf::from).collect();
 @@ -1230,0 +1231,1 @@
-+        f.write = vec![PathBuf::from(&ws.cwd)];
++        f.mask = repos.iter().flat_map(|r| crate::sandbox::env_files(r)).collect();
 @@ -1231,0 +1232,1 @@
-+    } else if read_only {
++        f.read = repos;
 @@ -1232,0 +1233,1 @@
-+        f.overlay = vec![PathBuf::from(&ws.cwd)];
++        f.write = vec![PathBuf::from(&ws.cwd)];
 @@ -1233,0 +1234,1 @@
-+        // A verifier keeps them: its `forge verify` and tests run inside this fence and start dev servers that need them.
++    } else if read_only {
 @@ -1234,0 +1235,1 @@
-+        if kind != "verify-agent" {
++        f.overlay = vec![PathBuf::from(&ws.cwd)];
 @@ -1235,0 +1236,1 @@
-+            let cwd = Path::new(&ws.cwd);
++        // A verifier keeps them: its `forge verify` and tests run inside this fence and start dev servers that need them.
 @@ -1236,0 +1237,1 @@
-+            // A task checkout's git config is the worker's (fsmonitor, filters): git there runs fenced.
++        if kind != "verify-agent" {
 @@ -1237,0 +1238,1 @@
-+            f.mask = match ws.worktree {
++            let cwd = Path::new(&ws.cwd);
 @@ -1238,0 +1239,1 @@
-+                Some(_) => crate::sandbox::env_paths(cwd, &git_task_text(cwd, root, &crate::sandbox::ENV_FILES_GIT).unwrap_or_default()),
++            // A task checkout's git config is the worker's (fsmonitor, filters): git there runs fenced.
 @@ -1239,0 +1240,1 @@
-+                None => crate::sandbox::env_files(cwd),
++            f.mask = match ws.worktree {
 @@ -1240,0 +1241,1 @@
-+            };
++                Some(_) => crate::sandbox::env_paths(cwd, &git_task_text(cwd, root, &crate::sandbox::ENV_FILES_GIT).unwrap_or_default()),
 @@ -1241,0 +1242,1 @@
-+        }
++                None => crate::sandbox::env_files(cwd),
 @@ -1242,0 +1243,1 @@
-+        if ws.worktree.is_some() {
++            };
 @@ -1243,0 +1244,1 @@
-+            f.read.push(root.join(".git"));
-@@ -1244,0 +1245,1 @@
 +        }
+@@ -1244,0 +1245,1 @@
++        if ws.worktree.is_some() {
 @@ -1245,0 +1246,1 @@
-+    } else if let Some(wt) = ws.worktree.as_ref().filter(|w| legacy_worktree(root, Path::new(w))) {
++            f.read.push(root.join(".git"));
 @@ -1246,0 +1247,1 @@
-+        // A git worktree commits into the main repository's .git, so it stays writable, except what would let a worker
++        }
 @@ -1247,0 +1248,1 @@
-+        // run code outside the fence (config, hooks) or move another branch than its own (refs, HEAD, packed-refs).
++    } else if let Some(wt) = ws.worktree.as_ref().filter(|w| legacy_worktree(root, Path::new(w))) {
 @@ -1248,0 +1249,1 @@
-+        let git = root.join(".git");
++        // A git worktree commits into the main repository's .git, so it stays writable, except what would let a worker
 @@ -1249,0 +1250,1 @@
-+        f.write = vec![PathBuf::from(wt), git.clone()];
++        // run code outside the fence (config, hooks) or move another branch than its own (refs, HEAD, packed-refs).
 @@ -1250,0 +1251,1 @@
-+        f.lock = legacy_locks(root);
++        let git = root.join(".git");
 @@ -1251,0 +1252,1 @@
-+        f.unlock = vec![git.join("refs/heads/forge")];
++        f.write = vec![PathBuf::from(wt), git.clone()];
 @@ -1252,0 +1253,1 @@
-+    } else if let Some(wt) = &ws.worktree {
++        f.lock = legacy_locks(root);
 @@ -1253,0 +1254,1 @@
-+        // An own clone: it writes only itself and reads the main repository's objects through git's alternates.
++        f.unlock = vec![git.join("refs/heads/forge")];
 @@ -1254,0 +1255,1 @@
-+        f.write = vec![PathBuf::from(wt)];
++    } else if let Some(wt) = &ws.worktree {
 @@ -1255,0 +1256,1 @@
-+        f.read = vec![root.join(".git")];
++        // An own clone: it writes only itself and reads the main repository's objects through git's alternates.
 @@ -1256,0 +1257,1 @@
-+    } else {
++        f.write = vec![PathBuf::from(wt)];
 @@ -1257,0 +1258,1 @@
-+        // In place (the owner's isolation setting): the repository is the agent's, but not what makes the owner's own
++        f.read = vec![root.join(".git")];
 @@ -1258,0 +1259,1 @@
-+        // git run programs.
++    } else {
 @@ -1259,0 +1260,1 @@
-+        f.write = vec![root.to_path_buf()];
++        // In place (the owner's isolation setting): the repository is the agent's, but not what makes the owner's own
 @@ -1260,0 +1261,1 @@
-+        f.lock = vec![root.join(".git/config"), root.join(".git/hooks")];
++        // git run programs.
 @@ -1261,0 +1262,1 @@
-+    }
++        f.write = vec![root.to_path_buf()];
 @@ -1262,0 +1263,1 @@
-+    f
++        f.lock = vec![root.join(".git/config"), root.join(".git/hooks")];
 @@ -1263,0 +1264,1 @@
++    }
+@@ -1264,0 +1265,1 @@
++    f
+@@ -1265,0 +1266,1 @@
 +}
-@@ -1266,0 +1267,1 @@
-+fn use_fence() -> std::result::Result<bool, String> {
-@@ -1267,0 +1268,1 @@
-+    match crate::sandbox::available() {
 @@ -1268,0 +1269,1 @@
-+        Ok(()) => Ok(true),
++fn use_fence() -> std::result::Result<bool, String> {
 @@ -1269,0 +1270,1 @@
-+        Err(_) if app_settings()["allowUnfenced"] == true => Ok(false),
++    match crate::sandbox::available() {
 @@ -1270,0 +1271,1 @@
-+        Err(why) => Err(format!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings (agents can then read your keys and reach the app's API)")),
++        Ok(()) => Ok(true),
 @@ -1271,0 +1272,1 @@
-+    }
++        Err(_) if app_settings()["allowUnfenced"] == true => Ok(false),
 @@ -1272,0 +1273,1 @@
++        Err(why) => Err(format!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings (agents can then read your keys and reach the app's API)")),
+@@ -1273,0 +1274,1 @@
++    }
+@@ -1274,0 +1275,1 @@
 +}
-@@ -1277,0 +1278,1 @@
-+fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>, cwd: &str, f: &crate::sandbox::Fence, relay: bool) -> std::result::Result<(String, Vec<String>, Vec<(String, String)>, bool), String> {
-@@ -1278,0 +1279,1 @@
-+    if !use_fence()? {
 @@ -1279,0 +1280,1 @@
-+        return Ok((program, args, env, false));
++fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>, cwd: &str, f: &crate::sandbox::Fence, relay: bool) -> std::result::Result<(String, Vec<String>, Vec<(String, String)>, bool), String> {
 @@ -1280,0 +1281,1 @@
-+    }
++    if !use_fence()? {
 @@ -1281,0 +1282,1 @@
-+    // The test forge's scripted agents need no login, and its throwaway FORGE_HOME gets no copy of the owner's.
++        return Ok((program, args, env, false));
 @@ -1282,0 +1283,1 @@
-+    if f.agent && !crate::runtime::test_runtime() {
++    }
 @@ -1283,0 +1284,1 @@
-+        crate::sandbox::agent_login_dir(&f.job);
++    // The test forge's scripted agents need no login, and its throwaway FORGE_HOME gets no copy of the owner's.
 @@ -1284,0 +1285,1 @@
-+        crate::sandbox::sync_claude_login();
++    if f.agent && !crate::runtime::test_runtime() {
 @@ -1285,0 +1286,1 @@
-+    }
++        crate::sandbox::agent_login_dir(&f.job);
 @@ -1286,0 +1287,1 @@
-+    let (prog, wrapped) = crate::sandbox::wrap(&program, &args, &env, Path::new(cwd), f);
++        crate::sandbox::sync_claude_login();
 @@ -1287,0 +1288,1 @@
-+    if !relay {
++    }
 @@ -1288,0 +1289,1 @@
-+        return Ok((prog, wrapped, vec![], true));
++    let (prog, wrapped) = crate::sandbox::wrap(&program, &args, &env, Path::new(cwd), f);
 @@ -1289,0 +1290,1 @@
-+    }
++    if !relay {
 @@ -1290,0 +1291,1 @@
-+    let me = self_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
++        return Ok((prog, wrapped, vec![], true));
 @@ -1291,0 +1292,1 @@
-+    Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat(), vec![], true))
++    }
 @@ -1292,0 +1293,1 @@
++    let me = self_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
+@@ -1293,0 +1294,1 @@
++    Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat(), vec![], true))
+@@ -1294,0 +1295,1 @@
 +}
-@@ -1306,0 +1307,1 @@
-+fn self_exe() -> std::io::Result<PathBuf> {
-@@ -1307,0 +1308,1 @@
-+    std::env::current_exe().map(live_exe)
 @@ -1308,0 +1309,1 @@
-+}
++fn self_exe() -> std::io::Result<PathBuf> {
+@@ -1309,0 +1310,1 @@
++    std::env::current_exe().map(live_exe)
 @@ -1310,0 +1311,1 @@
-+fn live_exe(exe: PathBuf) -> PathBuf {
-@@ -1311,0 +1312,1 @@
-+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from) {
++}
 @@ -1312,0 +1313,1 @@
-+        Some(rebuilt) if rebuilt.exists() => rebuilt,
++fn live_exe(exe: PathBuf) -> PathBuf {
 @@ -1313,0 +1314,1 @@
-+        _ => exe,
++    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from) {
 @@ -1314,0 +1315,1 @@
-+    }
++        Some(rebuilt) if rebuilt.exists() => rebuilt,
 @@ -1315,0 +1316,1 @@
++        _ => exe,
+@@ -1316,0 +1317,1 @@
++    }
+@@ -1317,0 +1318,1 @@
 +}
-@@ -1320,0 +1321,1 @@
-+fn merge_cli_env(own: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
-@@ -1321,0 +1322,1 @@
-+    const KEEP: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH"];
 @@ -1322,0 +1323,1 @@
-+    own.filter(|(k, _)| KEEP.contains(&k.as_str()) || k.starts_with("FORGE_")).collect()
++fn merge_cli_env(own: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
 @@ -1323,0 +1324,1 @@
++    const KEEP: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH"];
+@@ -1324,0 +1325,1 @@
++    own.filter(|(k, _)| KEEP.contains(&k.as_str()) || k.starts_with("FORGE_")).collect()
+@@ -1325,0 +1326,1 @@
 +}
-@@ -1603,0 +1604,1 @@
-+pub fn fetch_task(repo: &Path, clone: &Path, job: &str) -> Result<String> {
-@@ -1604,0 +1605,1 @@
-+    fetch_head(repo, clone, &format!("refs/forge/tasks/{job}"))
 @@ -1605,0 +1606,1 @@
++pub fn fetch_task(repo: &Path, clone: &Path, job: &str) -> Result<String> {
+@@ -1606,0 +1607,1 @@
++    fetch_head(repo, clone, &format!("refs/forge/tasks/{job}"))
+@@ -1607,0 +1608,1 @@
 +}
-@@ -1625,0 +1626,1 @@
-+fn checkout_busy(repo: &Path) -> Option<String> {
-@@ -1626,0 +1627,1 @@
-+    let name = repo.display();
 @@ -1627,0 +1628,1 @@
-+    let Some(git_dir) = crate::store::git(repo, &["rev-parse", "--absolute-git-dir"]) else { return Some(format!("forge could not read the git state of {name}")) };
++fn checkout_busy(repo: &Path) -> Option<String> {
 @@ -1628,0 +1629,1 @@
-+    if let Some(op) = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"].iter().find(|f| Path::new(&git_dir).join(f).exists()) {
++    let name = repo.display();
 @@ -1629,0 +1630,1 @@
-+        return Some(format!("{name} is in the middle of a git operation ({op}); finish or abort it, and forge merges after"));
++    let Some(git_dir) = crate::store::git(repo, &["rev-parse", "--absolute-git-dir"]) else { return Some(format!("forge could not read the git state of {name}")) };
 @@ -1630,0 +1631,1 @@
-+    }
++    if let Some(op) = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"].iter().find(|f| Path::new(&git_dir).join(f).exists()) {
 @@ -1631,0 +1632,1 @@
-+    if crate::store::git(repo, &["symbolic-ref", "-q", "HEAD"]).is_none() {
++        return Some(format!("{name} is in the middle of a git operation ({op}); finish or abort it, and forge merges after"));
 @@ -1632,0 +1633,1 @@
-+        return Some(format!("{name} has no branch checked out (detached HEAD); check out the branch forge merges into"));
++    }
 @@ -1633,0 +1634,1 @@
-+    }
++    if crate::store::git(repo, &["symbolic-ref", "-q", "HEAD"]).is_none() {
 @@ -1634,0 +1635,1 @@
-+    if crate::store::git(repo, &["-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=no"]).is_none_or(|s| !s.is_empty()) {
++        return Some(format!("{name} has no branch checked out (detached HEAD); check out the branch forge merges into"));
 @@ -1635,0 +1636,1 @@
-+        return Some(format!("{name} has uncommitted changes; commit or stash them, and forge merges when the checkout is clean"));
++    }
 @@ -1636,0 +1637,1 @@
-+    }
++    if crate::store::git(repo, &["-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=no"]).is_none_or(|s| !s.is_empty()) {
 @@ -1637,0 +1638,1 @@
-+    None
++        return Some(format!("{name} has uncommitted changes; commit or stash them, and forge merges when the checkout is clean"));
 @@ -1638,0 +1639,1 @@
-+}
-@@ -1644,0 +1645,1 @@
-+    let legacy = legacy_worktree(root, Path::new(worktree));
-@@ -1645,0 +1646,1 @@
-+    for r in [format!("refs/forge/tasks/{job}"), format!("refs/forge/bases/{job}")] {
-@@ -1646,0 +1647,1 @@
-+        let _ = std::process::Command::new("git").args(["update-ref", "-d", &r]).current_dir(root).output();
-@@ -1647,0 +1648,1 @@
 +    }
-@@ -1663,0 +1664,1 @@
-+    if legacy {
-@@ -1664,0 +1665,1 @@
-+        let _ = std::process::Command::new("git").args(["branch", if force_branch { "-D" } else { "-d" }, branch]).current_dir(root).output();
+@@ -1639,0 +1640,1 @@
++    None
+@@ -1640,0 +1641,1 @@
++}
+@@ -1646,0 +1647,1 @@
++    let legacy = legacy_worktree(root, Path::new(worktree));
+@@ -1647,0 +1648,1 @@
++    for r in [format!("refs/forge/tasks/{job}"), format!("refs/forge/bases/{job}")] {
+@@ -1648,0 +1649,1 @@
++        let _ = std::process::Command::new("git").args(["update-ref", "-d", &r]).current_dir(root).output();
+@@ -1649,0 +1650,1 @@
++    }
 @@ -1665,0 +1666,1 @@
++    if legacy {
+@@ -1666,0 +1667,1 @@
++        let _ = std::process::Command::new("git").args(["branch", if force_branch { "-D" } else { "-d" }, branch]).current_dir(root).output();
+@@ -1667,0 +1668,1 @@
 +    }
 --- a/src/team.rs
 +++ b/src/team.rs
