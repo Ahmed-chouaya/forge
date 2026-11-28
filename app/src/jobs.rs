@@ -924,6 +924,8 @@ impl Jobs {
         let _ = std::fs::remove_file(log_path(&id, "err"));
         if agent {
             crate::sandbox::drop_agent_login(&id);
+            // Its tool token is dead now (the job is no longer running); the file holding it goes too.
+            let _ = std::fs::remove_file(forge_home().join("app").join("agent-mcp").join(format!("{id}.json")));
         }
         if agent && app_settings()["notify"] != false {
             if let Some(j) = self.job(&id) {
