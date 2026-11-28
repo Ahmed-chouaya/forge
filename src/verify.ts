@@ -1,12 +1,12 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { fencedShell, portOf } from "./fence.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import { join, resolve } from "node:path";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { createServer, type AddressInfo } from "node:net";
-import { loadConfig, loadDotenv, loadFeatures, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step, type Verifier } from "./config.ts";
+import { forgeHome, loadConfig, loadDotenv, loadFeatures, readJson, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step, type Verifier } from "./config.ts";
 import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
-import { affectedFiles, featureAffected } from "./features.ts";
+import { affectedFiles, devUrl, featureAffected, isLoopbackHost, requestRefusal } from "./features.ts";
 
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
 const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
@@ -133,6 +133,26 @@ function stopServer(child: ChildProcess | null) {
   }
 }
 
+/** Every request a verified page makes goes through requestRefusal (forge's browser runs on the host, outside the fence);
+ *  what it refuses is returned so the feature fails with the reason. */
+async function guard(context: BrowserContext, dev: string): Promise<string[]> {
+  const forgePorts = [4545, 4547, Number(process.env.FORGE_APP_PORT)];
+  let allowed: unknown[] = [];
+  try {
+    allowed = readJson<{ sandboxPorts?: unknown[] }>(join(forgeHome(), "app", "settings.json")).sandboxPorts ?? [];
+  } catch {}
+  const policy = { origin: new URL(dev).origin, ports: allowed.filter((p): p is number => typeof p === "number" && !forgePorts.includes(p)) };
+  const refused: string[] = [];
+  const check = async (url: string) => {
+    const why = await requestRefusal(url, policy);
+    if (why && refused.length < 10) refused.push(`${url.slice(0, 120)} (${why})`);
+    return why;
+  };
+  await context.route(() => true, async (route) => ((await check(route.request().url())) ? route.abort("blockedbyclient") : route.continue()));
+  await context.routeWebSocket(() => true, async (ws) => ((await check(ws.url())) ? ws.close() : ws.connectToServer()));
+  return refused;
+}
+
 async function authState(root: string, config: ForgeConfig, browser: Browser): Promise<string> {
   const file = join(root, ".forge", "auth", "state.json");
   if (existsSync(file) && Date.now() - statSync(file).mtimeMs < AUTH_MAX_AGE_MS) return file;
@@ -142,9 +162,10 @@ async function authState(root: string, config: ForgeConfig, browser: Browser): P
   const email = env[auth.emailEnv];
   const password = env[auth.passwordEnv];
   if (!email || !password) throw new Error(`set ${auth.emailEnv} and ${auth.passwordEnv} (env or .env.local) for signed-in features`);
-  const context = await browser.newContext();
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  await guard(context, config.dev.url);
   const page = await context.newPage();
-  await page.goto(new URL(auth.loginPath, config.dev.url).href, { timeout: 120_000 });
+  await page.goto(devUrl(auth.loginPath, config.dev.url), { timeout: 120_000 });
   await page.locator('input[type="email"], input[name="email"]').first().fill(email);
   await page.locator('input[type="password"]').first().fill(password);
   await page.locator('input[type="password"]').first().press("Enter");
@@ -156,7 +177,7 @@ async function authState(root: string, config: ForgeConfig, browser: Browser): P
 }
 
 async function runStep(page: Page, step: Step, base: string) {
-  if ("goto" in step) await page.goto(new URL(step.goto, base).href);
+  if ("goto" in step) await page.goto(devUrl(step.goto, base));
   else if ("click" in step) await page.locator(step.click).first().click();
   else if ("fill" in step) await page.locator(step.fill.selector).first().fill(step.fill.value);
   else if ("expectText" in step) await page.getByText(step.expectText).first().waitFor({ timeout: 10_000 });
@@ -189,10 +210,11 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   const started = Date.now();
   const outDir = join(dir, `${feature.id}--${viewport}`);
   mkdirSync(outDir, { recursive: true });
-  const context = await browser.newContext({ viewport: VIEWPORTS[viewport], storageState, recordVideo: { dir: outDir, size: VIEWPORTS[viewport] } });
-  const page = await context.newPage();
   if (!config.dev) throw new Error("the browser verifier needs a dev server in forge.json");
   const dev = config.dev;
+  const context = await browser.newContext({ viewport: VIEWPORTS[viewport], storageState, recordVideo: { dir: outDir, size: VIEWPORTS[viewport] }, serviceWorkers: "block" });
+  const refused = await guard(context, dev.url);
+  const page = await context.newPage();
   const loginPath = config.browser?.auth?.loginPath;
   const ignore = (config.browser?.ignoreConsole ?? []).map((p) => new RegExp(p));
   const origin = new URL(dev.url).origin;
@@ -216,7 +238,7 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   });
   let status: number | null = null;
   try {
-    const res = await page.goto(new URL(feature.path!, dev.url).href, { timeout: 120_000, waitUntil: "load" });
+    const res = await page.goto(devUrl(feature.path!, dev.url), { timeout: 120_000, waitUntil: "load" });
     status = res?.status() ?? null;
     await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
     if (status !== null && status >= 400) problems.push(`HTTP ${status}`);
@@ -246,6 +268,7 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
     video = join(outDir, "video.webm");
     renameSync(videoPath, video);
   }
+  if (refused.length) problems.push(`forge blocked requests that leave the dev server for this machine or a private network: ${refused.join(", ")}. Allow a local port in App settings if the app needs it.`);
   if (pageErrors.length) problems.push(`${pageErrors.length} uncaught error(s)`);
   if (consoleErrors.length) problems.push(`${consoleErrors.length} console error(s)`);
   if (failedRequests.length) problems.push(`${failedRequests.length} server error response(s)`);
@@ -301,6 +324,9 @@ export function selectFeatures(all: Feature[], ids: string[], affected: ((f: Fea
 export async function verify(root: string, opts: { ids: string[]; changedBase?: string }) {
   const started = Date.now();
   const configured = loadConfig(root);
+  const ownerRoot = process.env.FORGE_OWNER_ROOT;
+  // forge's own verification of a worker's commit runs on the host: its dev server must be this machine.
+  if (configured.dev && ownerRoot && resolve(ownerRoot) !== resolve(root) && !isLoopbackHost(new URL(configured.dev.url).hostname)) throw new Error(`dev.url ${configured.dev.url} is not a loopback address: a task checkout verifies only a dev server on this machine`);
   let affected: ((f: Feature) => boolean) | null = null;
   if (opts.changedBase) {
     const files = affectedFiles(root, configured, changedFiles(root, opts.changedBase));

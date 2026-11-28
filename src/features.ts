@@ -1,6 +1,65 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, matchesGlob, relative } from "node:path";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import type { Feature, ForgeConfig } from "./config.ts";
+
+/** A feature path or `goto` resolved on the dev server; anything that leaves its origin (file:, another port or host) throws. */
+export function devUrl(path: string, base: string): string {
+  const url = new URL(path, base);
+  if (url.origin !== new URL(base).origin) throw new Error(`refused ${path}: not on the dev server (${new URL(base).origin})`);
+  return url.href;
+}
+
+export function onDevServer(path: string): boolean {
+  try {
+    devUrl(path, "http://dev.invalid");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// This machine, the private ranges and link-local: what the fence keeps agents from, kept from forge's own browser too.
+const PRIVATE = new BlockList();
+for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3]] as const) PRIVATE.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) PRIVATE.addSubnet(net, bits, "ipv6");
+const LOOPBACK = new BlockList();
+LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
+LOOPBACK.addAddress("::1", "ipv6");
+
+const bare = (host: string) => host.replace(/^\[|\]$/g, "").replace(/^::ffff:(?=\d+\.)/i, "");
+const inList = (ip: string, list: BlockList) => (isIP(bare(ip)) === 4 ? list.check(bare(ip), "ipv4") : list.check(bare(ip), "ipv6"));
+const named = (host: string) => (host === "localhost" || host.endsWith(".localhost") ? "127.0.0.1" : null);
+
+/** `hostname` of a URL is this machine's loopback (localhost, 127.x, [::1]). */
+export const isLoopbackHost = (host: string) => Boolean(named(host)) || (isIP(bare(host)) > 0 && inList(host, LOOPBACK));
+
+type Lookup = (host: string) => Promise<{ address: string }[]>;
+
+/** Why forge's verifier browser must not make this request, or null. Allowed: the dev server's origin, loopback ports the
+ *  owner allowed (App settings, as for the fence), the public internet, and data:, blob:, about:. */
+export async function requestRefusal(raw: string, policy: { origin: string; ports: number[] }, resolve: Lookup = (h) => lookup(h, { all: true })): Promise<string | null> {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return `unreadable URL ${raw.slice(0, 100)}`;
+  }
+  if (["data:", "blob:", "about:"].includes(url.protocol)) return null;
+  if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return `${url.protocol} is not the dev server`;
+  const http = new URL(url.href.replace(/^ws/, "http"));
+  if (http.origin === policy.origin) return null;
+  const host = bare(url.hostname);
+  const port = Number(http.port || (http.protocol === "https:" ? 443 : 80));
+  const addresses = named(host) ? ["127.0.0.1"] : isIP(host) ? [host] : await resolve(host).then((a) => a.map((x) => x.address), () => []);
+  if (!addresses.length) return `${host} does not resolve`;
+  if (addresses.every((a) => inList(a, LOOPBACK)) && policy.ports.includes(port)) return null;
+  const own = new Set(Object.values(networkInterfaces()).flatMap((a) => (a ?? []).map((x) => x.address)));
+  const local = addresses.find((a) => inList(a, PRIVATE) || own.has(bare(a)));
+  return local ? `${url.host} is this machine or a private network (${local})` : null;
+}
 
 export function nextAppDir(root: string): string | null {
   for (const dir of ["src/app", "app"]) if (existsSync(join(root, dir))) return dir;

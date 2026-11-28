@@ -71,6 +71,33 @@ test("an agent changing the worktree hooks in forge.json is stopped by the gate"
   assert.ok(problems.some((p) => p.includes("changed worktree")), problems.join("\n"));
 });
 
+test("a worker skipping or narrowing the owner's feature in its checkout does not switch off verification", () => {
+  const owner = dir("owner");
+  const repo = dir("repo");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" }).toString().trim();
+  git("init", "-q");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  const config = JSON.stringify({ version: 2, checks: [], verifiers: [], method: { gate: true, requireVerification: true, protectConfig: false, ratchet: false } });
+  writeFileSync(join(repo, "forge.json"), config);
+  writeFileSync(join(owner, "forge.json"), config);
+  writeFileSync(join(owner, "features.json"), JSON.stringify({ features: [{ id: "home", paths: ["app.ts"] }] }));
+  writeFileSync(join(repo, "features.json"), JSON.stringify({ features: [{ id: "home", paths: ["app.ts"] }] }));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "app.ts"), "export const x = 1;\n");
+  writeFileSync(join(repo, "features.json"), JSON.stringify({ features: [{ id: "home", paths: ["nothing/**"], skip: "not needed" }] }));
+  const saved = process.env.FORGE_OWNER_ROOT;
+  process.env.FORGE_OWNER_ROOT = owner;
+  try {
+    const r = gate(repo, base, {}, "merge");
+    assert.ok(r.block && r.reason.includes("not verified since your last edit: home"), r.reason);
+  } finally {
+    if (saved === undefined) delete process.env.FORGE_OWNER_ROOT; else process.env.FORGE_OWNER_ROOT = saved;
+  }
+});
+
 test("in forge's merge checkout the gate counts only a verify run of that exact commit", () => {
   const repo = dir("repo");
   const runs = dir("runs");
