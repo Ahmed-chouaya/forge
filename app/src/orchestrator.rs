@@ -124,11 +124,7 @@ impl Thread {
     /// The chat should take a turn: the owner wrote, or helpers reported back and none is still running (so their
     /// results are read together, once).
     fn wants_turn(&self, jobs: &Jobs) -> bool {
-        self.due() || (self.unanswered().iter().any(|m| m.by == "delegate") && self.running_delegates(jobs) == 0)
-    }
-
-    pub fn running_delegates(&self, jobs: &Jobs) -> usize {
-        self.delegates.iter().filter(|d| jobs.job(d).is_some_and(|j| j.status == Status::Running)).count()
+        self.due() || (self.unanswered().iter().any(|m| m.by == "delegate") && jobs.running_count(&self.delegates) == 0)
     }
 }
 
@@ -287,8 +283,8 @@ pub fn start_delegate(jobs: &SharedJobs, thread: Option<&str>, repo: &str, title
     let _one = START.lock().unwrap_or_else(|e| e.into_inner());
     let lead = thread.and_then(|t| t.strip_prefix("lead:"));
     let running = match lead {
-        Some(r) => team::load(r).map(|t| team::running_helpers(jobs, &t)).unwrap_or(0),
-        None => thread.and_then(load_thread).map(|t| t.running_delegates(jobs)).unwrap_or(0),
+        Some(r) => team::load(r).map(|t| jobs.running_count(&t.chat_delegates)).unwrap_or(0),
+        None => thread.and_then(load_thread).map(|t| jobs.running_count(&t.delegates)).unwrap_or(0),
     };
     if running >= MAX_DELEGATES {
         bail!("refused: {MAX_DELEGATES} delegates already running in this thread");
@@ -552,8 +548,7 @@ pub fn delegate_text(job: &crate::jobs::Job) -> String {
 
 /// Puts each finished helper's result into its chat, once. A scratch helper's clone is removed then.
 fn report_delegates(jobs: &SharedJobs, t: &mut Thread) {
-    let done: Vec<crate::jobs::Job> = t.delegates.iter().filter(|d| !t.reported.contains(d)).filter_map(|d| jobs.job(d)).filter(|j| j.status != Status::Running).collect();
-    for job in done {
+    for job in jobs.finished_unreported(&t.delegates, &t.reported) {
         let text = delegate_text(&job);
         let idea = load_backlog(&job.repo).items.into_iter().find(|i| i.research_job.as_deref() == Some(job.id.as_str()));
         let card = match &idea {

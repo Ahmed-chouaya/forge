@@ -455,6 +455,16 @@ impl Jobs {
     }
 
     /// Every job started for a chat (`lead:<repo>` for a lead's), oldest first.
+    /// How many of these jobs are still running (a chat's helpers).
+    pub fn running_count(&self, ids: &[String]) -> usize {
+        ids.iter().filter(|d| self.job(d).is_some_and(|j| j.status == Status::Running)).count()
+    }
+
+    /// The jobs among `ids` that finished and are not in `reported` yet.
+    pub fn finished_unreported(&self, ids: &[String], reported: &[String]) -> Vec<Job> {
+        ids.iter().filter(|d| !reported.contains(d)).filter_map(|d| self.job(d)).filter(|j| j.status != Status::Running).collect()
+    }
+
     pub fn of_thread(&self, thread: &str) -> Vec<Job> {
         let mut list: Vec<Job> = self.jobs.lock().unwrap().values().filter(|j| j.thread.as_deref() == Some(thread)).cloned().collect();
         list.sort_by(|a, b| a.started.cmp(&b.started).then(a.id.cmp(&b.id)));

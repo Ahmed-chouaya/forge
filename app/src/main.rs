@@ -1117,7 +1117,7 @@ fn attachments(ids: &[String]) -> Result<Vec<team::Attachment>, ApiError> {
 }
 
 async fn list_threads(State(jobs): State<SharedJobs>) -> ApiResult {
-    let list: Vec<Value> = orchestrator::threads().iter().map(|t| json!({ "id": t.id, "title": t.title, "updated": t.messages.last().map(|m| m.at).unwrap_or(t.created), "busy": t.job.is_some() || t.due() || t.running_delegates(&jobs) > 0 })).collect();
+    let list: Vec<Value> = orchestrator::threads().iter().map(|t| json!({ "id": t.id, "title": t.title, "updated": t.messages.last().map(|m| m.at).unwrap_or(t.created), "busy": t.job.is_some() || t.due() || jobs.running_count(&t.delegates) > 0 })).collect();
     Ok(Json(json!(list)))
 }
 

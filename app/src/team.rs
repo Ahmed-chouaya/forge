@@ -463,19 +463,21 @@ pub fn push_chat(team: &mut Team, said: Said) {
     team.chat.drain(0..cut);
 }
 
+/// The lead chat lines after the last answered lead reply.
+fn unanswered(team: &Team) -> impl Iterator<Item = &Said> {
+    let first = team.chat_total.saturating_sub(team.chat.len() as u64);
+    team.chat.iter().skip(team.chat_answered.unwrap_or(team.chat_total).saturating_sub(first) as usize)
+}
+
 /// An owner line arrived after the last answered lead reply.
 pub fn chat_due(team: &Team) -> bool {
-    let answered = team.chat_answered.unwrap_or(team.chat_total);
-    let first = team.chat_total.saturating_sub(team.chat.len() as u64);
-    team.chat.iter().enumerate().any(|(i, m)| (m.by == "owner" || m.by == "orchestrator") && first + i as u64 + 1 > answered)
+    unanswered(team).any(|m| m.by == "owner" || m.by == "orchestrator")
 }
 
 /// The owner wrote since the last answered reply (not only the orchestrator or helpers): only then is a lead reply an
 /// owner turn.
 fn owner_turn(team: &Team) -> bool {
-    let answered = team.chat_answered.unwrap_or(team.chat_total);
-    let first = team.chat_total.saturating_sub(team.chat.len() as u64);
-    team.chat.iter().enumerate().any(|(i, m)| m.by == "owner" && first + i as u64 + 1 > answered)
+    unanswered(team).any(|m| m.by == "owner")
 }
 
 pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<Team> {
@@ -1278,22 +1280,14 @@ Made by the owner (never contradict these; if one must change, say so and ask):
     )
 }
 
-/// The lead's helpers that are still running.
-pub fn running_helpers(jobs: &Jobs, team: &Team) -> usize {
-    team.chat_delegates.iter().filter(|d| jobs.job(d).is_some_and(|j| j.status == Status::Running)).count()
-}
-
 /// Helper results arrived after the last answered reply, and none is still running.
 fn helpers_due(jobs: &Jobs, team: &Team) -> bool {
-    let answered = team.chat_answered.unwrap_or(team.chat_total);
-    let first = team.chat_total.saturating_sub(team.chat.len() as u64);
-    team.chat.iter().enumerate().any(|(i, m)| m.by == "delegate" && first + i as u64 + 1 > answered) && running_helpers(jobs, team) == 0
+    unanswered(team).any(|m| m.by == "delegate") && jobs.running_count(&team.chat_delegates) == 0
 }
 
 /// Puts each finished helper's result into lead chat, once.
 fn report_helpers(jobs: &SharedJobs, team: &mut Team) {
-    let done: Vec<Job> = team.chat_delegates.iter().filter(|d| !team.chat_reported.contains(d)).filter_map(|d| jobs.job(d)).filter(|j| j.status != Status::Running).collect();
-    for job in done {
+    for job in jobs.finished_unreported(&team.chat_delegates, &team.chat_reported) {
         push_chat(team, Said { by: "delegate".into(), text: crate::orchestrator::delegate_text(&job), at: now_secs(), files: vec![], thread: None });
         team.chat_reported.push(job.id.clone());
         if job.worktree.is_some() {
