@@ -266,6 +266,7 @@ test("the verifier's proxy connects only to the address it checked, refuses what
   const c = portOf(canary);
   // dev.invalid exists only in this resolver: connecting by name (resolving again) would fail.
   const dns = async (host: string) => (host === "dev.invalid" ? [{ address: "127.0.0.1" }] : host === "multi.invalid" ? [{ address: "127.0.0.1" }, { address: "10.0.0.1" }] : []);
+  assert.equal(addressRefusal("::ffff:127.0.0.1", c, { dev: ["127.0.0.1"], devPort: c, ports: [] }), null, "the dev server written as an IPv4-mapped address is still the dev server");
   const egress = await egressProxy((address, port) => addressRefusal(address, port, { dev: ["127.0.0.1"], devPort: c, ports: [] }), () => {}, dns);
   const proxyPort = Number(new URL(egress.url).port);
   const viaProxy = (path: string) => new Promise<number>((done) => request({ host: "127.0.0.1", port: proxyPort, path, headers: { host: new URL(path).host, "proxy-authorization": "Basic c2VjcmV0" } }, (r) => (r.resume(), done(r.statusCode!))).on("error", () => done(0)).end());
