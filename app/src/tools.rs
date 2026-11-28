@@ -462,14 +462,9 @@ pub async fn serve(jobs: SharedJobs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The MCP config a tool-using job's runtime reads (Claude Code's and the fake runtime's format; OpenCode's too
-/// through `opencode_config`).
+/// The MCP config a tool-using job's runtime reads (Claude Code's and the fake runtime's format).
 pub fn mcp_config(port: u16, token: &str) -> Value {
     json!({ "mcpServers": { "forge": { "type": "http", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": { "Authorization": format!("Bearer {token}") } } } })
-}
-
-pub fn opencode_config(port: u16, token: &str) -> Value {
-    json!({ "mcp": { "forge": { "type": "remote", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": { "Authorization": format!("Bearer {token}") }, "oauth": false, "enabled": true } } })
 }
 
 /// A request the owner's browser could not have made for an agent. Used by `guard`.
@@ -640,13 +635,6 @@ mod tests {
         let not_owner = Caller { thread: None, owner_turn: false, lead_repo: None };
         let err = propose(&jobs, &not_owner, &json!({ "path": "/api/repos/x/config", "patch": { "a": 1 }, "why": "y" })).await.unwrap_err();
         assert_eq!(err, "proposing needs a turn the owner started");
-    }
-
-    #[test]
-    fn the_opencode_entry_never_starts_oauth() {
-        let c = opencode_config(1234, "tok");
-        assert_eq!(c["mcp"]["forge"]["oauth"], false, "{c}");
-        assert_eq!(c["mcp"]["forge"]["headers"]["Authorization"], "Bearer tok");
     }
 
     #[test]

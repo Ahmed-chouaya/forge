@@ -92,13 +92,13 @@ fn hidden(path: &Path) -> bool {
     secret.iter().any(|s| path.starts_with(h.join(s))) || path.starts_with("/run")
 }
 
-/// Toolchains and the agent runtimes' own files under $HOME. The spike on 2026-11-27 found these enough for Claude Code,
-/// OpenCode, node, npm and git on this machine; the owner adds more in App settings (sandboxHome).
+/// Toolchains and the agent runtime's own files under $HOME. The spike on 2026-11-27 found these enough for Claude Code,
+/// node, npm and git on this machine; the owner adds more in App settings (sandboxHome).
 fn home_read(agent: bool, extra: &[String]) -> Vec<PathBuf> {
     let h = home();
     let mut list: Vec<PathBuf> = [".local/bin", ".local/lib", ".nvm", ".cargo", ".rustup", ".bun", ".deno", ".gitconfig", ".config/git", ".cache/ms-playwright", ".pyenv", ".local/share/uv"].iter().map(|p| h.join(p)).collect();
     if agent {
-        list.extend([".local/share/claude", ".opencode", ".config/opencode"].iter().map(|p| h.join(p)));
+        list.push(h.join(".local/share/claude"));
     }
     // Directories on the app's PATH that live in $HOME (a toolchain the list above does not know). Only the
     // directory itself: its parent can be a shared folder such as ~/.local.
@@ -309,11 +309,6 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
             b.extend(["--ro-bind".into(), s(&json), s(&h.join(".claude.json"))]);
         }
         b.extend(["--bind".into(), s(&agent_login_dir(&fence.job)), s(&h.join(LOGIN_IN_FENCE))]);
-        // OpenCode rewrites its login files in this folder.
-        let opencode = h.join(".local/share/opencode");
-        if opencode.exists() {
-            b.extend(["--bind".into(), s(&opencode), s(&opencode)]);
-        }
     }
     // Profile paths come from forge itself (a task's worktree lives under ~/.forge), so they are not filtered.
     for dir in fence.read.iter().filter(|d| d.exists()) {
