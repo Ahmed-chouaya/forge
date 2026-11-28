@@ -5,7 +5,7 @@
 // FORGE_HOME and port, and checks: nothing lost, nothing done twice, nothing stuck, no stray checkout, merge folder or
 // process. Writes docs/designs/forge-control/evidence/crash-drills.txt. Never touches port 4545 or ~/.forge; stops
 // processes by PID only. Usage: test/drills/run.sh [drill-name-substring…]
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,7 +48,7 @@ const cwdOf = (pid) => { try { return readlinkSync(`/proc/${pid}/cwd`); } catch 
 const method = { gate: true, ratchet: true, requireVerification: true, requireEvidence: true, protectConfig: true, sparks: false };
 
 class Scene {
-  constructor(name, config = {}) {
+  constructor(name, config = {}, extra = {}) {
     this.name = name;
     this.scr = mkdtempSync(join(process.env.DRILL_TMP ?? tmpdir(), `forge-drill-${name}-`));
     this.home = join(this.scr, 'home');
@@ -59,7 +59,7 @@ class Scene {
     this.git('init', '-q', '-b', 'main');
     this.git('config', 'user.email', 't@t');
     this.git('config', 'user.name', 't');
-    const files = { 'README.md': 'original\n', 'forge.json': JSON.stringify({ version: 2, checks: [], verifiers: [], method, ...config }, null, 1), 'features.json': JSON.stringify({ features: [] }) };
+    const files = { 'README.md': 'original\n', 'forge.json': JSON.stringify({ version: 2, checks: [], verifiers: [], method, ...config }, null, 1), 'features.json': JSON.stringify({ features: [] }), ...extra };
     for (const [f, t] of Object.entries(files)) writeFileSync(join(this.repo, f), t);
     this.git('add', '-A');
     this.git('commit', '-qm', 'init');
@@ -178,8 +178,8 @@ function record(step, checks, observed) {
 }
 
 // ---------- 1. team merge ----------
-async function teamScene(name, config, models) {
-  const s = new Scene(name, config);
+async function teamScene(name, config, models, files = {}) {
+  const s = new Scene(name, config, files);
   await s.start();
   const made = await s.api('POST', `/api/repos/${s.rid}/team`, { brief: 'Add a hello file to this repository, nothing else.', models: { lead: 'fake:lead-one-task', worker: 'fake:worker-ok', verifier: 'fake:verifier-pass', reviewer: 'fake:verifier-pass', ...models }, start: true });
   if (made.status !== 200) throw new Error(`team create: ${JSON.stringify(made.body)}`);
@@ -216,7 +216,64 @@ async function teamOutcome(s, label) {
   };
 }
 
+// A project with a dev server and one service ("slow"); its command verifier keeps forge's own check busy for 20 s.
+const servicesProject = {
+  config: { dev: { command: 'node server.mjs 3999', url: 'http://127.0.0.1:3999', services: [{ name: 'slow', command: 'node slow.mjs {port:slow}' }] }, verifiers: [{ name: 'probe', kind: 'command', server: true, command: 'echo ok > "$FORGE_EVIDENCE_DIR/ok.txt"; sleep 20' }] },
+  files: {
+    'server.mjs': "import { createServer } from 'node:http';\ncreateServer((q, s) => s.end('ok')).listen(Number(process.argv[2]), '127.0.0.1');\n",
+    'slow.mjs': "import { createServer } from 'node:http';\ncreateServer((q, s) => s.end('slow')).listen(Number(process.argv[2]), '127.0.0.1');\n",
+    'features.json': JSON.stringify({ features: [{ id: 'all', path: null, paths: ['**'], verifier: 'probe' }] }),
+  },
+};
+/// Waits for forge's own check to run the probe (the services are up), then returns the processes in the merge checkout.
+async function duringServicesCheck(s) {
+  const merge = join(s.home, 'merge');
+  const found = await s.until('the service in forge\'s check', async () => {
+    const p = procs().filter((x) => cwdOf(x).startsWith(merge));
+    return p.some((x) => readProc(x, 'cmdline').includes('slow.mjs')) && p.some((x) => readProc(x, 'cmdline').includes('sleep\u000020')) && p;
+  }, 180);
+  return found || [];
+}
+const gateVerdict = async (s) => s.until('the gate verdict', async () => (await s.team())?.tasks?.[0]?.verdicts?.find((v) => v.by === 'gate'), 90);
+const inMerge = (s) => procs().filter((p) => cwdOf(p).startsWith(join(s.home, 'merge'))).map((p) => `${p}:${readProc(p, 'cmdline').replaceAll('\0', ' ').slice(0, 80)}`);
+
 const drills = {
+  async 'service-killed'() {
+    const s = await teamScene('svc-killed', servicesProject.config, {}, servicesProject.files);
+    const during = await duringServicesCheck(s);
+    const victim = during.find((p) => readProc(p, 'cmdline').startsWith('node\0slow.mjs'));
+    if (victim) process.kill(victim, 'SIGKILL');
+    const v = await gateVerdict(s);
+    await s.api('PUT', `/api/repos/${s.rid}/team`, { running: false });
+    await sleep(3000);
+    const left = inMerge(s);
+    record('9a service killed during forge\'s own check', {
+      'the service was found and killed': Boolean(victim),
+      'the check fails with the reason': Boolean(v) && !v.pass && v.notes.includes('service slow stopped during the check'),
+      'nothing left in the merge checkout': left.length === 0,
+    }, `killed ${victim}; gate verdict pass=${v?.pass}: ${String(v?.notes ?? '').replace(/\s+/g, ' ').slice(0, 300)}; left [${left}]`);
+    return s;
+  },
+  async 'cli-killed-with-services'() {
+    const s = await teamScene('svc-cli', servicesProject.config, {}, servicesProject.files);
+    const during = await duringServicesCheck(s);
+    const cli = during.find((p) => /forge\.js\0verify/.test(readProc(p, 'cmdline')));
+    const services = during.filter((p) => readProc(p, 'cmdline').includes('slow.mjs') || readProc(p, 'cmdline').includes('server.mjs'));
+    if (cli) process.kill(cli, 'SIGKILL');
+    await gateVerdict(s);
+    await s.api('PUT', `/api/repos/${s.rid}/team`, { running: false });
+    await s.until('the check to be cleaned up', async () => inMerge(s).length === 0 && !s.leftovers().merge.length, 30);
+    const alive = services.filter((p) => existsSync(`/proc/${p}`) && !readProc(p, 'stat').includes(') Z '));
+    const lockFree = spawnSync('flock', ['-n', `${s.home}.locks/browser-check`, 'true']).status === 0;
+    record('9b forge CLI killed during a check with services', {
+      'the CLI was found and killed': Boolean(cli),
+      'no service process remains': services.length > 0 && alive.length === 0,
+      'the merge folder is removed': s.leftovers().merge.length === 0,
+      'the browser-check lock is free again': lockFree,
+    }, `killed CLI ${cli}; service processes at the kill [${services}], alive after [${alive}]; merge dirs [${s.leftovers().merge}]; lock free=${lockFree}; left [${inMerge(s)}]`);
+    return s;
+  },
+
   async 'merge-a-verifier-passed-before-merge'() {
     // The verifier is held; forge dies while it works and the verdict lands while forge is down, so the restarted
     // forge finds a passed verdict and a merge that never started.

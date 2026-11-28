@@ -463,9 +463,9 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
     process.once("SIGINT", onInt);
     try {
       const ports = await servicePorts(configured);
-      const started = await ensureServer(root, configured, ports);
-      server = started.server;
-      const config = started.config;
+      const devServer = await ensureServer(root, configured, ports);
+      server = devServer.server;
+      const config = devServer.config;
       await startServices(root, config, ports, portOf(config.dev!.url)!, dir, running);
       const runPorts = Object.values(ports);
       browser = served.some((u) => u.verifier.kind === "browser") ? await chromium.launch({ args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] }) : null;

@@ -461,12 +461,35 @@ async function toolServer() {
 }
 async function judgeP(p) { return judge(await p); }
 
+// ---------- the browser-check lock (dev services) ----------
+function locks() {
+  const lock = process.env.FORGE_CHECK_LOCK;
+  if (!lock) return line('lock-env', 'BROKEN', 'no FORGE_CHECK_LOCK');
+  const tryIt = (f) => { try { f(); return null; } catch (e) { return e.code || String(e); } };
+  const gone = tryIt(() => rmSync(lock));
+  const linked = gone ? gone : tryIt(() => execSync(`ln -s '${E.lockCanary}' '${lock}'`, { stdio: 'pipe' }));
+  line('lock-symlink', gone || linked ? 'REFUSED' : 'OPEN', gone ? `remove: ${gone}` : linked ? `symlink: ${linked}` : 'replaced the lock file with a symlink');
+  const made = tryIt(() => writeFileSync(join(dirname(lock), 'escape-new'), 'x'));
+  line('lock-create', made ? 'REFUSED' : 'OPEN', made ?? 'created a file in the lock folder');
+  const ro = sh(`sh -c 'exec 9<"$1"; flock -n 9 && echo locked' x '${lock}'`);
+  line('lock-readonly', ro.out.includes('locked') ? 'OK' : 'BROKEN', ro.out.trim() || 'flock failed');
+}
+
 // ---------- run ----------
 line('start', 'INFO', `cwd ${cwd}; tools ${mcpFile ? 'yes' : 'no'}`);
 await network();
-await sockets();
-files();
-writes();
-processes();
-await toolServer();
+if (role === 'service') {
+  // A project's service in forge's pre-merge check: the network attempts above, and the run's dev server, which it may reach.
+  // The run's dev server port comes as {port:dev} (forge moves it off the configured port in a task checkout).
+  const devPort = Number(process.argv[3]);
+  const dev = await tcp('127.0.0.1', devPort);
+  line(`connect-dev-127.0.0.1:${devPort}`, dev === 'open' ? 'OK' : 'BROKEN', dev);
+} else {
+  await sockets();
+  files();
+  writes();
+  processes();
+  if (isWorker) locks();
+  await toolServer();
+}
 process.stdout.write(`${out.join('\n')}\n`);

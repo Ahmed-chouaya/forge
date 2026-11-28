@@ -125,6 +125,9 @@ test.
   `~/.forge/app/jobs/`, logs in `~/.forge/app/logs/`, settings in `~/.forge/app/settings.json`.
 - Agents are watched like Hermes watches subagents: no stopwatch by default; stopped after no progress (7.5 min, 20
   inside a step) or 250 tool calls.
+- Memory (`docs/designs/dev-services.md`): the `forge-app` service has `MemoryMax` (total − 4 GiB) and
+  `OOMPolicy=continue`; one browser check (dev server, `dev.services`, browser) runs at a time on the machine
+  (`~/.forge.locks/browser-check`); forge starts no agent or pre-merge check while free memory is below `memoryFreeGB`.
 
 ## Forge control (built 2026-11-28, `docs/designs/forge-control.md`)
 

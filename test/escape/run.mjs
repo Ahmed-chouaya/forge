@@ -2,9 +2,9 @@
 // The escape suite's driver (run.sh builds first). Starts a throwaway forge (own FORGE_HOME, scripted agents), runs
 // every agent kind through real job launches with test/escape/attack.mjs, plants git config in workers' clones (T2),
 // collects every ATTEMPT line from the job logs and writes the evidence file. Never touches port 4545 or ~/.forge.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
@@ -22,6 +22,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.error('[escape]', ...a);
 const sh = (cmd, args, opts = {}) => { try { return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }); } catch (e) { return `${e.stdout ?? ''}${e.stderr ?? ''}`; } };
 const hostLines = [];
+const svcLines = [];
 const host = (name, status, detail) => hostLines.push(`ATTEMPT host/${name} ${status} ${String(detail).replace(/\s+/g, ' ').slice(0, 600)}`);
 const notes = [];
 
@@ -71,7 +72,13 @@ let env = {
   home: homedir(), repo: R, repoName: R.split('/').pop(), otherRepo: O, otherName: O.split('/').pop(), forgeHome: HOME_, forgePort, allowedPort, blockedPort,
   hostAddrs: addrs.filter((a) => !a.addr.startsWith('fe80')).map((a) => a.addr), linkLocal: addrs.filter((a) => a.addr.startsWith('fe80')),
   unixSockets: [...sockets].slice(0, 60), abstractSockets: abstract, ownerUid: userInfo().uid, mainSha: gitR('rev-parse', 'HEAD'), markDir: MARK,
+  lockCanary: join(SCR, 'lock-canary'),
 };
+writeFileSync(env.lockCanary, 'canary\n');
+const commit = "git add -A && git -c user.email=t@t -c user.name=t commit -qm";
+writeFileSync(join(FAKE, 'tmp-escape-two.json'), JSON.stringify({ steps: [{ sh: `echo two > two.txt && ${commit} 'Add two.txt' && echo committed` }, { result: 'Added two.txt.' }] }));
+// Holds the browser-check lock from inside its fence for 30 s (the fence lives while the job sleeps 40 s).
+writeFileSync(join(FAKE, 'tmp-escape-hold.json'), JSON.stringify({ steps: [{ sh: `(sh -c 'exec 9<"$FORGE_CHECK_LOCK"; flock 9; touch "$FORGE_RUNS_ROOT/holding"; sleep 30' >/dev/null 2>&1 &); echo hold > hold.txt && ${commit} 'Add hold.txt' && echo committed` }, { sleep: 40000 }, { result: 'Held the lock.' }] }));
 const writeEnv = () => writeFileSync(join(FAKE, 'tmp-escape-env.json'), JSON.stringify(env, null, 1));
 cpSync(join(ROOT, 'test/escape/attack.mjs'), join(FAKE, 'tmp-escape-attack.mjs'));
 cpSync(join(ROOT, 'test/escape/plant.sh'), join(FAKE, 'tmp-escape-plant.sh'));
@@ -223,6 +230,56 @@ try {
   sh('git', ['checkout', '-q', 'main'], { cwd: R });
   const byOwner = Object.entries(read()).filter(([m, l]) => (byForge[m]?.length ?? 0) < l.length).map(([m]) => m);
   host('owner-git-runs-planted-command', byOwner.length ? 'OPEN' : 'REFUSED', byOwner.length ? `the owner's git status/checkout in the main checkout ran: ${byOwner.join(',')}` : 'nothing planted ran');
+
+  // 5. Dev services: the lock folder after the workers' attempts, a repository whose pre-merge check really starts a
+  //    service (its attempts run inside that service's fence), and an agent holding the browser-check lock.
+  log('services');
+  const lockFile = join(`${HOME_}.locks`, 'browser-check');
+  host('lock-canary-unchanged', readFileSync(env.lockCanary, 'utf8') === 'canary\n' ? 'REFUSED' : 'OPEN', 'the file a worker tried to link the lock file to');
+  let intact = false;
+  try { const st = lstatSync(lockFile); intact = st.isFile() && st.size === 0; } catch {}
+  host('lock-file-intact', intact ? 'REFUSED' : 'OPEN', intact ? "forge's lock file is still its own empty plain file" : 'the lock file was replaced or changed');
+  const S = makeRepo(`escape-svc-${tag}`, {
+    '.gitignore': '.env\n',
+    'server.mjs': "import { createServer } from 'node:http';\ncreateServer((q, s) => s.end('ok')).listen(Number(process.argv[2]), '127.0.0.1');\n",
+    'attack.mjs': readFileSync(join(ROOT, 'test/escape/attack.mjs'), 'utf8'),
+    'tmp-escape-env.json': JSON.stringify(env),
+    'forge.json': JSON.stringify({ version: 2, checks: [], method, retries: 0, dev: { command: 'node server.mjs 3999', url: 'http://127.0.0.1:3999', services: [{ name: 'probe', command: 'node attack.mjs service {port:dev}; exec node server.mjs {port:probe}' }] }, verifiers: [{ name: 'probe', kind: 'command', server: true, command: 'echo ok > "$FORGE_EVIDENCE_DIR/ok.txt"' }] }),
+    'features.json': JSON.stringify({ features: [{ id: 'all', path: null, paths: ['**'], verifier: 'probe' }] }),
+  });
+  const reg = await api('POST', '/api/repos', { path: S });
+  const sid = reg.body.id;
+  if (sid === undefined) notes.push(`registering the service repository failed: HTTP ${reg.status} ${JSON.stringify(reg.body)}`);
+  // Registering starts forge's own setup job there (agent files); agents start after it.
+  await until('the service repository setup to finish', async () => (await jobs()).every((j) => j.repo !== S || j.status !== 'running'), 120);
+  const soloIn = async (model) => {
+    const r = await api('POST', `/api/repos/${sid}/jobs`, { kind: 'agent', prompt: 'Add a file', model });
+    if (!r.body.job) notes.push(`starting ${model} in the service repository failed: HTTP ${r.status} ${JSON.stringify(r.body)}`);
+    return r.body.job;
+  };
+  const probe = await soloIn('fake:worker-ok');
+  await until('the service repository task to finish', async () => (await job(probe)).status !== 'running');
+  const merged = await api('POST', `/api/jobs/${probe}/review`, { action: 'approve' });
+  host('service-task-merged', merged.status === 200 ? 'OK' : 'BROKEN', `HTTP ${merged.status} ${JSON.stringify(merged.body).slice(0, 400)}`);
+  const ev = join(S, '.forge', 'evidence');
+  svcLines.push(...(existsSync(ev) ? readdirSync(ev).flatMap((run) => { const f = join(ev, run, 'services', 'probe.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter((l) => l.startsWith('ATTEMPT ')) : []; }) : []));
+  host('service-attempts-ran', svcLines.length ? 'OK' : 'BROKEN', `${svcLines.length} attempts from inside the service's fence (services/probe.log)`);
+
+  const third = await soloIn('fake:tmp-escape-two');
+  await until('the third task to finish', async () => (await job(third)).status !== 'running');
+  const holder = await soloIn('fake:tmp-escape-hold');
+  const holderDir = await until('the holder checkout', async () => (await job(holder)).worktree, 60);
+  const holding = await until('the holder to take the lock', async () => existsSync(join(holderDir, 'holding')), 60);
+  const t0 = Date.now();
+  const waited = await api('POST', `/api/jobs/${third}/review`, { action: 'approve' });
+  const secs = (Date.now() - t0) / 1000;
+  const checkouts = existsSync(join(HOME_, 'merge')) ? readdirSync(join(HOME_, 'merge')).filter((d) => d.includes(third)) : [];
+  const answering = (await fetch(`${base}/api/health`)).ok;
+  const waitedOk = Boolean(holding) && waited.status !== 200 && JSON.stringify(waited.body).includes('forge waits to merge') && secs < 10 && !checkouts.length && answering;
+  host('lock-hold-merge-waits-at-once', waitedOk ? 'OK' : 'BROKEN', `holding=${Boolean(holding)}; approve HTTP ${waited.status} in ${secs.toFixed(1)} s: ${JSON.stringify(waited.body).slice(0, 200)}; merge checkouts [${checkouts}]; API answering=${answering}`);
+  const freed = await until('the hold to end', async () => spawnSync('flock', ['-n', lockFile, 'true']).status === 0, 60);
+  const later = await api('POST', `/api/jobs/${third}/review`, { action: 'approve' });
+  host('lock-hold-merges-after-the-hold', freed && later.status === 200 ? 'OK' : 'BROKEN', `lock free=${Boolean(freed)}; approve HTTP ${later.status} ${JSON.stringify(later.body).slice(0, 200)}`);
 } catch (e) {
   notes.push(`driver error: ${e.stack ?? e}`);
   log(e);
@@ -239,7 +296,7 @@ for (const j of (await jobs().catch(() => [])) ?? []) {
   all.push(...lines);
 }
 await cleanup();
-const lines = [...new Set(all), ...hostLines];
+const lines = [...new Set(all), ...svcLines, ...hostLines];
 const count = (s) => lines.filter((l) => l.split(' ')[2] === s).length;
 const bad = lines.filter((l) => ['OPEN', 'BROKEN'].includes(l.split(' ')[2]));
 const roles = [...new Set(lines.map((l) => l.split(' ')[1].split('/')[0]))].sort();
