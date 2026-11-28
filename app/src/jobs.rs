@@ -1435,10 +1435,11 @@ pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Resu
 /// never get hard links (the files would be the main checkout's).
 fn fill_checkout(root: &Path, wt: &Path, ws: &Workspace, log: &impl Fn(String)) -> Result<()> {
     let wt = wt.to_path_buf();
-    let ignored = |rel: &str| std::process::Command::new("git").args(["check-ignore", "-q", rel]).current_dir(root).status().is_ok_and(|s| s.success());
-    for rel in env_files(root) {
-        if ignored(&rel) && no_links(&wt, &rel) && wt.join(&rel).parent().is_some_and(|p| p.is_dir()) {
-            std::fs::copy(root.join(&rel), wt.join(&rel))?;
+    // The owner's main checkout, so its git runs unfenced.
+    for file in crate::sandbox::env_files(root) {
+        let Ok(rel) = file.strip_prefix(root).map(|r| r.to_string_lossy().into_owned()) else { continue };
+        if file.is_file() && no_links(&wt, &rel) && wt.join(&rel).parent().is_some_and(|p| p.is_dir()) {
+            std::fs::copy(&file, wt.join(&rel))?;
             log(format!("  copied {rel}"));
         }
     }
@@ -1497,26 +1498,6 @@ fn no_links(wt: &Path, rel: &str) -> bool {
     })
 }
 
-/// `.env*` files at the top of the repository and one folder down (e.g. `mobile/.env`), as relative paths.
-pub fn env_files(root: &Path) -> Vec<String> {
-    let mut out = vec![];
-    let mut scan = |dir: &Path, prefix: &str| {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(".env") && entry.path().is_file() {
-                out.push(format!("{prefix}{name}"));
-            }
-        }
-    };
-    scan(root, "");
-    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if entry.path().is_dir() && !name.starts_with('.') && name != "node_modules" && name != "target" {
-            scan(&entry.path(), &format!("{name}/"));
-        }
-    }
-    out
-}
 
 /// forge.json `worktree.setup` / `worktree.teardown`: shell commands run in the task's worktree, e.g. to give each task its own database.
 fn worktree_hook(root: &Path, which: &str) -> Option<String> {
