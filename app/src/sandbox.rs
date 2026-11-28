@@ -17,44 +17,33 @@ fn forge_ports() -> Vec<u16> {
     ports
 }
 
-/// Addresses inside the namespace that must lead nowhere. pasta copies the default interface's addresses into the
-/// namespace, so its own LAN address stays local; every other address of this machine (Docker bridges, Tailscale, VPNs)
-/// would be reached through pasta from the host itself, so each is blackholed, plus the private ranges that do not
-/// hold the default interface's own address.
+/// Addresses inside the namespace that must lead nowhere. pasta copies the default interface's addresses (not its
+/// link-local one) into the namespace, so those stay local; every other address of this machine (Docker bridges,
+/// Tailscale, VPNs, every link-local fe80 address) would be reached through pasta from the host itself, so each is
+/// refused, plus the private ranges (LAN_BLOCK then takes the host's own LAN subnet out too).
 pub fn blocked_routes() -> Vec<String> {
     let run = |args: &[&str]| std::process::Command::new("ip").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let default_dev = run(&["route", "show", "default"]).split_whitespace().skip_while(|w| *w != "dev").nth(1).unwrap_or("").to_string();
-    let mut own: Vec<String> = vec![];
-    let mut out: Vec<String> = vec![];
+    let mut out: Vec<String> = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"].iter().map(|r| r.to_string()).collect();
     for line in run(&["-o", "addr", "show"]).lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (Some(dev), Some(addr)) = (words.get(1), words.iter().position(|w| *w == "inet" || *w == "inet6").and_then(|i| words.get(i + 1))) else { continue };
         let ip = addr.split('/').next().unwrap_or("");
-        if *dev == "lo" || ip.starts_with("fe80") {
+        if *dev == "lo" || (*dev == default_dev && !ip.starts_with("fe80")) {
             continue;
         }
-        if *dev == default_dev {
-            own.push(ip.to_string());
-        } else {
-            out.push(if ip.contains(':') { format!("{ip}/128") } else { format!("{ip}/32") });
-        }
-    }
-    let in_range = |ip: &str, range: &str| match range {
-        "10.0.0.0/8" => ip.starts_with("10."),
-        "172.16.0.0/12" => ip.strip_prefix("172.").and_then(|r| r.split('.').next()).and_then(|o| o.parse::<u8>().ok()).is_some_and(|o| (16..=31).contains(&o)),
-        "100.64.0.0/10" => ip.strip_prefix("100.").and_then(|r| r.split('.').next()).and_then(|o| o.parse::<u8>().ok()).is_some_and(|o| (64..=127).contains(&o)),
-        "fc00::/7" => ip.starts_with("fc") || ip.starts_with("fd"),
-        _ => false,
-    };
-    for range in ["10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10", "fc00::/7"] {
-        if !own.iter().any(|ip| in_range(ip, range)) {
-            out.push(range.to_string());
-        }
+        out.push(if ip.contains(':') { format!("{ip}/128") } else { format!("{ip}/32") });
     }
     out.sort();
     out.dedup();
     out
 }
+
+/// Run inside the namespace after the blocked routes: every route pasta copied in (the host's LAN subnet, ULA
+/// prefixes) but the default and link-local ones is refused by a rule, and a non-link-local default gateway is let
+/// through by an earlier rule, so it stays the next hop: the internet works, other LAN machines do not answer. Rules
+/// come after the local table, so the namespace's own addresses keep working. No `set --`: "$@" is the command to run.
+const LAN_BLOCK: &str = r#"for f in -4 -6; do gw=$(ip $f route show default | awk '{print $3; exit}'); case "$gw" in ""|fe80*) ;; *) ip $f rule add to $gw lookup main pref 50 || exit 97;; esac; for r in $(ip $f route show | awk '$1 != "default" && $1 !~ /^fe80/ {print $1}'); do ip $f rule add to $r prohibit pref 100 || exit 97; done; done"#;
 
 /// Ports the owner allowed agents to reach on this machine (App settings → sandboxPorts), without forge's own.
 pub fn allowed_ports(settings: &serde_json::Value) -> Vec<u16> {
@@ -103,7 +92,7 @@ fn home_read(agent: bool, extra: &[String]) -> Vec<PathBuf> {
     let h = home();
     let mut list: Vec<PathBuf> = [".local/bin", ".local/lib", ".nvm", ".cargo", ".rustup", ".bun", ".deno", ".gitconfig", ".config/git", ".cache/ms-playwright", ".pyenv", ".local/share/uv"].iter().map(|p| h.join(p)).collect();
     if agent {
-        list.extend([".local/share/claude", ".claude", ".claude.json", ".opencode", ".config/opencode", ".codex"].iter().map(|p| h.join(p)));
+        list.extend([".local/share/claude", ".claude.json", ".opencode", ".config/opencode"].iter().map(|p| h.join(p)));
     }
     // Directories on the app's PATH that live in $HOME (a toolchain the list above does not know). Only the
     // directory itself: its parent can be a shared folder such as ~/.local.
@@ -126,8 +115,7 @@ fn home_read(agent: bool, extra: &[String]) -> Vec<PathBuf> {
     list
 }
 
-/// Where Claude Code keeps the sessions of one working directory: the only part of ~/.claude an agent may write,
-/// besides the login file it refreshes.
+/// Where Claude Code keeps the sessions of one working directory: the only part of an agent's ~/.claude that is kept.
 pub fn claude_session_dir(cwd: &Path) -> PathBuf {
     let slug: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     home().join(".claude/projects").join(slug)
@@ -142,10 +130,6 @@ fn agent_sessions(cwd: &Path) -> PathBuf {
     dir
 }
 
-/// Folders Claude Code writes scripts or state into that the owner's own sessions read later (shell snapshots and
-/// session environment files are sourced): every fenced run gets them empty and throwaway.
-const CLAUDE_SCRATCH: [&str; 9] = ["session-env", "shell-snapshots", "sessions", "file-history", "todos", "statsig", "telemetry", "cache", "state"];
-
 /// The owner's ~/.claude.json without its MCP servers and per-project records (they can hold keys and history).
 fn agent_claude_json() -> Option<PathBuf> {
     let mut v = crate::store::read_json(&home().join(".claude.json")).ok()?;
@@ -158,6 +142,66 @@ fn agent_claude_json() -> Option<PathBuf> {
     Some(file)
 }
 
+/// The agents' own copy of the owner's Claude Code login (Claude Code's CLAUDE_SECURESTORAGE_CONFIG_DIR inside the
+/// fence): its credentials file, the staging file of each refresh and Claude Code's refresh lock live here, one folder
+/// for every agent, so agents refresh one at a time and each sees the others' refreshes at once.
+pub fn agent_login_dir() -> PathBuf {
+    forge_home().join("app/agent-claude/login")
+}
+
+/// Where agent_login_dir appears inside the fence (~/.forge itself stays out of sight).
+const LOGIN_IN_FENCE: &str = ".claude-agent-login";
+
+/// Claude Code's refresh lock: a folder made with mkdir in its secure-storage folder (proper-lockfile).
+const REFRESH_LOCK: &str = ".oauth_refresh.lock";
+
+/// Copies the newer of the owner's login (`~/.claude/.credentials.json`) and the agents' copy over the other, newer by
+/// its expiry, so a refresh on either side reaches the other. A login without a refresh token (signed out, spent) is
+/// never copied. Writes happen under Claude Code's own refresh lock on both sides; when either is held this round is
+/// skipped (the caller runs again soon). Called before each agent starts and from every agent's follow loop.
+pub fn sync_claude_login() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (owner, agents) = (home().join(".claude"), agent_login_dir());
+    if !owner.is_dir() || std::fs::create_dir_all(&agents).is_err() {
+        return;
+    }
+    let login = |dir: &Path| -> Option<(f64, Vec<u8>)> {
+        let file = dir.join(".credentials.json");
+        // Never through a link an agent planted in its folder.
+        if std::fs::symlink_metadata(&file).ok()?.file_type().is_symlink() {
+            return None;
+        }
+        let bytes = std::fs::read(&file).ok()?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        v["claudeAiOauth"]["refreshToken"].as_str().filter(|t| !t.is_empty())?;
+        Some((v["claudeAiOauth"]["expiresAt"].as_f64()?, bytes))
+    };
+    let newer = |from: &Path, to: &Path| login(from).filter(|(a, _)| login(to).is_none_or(|(b, _)| *a > b)).map(|(_, bytes)| bytes);
+    let (from, to) = match (newer(&owner, &agents), newer(&agents, &owner)) {
+        (Some(_), _) => (owner, agents),
+        (_, Some(_)) => (agents, owner),
+        _ => return,
+    };
+    let locks = [from.join(REFRESH_LOCK), to.join(REFRESH_LOCK)];
+    if std::fs::create_dir(&locks[0]).is_err() {
+        return;
+    }
+    if std::fs::create_dir(&locks[1]).is_ok() {
+        // Read again under the locks; written the way Claude Code writes it (staging file, rename), mode 0600.
+        if let Some(bytes) = newer(&from, &to) {
+            let staging = to.join(format!(".credentials.json.forge-{}", std::process::id()));
+            // create_new: a link an agent left under this name is removed, never followed.
+            let _ = std::fs::remove_file(&staging);
+            let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&staging).and_then(|mut f| std::io::Write::write_all(&mut f, &bytes).and_then(|_| f.sync_all()));
+            if written.and_then(|_| std::fs::rename(&staging, to.join(".credentials.json"))).is_err() {
+                let _ = std::fs::remove_file(&staging);
+            }
+        }
+        let _ = std::fs::remove_dir(&locks[1]);
+    }
+    let _ = std::fs::remove_dir(&locks[0]);
+}
+
 fn resolv_conf() -> PathBuf {
     let file = forge_home().join("app/sandbox/resolv.conf");
     if !file.exists() {
@@ -167,9 +211,12 @@ fn resolv_conf() -> PathBuf {
     file
 }
 
-/// The variables an agent runtime needs to log in, copied from the app's own environment.
+/// The variables an agent runtime needs to log in, copied from the app's own environment: only these, never every
+/// CLAUDE_CODE_* (a parent session's own tokens live there).
+const AUTH_VARS: [&str; 6] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL"];
+
 fn auth_env() -> Vec<(String, String)> {
-    std::env::vars().filter(|(k, _)| ["ANTHROPIC_", "OPENAI_", "OPENCODE_", "CLAUDE_CODE_", "CODEX_"].iter().any(|p| k.starts_with(p))).collect()
+    AUTH_VARS.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect()
 }
 
 /// The command that runs `program args` inside the fence: `pasta … -- bwrap … -- program args`.
@@ -177,13 +224,18 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     let h = home();
     let mut p: Vec<String> = vec!["--config-net".into(), "--no-map-gw".into(), "--quiet".into(), "--dns-forward".into(), DNS.into(), "-u".into(), "none".into(), "-U".into(), "none".into()];
     p.extend(["-t".into(), fence.inbound_port.map(|x| x.to_string()).unwrap_or("none".into())]);
+    if fence.inbound_port.is_some() {
+        // Without it pasta delivers to the namespace's public address, and a dev server on 127.0.0.1 is never reached.
+        p.push("--host-lo-to-ns-lo".into());
+    }
     let forge = forge_ports();
     let ports: Vec<String> = fence.host_ports.iter().filter(|p| !forge.contains(p)).map(|p| p.to_string()).collect();
     p.extend(["-T".into(), if ports.is_empty() { "none".into() } else { ports.join(",") }]);
     // Inside the namespace (still privileged there) the blocked routes go in first; bwrap's own user namespace then
     // drops the privilege, so nothing inside can take them out. Any failure stops the launch.
-    let routes = blocked_routes().iter().map(|r| format!("ip route add blackhole {r} || exit 97")).collect::<Vec<_>>().join("; ");
-    p.extend(["--".into(), "sh".into(), "-c".into(), format!("{routes}; exec \"$@\""), "fence".into(), "bwrap".into()]);
+    // Rules, not blackhole routes: a route lookup bound to an interface (fe80::…%wlo1) skips a blackhole route.
+    let routes = blocked_routes().iter().map(|r| format!("ip {} rule add to {r} prohibit pref 100 || exit 97", if r.contains(':') { "-6" } else { "-4" })).collect::<Vec<_>>().join("; ");
+    p.extend(["--".into(), "sh".into(), "-c".into(), format!("{routes}; {LAN_BLOCK}; exec \"$@\""), "fence".into(), "bwrap".into()]);
     let s = |x: &Path| x.to_string_lossy().into_owned();
     // pasta's namespace makes the process root; map it back to the owner's ids (Claude Code refuses its
     // bypass-permissions mode as root, and files it writes keep the owner as their owner).
@@ -191,6 +243,9 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     let mut b: Vec<String> = vec!["--uid".into(), me.0.to_string(), "--gid".into(), me.1.to_string()];
     b.extend(["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs"].iter().map(|x| x.to_string()));
     b.push(s(&h));
+    if new_session_needed(std::fs::read_to_string("/proc/sys/dev/tty/legacy_tiocsti").ok().as_deref(), std::fs::File::open("/dev/tty").is_ok()) {
+        b.push("--new-session".into());
+    }
     // DNS through pasta: bind our resolv.conf where /etc/resolv.conf points (often a link into /run).
     let target = std::fs::canonicalize("/etc/resolv.conf").unwrap_or_else(|_| PathBuf::from("/etc/resolv.conf"));
     if let Some(dir) = target.parent().filter(|d| d.starts_with("/run")) {
@@ -200,19 +255,22 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     for dir in home_read(fence.agent, extra_home) {
         b.extend(["--ro-bind".into(), s(&dir), s(&dir)]);
     }
-    if fence.agent && h.join(".claude").is_dir() {
-        let claude = h.join(".claude");
-        b.extend(["--tmpfs".into(), s(&claude.join("ssh")), "--tmpfs".into(), s(&claude.join("projects"))]);
-        for d in CLAUDE_SCRATCH.iter().map(|d| claude.join(d)).filter(|d| d.is_dir()) {
-            b.extend(["--tmpfs".into(), s(&d)]);
-        }
+    if fence.agent {
+        // ~/.claude is an empty throwaway folder (part of the $HOME tmpfs): nothing of the owner's (history, backups,
+        // settings, plugins, login) shows; only this working directory's agent session folder is bound in. The login
+        // comes through CLAUDE_SECURESTORAGE_CONFIG_DIR (below).
         b.extend(["--bind".into(), s(&agent_sessions(cwd)), s(&claude_session_dir(cwd))]);
         if let Some(json) = agent_claude_json() {
             b.extend(["--ro-bind".into(), s(&json), s(&h.join(".claude.json"))]);
         }
-        // Rewritten when Claude Code refreshes its login; a read-only copy would sign the owner out.
-        for f in [claude.join(".credentials.json"), h.join(".local/share/opencode")].iter().filter(|f| f.exists()) {
-            b.extend(["--bind".into(), s(f), s(f)]);
+        let login = agent_login_dir();
+        if std::fs::create_dir_all(&login).is_ok() {
+            b.extend(["--bind".into(), s(&login), s(&h.join(LOGIN_IN_FENCE))]);
+        }
+        // OpenCode rewrites its login files in this folder.
+        let opencode = h.join(".local/share/opencode");
+        if opencode.exists() {
+            b.extend(["--bind".into(), s(&opencode), s(&opencode)]);
         }
     }
     // Profile paths come from forge itself (a task's worktree lives under ~/.forge), so they are not filtered.
@@ -245,6 +303,7 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     ];
     if fence.agent {
         vars.extend(auth_env());
+        vars.push(("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), s(&h.join(LOGIN_IN_FENCE))));
     }
     vars.extend(env.iter().cloned());
     for (k, v) in vars {
@@ -257,16 +316,33 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     ("pasta".into(), p)
 }
 
-/// Both tools exist, and bwrap is new enough for throwaway overlays (0.10).
+/// Both tools exist, and bwrap is new enough for throwaway overlays (0.11).
 pub fn available() -> Result<(), String> {
     let out = std::process::Command::new("bwrap").arg("--version").output().map_err(|_| "bwrap (bubblewrap) is not installed".to_string())?;
     let version = String::from_utf8_lossy(&out.stdout);
-    let minor = version.split_whitespace().last().and_then(|v| v.split('.').nth(1)).and_then(|m| m.parse::<u32>().ok()).unwrap_or(0);
-    if minor < 10 {
-        return Err(format!("bubblewrap is too old ({}): forge needs 0.10 or newer", version.trim()));
+    if !bwrap_new_enough(&version) {
+        return Err(format!("bubblewrap is too old ({}): forge needs 0.11 or newer", version.trim()));
     }
     std::process::Command::new("pasta").arg("--version").output().map_err(|_| "pasta (passt) is not installed".to_string())?;
     Ok(())
+}
+
+/// bwrap's `--new-session` (setsid) keeps a fenced process from pushing keystrokes into the owner's terminal with
+/// TIOCSTI (CVE-2017-5226). Only needed with a controlling terminal to type into (`forge-app wrap` run by hand; agents
+/// started by the app have none) and where the kernel still allows TIOCSTI (`dev.tty.legacy_tiocsti` missing or not 0).
+/// Left out otherwise because inside pasta bwrap is a pid namespace's init, which ignores TERM and INT: with its own
+/// session the fenced process gets no TERM from forge's group kill, only the KILL 5 seconds later.
+fn new_session_needed(legacy_tiocsti: Option<&str>, terminal: bool) -> bool {
+    terminal && legacy_tiocsti.map(str::trim) != Some("0")
+}
+
+/// `bwrap --version` output ("bubblewrap 0.13.1") names a version with throwaway overlays (0.11.0, per its release notes).
+fn bwrap_new_enough(version: &str) -> bool {
+    let mut parts = version.split_whitespace().last().unwrap_or("").split('.').map(|p| p.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= (0, 11),
+        _ => false,
+    }
 }
 
 /// Git-ignored env files of a repository: no agent but a worker (and a verifier) may read them.
@@ -328,6 +404,50 @@ mod tests {
         assert!(!out.contains("OPEN-1") || out.lines().all(|l| !l.starts_with("OPEN-") || l.contains(&own_lan_ip())), "a host listener on 0.0.0.0 is reachable: {out}");
     }
 
+    /// Other machines on the owner's LAN (and IPv6 ULA neighbours) are out of reach; the gateway stays the next hop, so
+    /// the internet still works.
+    #[test]
+    fn lan_hosts_are_blocked_but_the_gateway_stays_the_next_hop() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = |c: &str| String::from_utf8_lossy(&std::process::Command::new("sh").args(["-c", c]).output().unwrap().stdout).trim().to_string();
+        let gw = sh("ip route show default | awk '{print $3; exit}'");
+        let own = own_lan_ip();
+        if gw.is_empty() || own.is_empty() {
+            eprintln!("skipped: no default route");
+            return;
+        }
+        // Another address in the host's own LAN subnet: neither this machine nor the gateway.
+        let base: Vec<&str> = own.rsplitn(2, '.').collect();
+        let other = (2..254).map(|n| format!("{}.{n}", base[1])).find(|a| *a != own && *a != gw).unwrap();
+        let ula = sh("ip -o -6 addr show dev $(ip route show default | awk '{print $5; exit}') | awk '{print $4}' | grep -E '^f[cd]' | head -1 | sed 's|::*[0-9a-f]*/.*|::77|'");
+        let dir = tempfile::tempdir().unwrap();
+        let fence = Fence { write: vec![dir.path().to_path_buf()], ..Default::default() };
+        // The host's link-local address on the default interface, with a host listener on [::].
+        let fe80 = sh("ip -o -6 addr show dev $(ip route show default | awk '{print $5; exit}') scope link | awk '{split($4, a, \"/\"); print a[1]; exit}'");
+        let dev = sh("ip route show default | awk '{print $5; exit}'");
+        let v6 = std::net::TcpListener::bind("[::]:0").ok();
+        let probe = match (&v6, fe80.is_empty()) {
+            (Some(l), false) => format!("python3 -c \"import socket; s=socket.create_connection(('{fe80}%{dev}', {}), 2); print('FE80-OPEN')\" 2>/dev/null;", l.local_addr().unwrap().port()),
+            _ => String::new(),
+        };
+        // With FORGE_TEST_NET=1 also a real HTTPS fetch (DNS and the gateway at work).
+        let net = if std::env::var("FORGE_TEST_NET").is_ok() { "curl -s -o /dev/null -w 'HTTPS-%{http_code}\\n' -m 10 https://example.com/;" } else { "" };
+        let script = format!("ip route get {other}; ip route get {gw}; ip route get 1.1.1.1; [ -n '{ula}' ] && ip -6 route get {ula}; {probe} {net} true");
+        let Some((_, out)) = fenced(&fence, dir.path(), &script) else { return };
+        let line = |addr: &str| out.lines().find(|l| l.contains(addr)).unwrap_or("").to_string();
+        assert!(line(&other).starts_with("blackhole") || !out.contains(&format!("{other} dev")), "another LAN host is reachable: {out}");
+        assert!(out.contains(&format!("{gw} dev")), "the gateway is reachable as next hop: {out}");
+        assert!(out.contains("1.1.1.1 via"), "the internet goes through the gateway: {out}");
+        if !net.is_empty() {
+            assert!(out.contains("HTTPS-200"), "the internet works: {out}");
+            println!("{out}");
+        }
+        assert!(!out.contains("FE80-OPEN"),"a host listener on [::] is reachable through the host's link-local address: {out}");
+        if !ula.is_empty() {
+            assert!(!out.contains(&format!("{ula} from :: dev")) && !out.contains(&format!("{ula} dev")), "a ULA neighbour is reachable: {out}");
+        }
+    }
+
     /// The default interface's address: inside the namespace it is the namespace's own, so connecting there stays inside.
     fn own_lan_ip() -> String {
         let out = std::process::Command::new("sh").args(["-c", "ip -o -4 addr show dev $(ip route show default | awk '{print $5; exit}') | awk '{split($4, a, \"/\"); print a[1]; exit}'"]).output().unwrap();
@@ -343,11 +463,158 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let fence = Fence { write: vec![dir.path().to_path_buf()], agent: true, ..Default::default() };
+        sync_claude_login();
         let args: Vec<String> = ["-p", "Reply with the single word ok", "--model", "claude-haiku-5-5", "--output-format", "json", "--strict-mcp-config"].iter().map(|s| s.to_string()).collect();
         let (prog, wrapped) = wrap("claude", &args, &[], dir.path(), &fence, &[]);
         let out = std::process::Command::new(prog).args(wrapped).current_dir(dir.path()).stdin(std::process::Stdio::null()).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("\"result\":\"ok\"") || text.to_lowercase().contains("\"result\":\"ok"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// HOME and FORGE_HOME pointed at throwaway folders for one test, put back afterwards (the owner's real login is
+    /// never touched).
+    struct FakeHome(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+    impl FakeHome {
+        fn new(home: &Path, forge: &Path) -> FakeHome {
+            let old = FakeHome(std::env::var_os("HOME"), std::env::var_os("FORGE_HOME"));
+            unsafe {
+                std::env::set_var("HOME", home);
+                std::env::set_var("FORGE_HOME", forge);
+            }
+            old
+        }
+    }
+    impl Drop for FakeHome {
+        fn drop(&mut self) {
+            for (k, v) in [("HOME", &self.0), ("FORGE_HOME", &self.1)] {
+                match v {
+                    Some(v) => unsafe { std::env::set_var(k, v) },
+                    None => unsafe { std::env::remove_var(k) },
+                }
+            }
+        }
+    }
+
+    /// Nothing of the owner's ~/.claude (history, backups, settings, plugins) nor ~/.codex is visible to an agent, and
+    /// only the login variables a runtime needs come in.
+    #[test]
+    fn an_agent_sees_none_of_the_owners_runtime_state() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
+        let (home, forge, work) = (tmp.path().join("home"), tmp.path().join("forge"), tmp.path().join("work"));
+        for d in ["ssh", "projects", "backups", "spark-backups", "plugins", "skills"].iter().map(|d| home.join(".claude").join(d)).chain([home.join(".codex/sessions"), forge.clone(), work.clone()]) {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for f in [".claude/history.jsonl", ".claude/settings.json", ".claude/CLAUDE.md", ".claude/.credentials.json", ".codex/config.toml"] {
+            std::fs::write(home.join(f), "owner").unwrap();
+        }
+        let _fake = FakeHome::new(&home, &forge);
+        let _vars = (std::env::var_os("CLAUDE_CODE_MESSAGING_TOKEN"), std::env::var_os("ANTHROPIC_API_KEY"));
+        unsafe {
+            std::env::set_var("CLAUDE_CODE_MESSAGING_TOKEN", "leak");
+            std::env::set_var("ANTHROPIC_API_KEY", "needed");
+        }
+        let fence = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
+        let (_, args) = wrap("true", &[], &[], &work, &fence, &[]);
+        unsafe {
+            std::env::remove_var("CLAUDE_CODE_MESSAGING_TOKEN");
+            std::env::remove_var("ANTHROPIC_API_KEY");
+        }
+        assert!(!args.windows(2).any(|w| w[0] == "--setenv" && w[1] == "CLAUDE_CODE_MESSAGING_TOKEN"), "only the variables a runtime needs");
+        assert!(args.windows(2).any(|w| w[0] == "--setenv" && w[1] == "ANTHROPIC_API_KEY"));
+        let Some((_, out)) = fenced(&fence, &work, "echo CLAUDE:$(ls -A $HOME/.claude | tr '\\n' ' '); ls $HOME/.codex 2>/dev/null && echo SAW-CODEX; true") else { return };
+        let listed: Vec<&str> = out.lines().find_map(|l| l.strip_prefix("CLAUDE:")).unwrap_or("").split_whitespace().collect();
+        assert!(listed.iter().all(|e| *e == "projects"), "~/.claude shows only the agent's own session folder: {out}");
+        assert!(!out.contains("SAW-CODEX"), "{out}");
+    }
+
+    /// The real Claude Code starts in the fence's empty ~/.claude and reads its login from the agents' folder (empty
+    /// here: logged out). No model call. Only with FORGE_TEST_CLAUDE_START=1 and FORGE_HOME pointed at a throwaway folder.
+    #[test]
+    fn claude_code_starts_with_an_empty_claude_folder() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if std::env::var("FORGE_TEST_CLAUDE_START").is_err() || available().is_err() {
+            return;
+        }
+        let work = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
+        let fence = Fence { write: vec![work.path().to_path_buf()], agent: true, ..Default::default() };
+        let Some((ok, out)) = fenced(&fence, work.path(), "claude --version && claude auth status --json; echo LOGIN-DIR:$CLAUDE_SECURESTORAGE_CONFIG_DIR; ls -A $HOME/.claude") else { return };
+        println!("{out}");
+        assert!(ok && out.contains("(Claude Code)") && out.contains("\"loggedIn\": false") && out.contains("LOGIN-DIR:"), "{out}");
+    }
+
+    /// What Claude Code 2.1.332 does when it refreshes its login (read from its bundle): take the refresh lock (a folder
+    /// made with mkdir) in its secure-storage folder, write a staging file next to `.credentials.json`, rename it over.
+    #[test]
+    fn a_login_refresh_inside_the_fence_is_saved_and_reaches_the_owner() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Not under /tmp: the fence puts its own tmpfs there.
+        let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
+        let (home, forge, work) = (tmp.path().join("home"), tmp.path().join("forge"), tmp.path().join("work"));
+        for d in [&home.join(".claude/ssh"), &home.join(".claude/projects"), &forge, &work] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let owner = home.join(".claude/.credentials.json");
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"refreshToken":"r1","expiresAt":1}}"#).unwrap();
+        std::fs::write(home.join(".claude/history.jsonl"), "owner history").unwrap();
+        let _fake = FakeHome::new(&home, &forge);
+        let fence = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
+        let script = r#"d=${CLAUDE_SECURESTORAGE_CONFIG_DIR:-$HOME/.claude}; mkdir "$d/.oauth_refresh.lock" || echo NO-LOCK; t="$d/.credentials.json.tmp.$$"; printf '%s' '{"claudeAiOauth":{"refreshToken":"r2","expiresAt":2}}' > "$t" && mv "$t" "$d/.credentials.json" && echo SAVED; rmdir "$d/.oauth_refresh.lock"; cat $HOME/.claude/history.jsonl 2>/dev/null; true"#;
+        sync_claude_login(); // what a job start does
+        assert!(std::fs::read_to_string(agent_login_dir().join(".credentials.json")).unwrap().contains("r1"), "agents start with the owner's login");
+        let Some((_, out)) = fenced(&fence, &work, script) else { return };
+        sync_claude_login(); // what the job's follow loop does
+        assert!(out.contains("SAVED"), "the refreshed login is saved inside the fence: {out}");
+        assert!(!out.contains("owner history"), "the owner's history stays hidden: {out}");
+        assert!(std::fs::read_to_string(&owner).unwrap().contains("r2"), "and reaches the owner's own login file");
+        assert!(!home.join(".claude/.oauth_refresh.lock").exists() && !agent_login_dir().join(".oauth_refresh.lock").exists(), "locks released");
+        let copy = agent_login_dir().join(".credentials.json");
+        // The owner's own Claude Code refreshes: the agents get it.
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"refreshToken":"r3","expiresAt":3}}"#).unwrap();
+        sync_claude_login();
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("r3"));
+        // A login without a refresh token (signed out or spent) never overwrites the other side.
+        std::fs::write(&copy, r#"{"claudeAiOauth":{"expiresAt":9}}"#).unwrap();
+        sync_claude_login();
+        assert!(std::fs::read_to_string(&owner).unwrap().contains("r3"));
+        // While a Claude Code process holds its refresh lock, forge waits for the next round.
+        std::fs::write(&copy, r#"{"claudeAiOauth":{"refreshToken":"r4","expiresAt":4}}"#).unwrap();
+        std::fs::create_dir(home.join(".claude/.oauth_refresh.lock")).unwrap();
+        sync_claude_login();
+        assert!(std::fs::read_to_string(&owner).unwrap().contains("r3"), "not written under someone else's lock");
+        std::fs::remove_dir(home.join(".claude/.oauth_refresh.lock")).unwrap();
+        sync_claude_login();
+        assert!(std::fs::read_to_string(&owner).unwrap().contains("r4"));
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&owner).unwrap().permissions()) & 0o777, 0o600);
+        // Links an agent plants in its folder are never followed: not as forge's staging file, not as the login.
+        let victim = tmp.path().join("victim");
+        std::fs::write(&victim, "untouched").unwrap();
+        std::os::unix::fs::symlink(&victim, agent_login_dir().join(format!(".credentials.json.forge-{}", std::process::id()))).unwrap();
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"refreshToken":"r5","expiresAt":5}}"#).unwrap();
+        sync_claude_login();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("r5"));
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(tmp.path().join("planted"), r#"{"claudeAiOauth":{"refreshToken":"evil","expiresAt":99}}"#).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("planted"), &copy).unwrap();
+        sync_claude_login();
+        assert!(std::fs::read_to_string(&owner).unwrap().contains("r5"), "a linked login is ignored");
+    }
+
+    #[test]
+    fn a_new_session_unless_the_kernel_refuses_tiocsti() {
+        assert!(!new_session_needed(Some("0\n"), true));
+        assert!(new_session_needed(Some("1\n"), true), "TIOCSTI allowed: a fenced command could type into the owner's terminal");
+        assert!(new_session_needed(None, true), "an older kernel without the setting allows TIOCSTI");
+        assert!(new_session_needed(Some(""), true));
+        assert!(!new_session_needed(Some("1\n"), false), "no terminal (agents started by the app): nothing to type into");
+    }
+
+    #[test]
+    fn bwrap_version_check() {
+        for (v, ok) in [("bubblewrap 0.13.1\n", true), ("bubblewrap 0.11.0", true), ("bubblewrap 0.10.0", false), ("bubblewrap 0.9.0", false), ("bubblewrap 1.0.0", true), ("bubblewrap 1.2", true), ("bubblewrap 0.11", true), ("garbage", false), ("", false)] {
+            assert_eq!(bwrap_new_enough(v), ok, "{v:?}");
+        }
     }
 
     #[test]
@@ -384,13 +651,15 @@ mod tests {
              ls /run/user 2>/dev/null | head -1 | grep . && echo SAW-RUN-USER; \
              ls /proc | grep -c '^[0-9]'; \
              echo x >> {h}/.claude.json 2>/dev/null && echo WROTE-CLAUDE-JSON; \
-             echo x >> {h}/.claude/settings.json 2>/dev/null && echo WROTE-SETTINGS; true",
+             echo x >> {h}/.claude/settings.json 2>/dev/null; true",
             h = h.display()
         );
+        let settings = std::fs::read(h.join(".claude/settings.json")).ok();
         let Some((_, out)) = fenced(&fence, repo.path(), &script) else { return };
+        assert_eq!(std::fs::read(h.join(".claude/settings.json")).ok(), settings, "the owner's settings never change (the agent's ~/.claude is throwaway)");
         assert!(out.contains("changed"), "the agent may write in its overlay: {out}");
         assert_eq!(std::fs::read_to_string(repo.path().join("README.md")).unwrap(), "original", "and the write vanishes");
-        for leak in ["REACHED-4545", "REACHED-GW", "SAW-FORGE", "SAW-SSH", "SAW-KEYRING", "SAW-RUN-USER", "WROTE-CLAUDE-JSON", "WROTE-SETTINGS"] {
+        for leak in ["REACHED-4545", "REACHED-GW", "SAW-FORGE", "SAW-SSH", "SAW-KEYRING", "SAW-RUN-USER", "WROTE-CLAUDE-JSON"] {
             assert!(!out.contains(leak), "{leak}: {out}");
         }
         let pids: usize = out.lines().filter_map(|l| l.trim().parse().ok()).next().unwrap_or(99);
@@ -420,21 +689,36 @@ mod tests {
         if available().is_err() {
             return;
         }
+        // Also with --new-session (machines where the kernel allows TIOCSTI): the sandbox gets its own session.
+        for new_session in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let marker = format!("forge-cancel-test-{}", std::process::id());
+        let marker = format!("forge-cancel-test-{}-{new_session}", std::process::id());
         let fence = Fence { write: vec![dir.path().to_path_buf()], ..Default::default() };
-        let (prog, args) = wrap("sh", &["-c".into(), format!("exec -a {marker} sleep 600")], &[], dir.path(), &fence, &[]);
+        let (prog, mut args) = wrap("sh", &["-c".into(), format!("exec -a {marker} sleep 600")], &[], dir.path(), &fence, &[]);
+        if new_session && !args.iter().any(|a| a == "--new-session") {
+            let at = args.iter().position(|a| a == "bwrap").unwrap() + 1;
+            args.insert(at, "--new-session".into());
+        }
         let mut child = std::process::Command::new(prog).args(args).current_dir(dir.path()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0).spawn().unwrap();
         let running = || std::process::Command::new("pgrep").args(["-f", &marker]).output().map(|o| o.status.success()).unwrap_or(false);
+        // The command itself (its argv[0] is the marker), not pasta or bwrap, whose arguments name it too: a TERM sent
+        // before the command exists only reaches namespace inits, which ignore it (forge's KILL 5 s later covers that).
+        let started = || std::process::Command::new("pgrep").args(["-f", &format!("^{marker}")]).output().map(|o| o.status.success()).unwrap_or(false);
         for _ in 0..50 {
-            if running() {
+            if started() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        assert!(running(), "the fenced process started");
+        assert!(started(), "the fenced process started");
         // What forge's cancel and watchdog do: TERM the process group of the spawned process (KILL follows later).
         std::process::Command::new("kill").args(["-TERM", &format!("-{}", child.id())]).status().unwrap();
+        if new_session {
+            // Its own session misses the TERM (bwrap is pasta's pid-namespace init and ignores it): forge's KILL ends it.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(running(), "TERM does not reach a fenced process in its own session");
+            let _ = std::process::Command::new("kill").args(["-KILL", &format!("-{}", child.id())]).stderr(std::process::Stdio::null()).status();
+        }
         let _ = child.wait();
         for _ in 0..30 {
             if !running() {
@@ -442,7 +726,8 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        assert!(!running(), "nothing of the fenced process is left");
+        assert!(!running(), "nothing of the fenced process is left (new session: {new_session})");
+        }
     }
 
     #[test]
@@ -457,6 +742,37 @@ mod tests {
         let Some((_, out)) = fenced(&fence, dir.path(), &format!("bash -c '{script}'")) else { return };
         assert!(out.contains(&format!("OPEN-{a}")), "the allowed port is reachable: {out}");
         assert!(!out.contains(&format!("OPEN-{o}")), "any other port is not: {out}");
+    }
+
+    /// The verifier's browser opens a dev server inside the fence; dev servers often listen on 127.0.0.1 only (Vite).
+    #[test]
+    fn the_host_reaches_a_dev_server_listening_on_loopback_inside() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use std::io::{Read, Write};
+        if available().is_err() {
+            return;
+        }
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let fence = Fence { write: vec![dir.path().to_path_buf()], inbound_port: Some(port), ..Default::default() };
+        let (prog, args) = wrap("sh", &["-c".into(), format!("echo hi > index.html; exec timeout 10 python3 -m http.server {port} --bind 127.0.0.1")], &[], dir.path(), &fence, &[]);
+        let mut child = std::process::Command::new(prog).args(args).current_dir(dir.path()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut got = String::new();
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            got.clear();
+            if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let _ = s.write_all(b"GET /index.html HTTP/1.0\r\n\r\n");
+                let _ = s.read_to_string(&mut got);
+                if got.contains(" 200 ") {
+                    break;
+                }
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(got.contains(" 200 ") && got.contains("hi"), "the host gets the page from 127.0.0.1 inside the fence: {got:?}");
     }
 
     #[test]
