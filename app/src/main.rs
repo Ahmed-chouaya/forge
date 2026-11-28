@@ -10,6 +10,8 @@ mod store;
 mod team;
 mod temper;
 mod tools;
+#[cfg(test)]
+mod prop_tests;
 
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Query, State};
