@@ -339,10 +339,17 @@ impl Jobs {
 
     pub fn load() -> SharedJobs {
         let jobs = Jobs::default();
+        let mut never_started = vec![];
         if let Ok(entries) = std::fs::read_dir(jobs_dir()) {
             for entry in entries.flatten() {
                 if let Ok(mut job) = read_json(&entry.path()).and_then(|v| serde_json::from_value::<Job>(v).map_err(Into::into)) {
-                    if job.status == Status::Running && !job.pid.is_some_and(pid_alive) && !log_path(&job.id, "out").exists() {
+                    if job.status == Status::Running && job.pid.is_none() {
+                        // forge died while it set this job up: not the agent's failure (a team redoes it, no try spent).
+                        job.status = Status::Cancelled;
+                        job.ended = Some(now_secs());
+                        job.lines.push("[forge-app restarted before this job's agent started]".into());
+                        never_started.push(job.id.clone());
+                    } else if job.status == Status::Running && !job.pid.is_some_and(pid_alive) && !log_path(&job.id, "out").exists() {
                         job.status = Status::Failed;
                         job.lines.push("[forge-app restarted while this job was running]".into());
                     }
@@ -351,6 +358,10 @@ impl Jobs {
             }
         }
         let jobs = Arc::new(jobs);
+        for id in &never_started {
+            jobs.persist(id);
+        }
+        crate::team::spare_cancelled(&never_started);
         let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running).cloned().collect();
         for job in resume {
             jobs.update(&job.id, |j| {
@@ -427,9 +438,9 @@ impl Jobs {
         }
     }
 
-    /// Every running agent job except the owner's own chat turns.
+    /// Every running agent job except the owner's own chat turns, including agents still being set up (no process yet).
     pub fn running_agents_except_owner_turns(&self) -> Vec<String> {
-        self.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running && j.agent && !(j.owner_turn && ["orchestrator", "lead-reply"].contains(&j.kind.as_str()))).map(|j| j.id.clone()).collect()
+        self.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running && (j.agent || j.pid.is_none()) && !(j.owner_turn && ["orchestrator", "lead-reply"].contains(&j.kind.as_str()))).map(|j| j.id.clone()).collect()
     }
 
     pub fn set_thread(&self, id: &str, thread: &str) {
@@ -481,7 +492,22 @@ impl Jobs {
     }
 
     pub fn cancel(&self, id: &str) -> Result<()> {
-        let pid = self.pids.lock().unwrap().get(id).copied().ok_or_else(|| anyhow!("job {id} is not running"))?;
+        let Some(pid) = self.pids.lock().unwrap().get(id).copied() else {
+            // Still being set up: it never launches (start_agent checks before spawning).
+            let mut found = false;
+            self.update(id, |j| {
+                if j.status == Status::Running && j.pid.is_none() {
+                    j.status = Status::Cancelled;
+                    j.ended = Some(now_secs());
+                    found = true;
+                }
+            });
+            if !found {
+                bail!("job {id} is not running");
+            }
+            self.persist(id);
+            return Ok(());
+        };
         unsafe_kill_group(pid);
         self.update(id, |j| j.status = Status::Cancelled);
         Ok(())
@@ -690,6 +716,19 @@ impl Jobs {
             if let Some((file, port)) = &tools {
                 fence.read.push(file.clone());
                 fence.host_ports.push(*port);
+            }
+            // Cancelled, or the owner stopped everything, while the clone was made: it never launches. A stopped team's
+            // job is spared, so the team redoes it after Start without counting a failure.
+            if me.job(&id).is_none_or(|j| j.status != Status::Running) {
+                return;
+            }
+            if stopped() && !spec.owner_turn {
+                crate::team::spare_cancelled(std::slice::from_ref(&id));
+                if me.cancel(&id).is_ok() {
+                    me.log(&id, format!("✗ {STOPPED} before this agent started"));
+                    me.persist(&id);
+                }
+                return;
             }
             if let Err(e) = me.spawn_process(&id, &ws, Launch { program, args, agent: true, fence: Some(fence) }, env) {
                 me.fail(&id, format!("{e:#}"));
@@ -1937,6 +1976,48 @@ mod tests {
         assert!(owner.is_ok(), "the owner's own chat turn still starts: {:?}", owner.err());
         set_stopped(false).unwrap();
         assert!(!stopped());
+    }
+
+    #[test]
+    fn stop_reaches_agents_still_being_set_up_and_a_restart_never_blames_them() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        unsafe { std::env::set_var("FORGE_TEST_RUNTIME", "1") };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        // A slow clone setup holds each job in "being set up": recorded, no process yet.
+        write_json(&root.join("forge.json"), &json!({ "worktree": { "fence": false, "setup": "sleep 2" } })).unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let spec = || AgentSpec { model: "fake:worker-ok".into(), ..Default::default() };
+        let cancelled = jobs.start_agent(&repo_s, "agent", "a", None, None, spec(), |_| String::new()).unwrap();
+        let waited = jobs.start_agent(&repo_s, "agent", "b", None, None, spec(), |_| String::new()).unwrap();
+        // Stop with cancel: both are listed; the first is cancelled while its clone is made.
+        set_stopped(true).unwrap();
+        let listed = jobs.running_agents_except_owner_turns();
+        assert!(listed.contains(&cancelled) && listed.contains(&waited), "{listed:?}");
+        jobs.cancel(&cancelled).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        set_stopped(false).unwrap();
+        for id in [&cancelled, &waited] {
+            let j = jobs.job(id).unwrap();
+            assert_eq!((j.status, j.pid), (Status::Cancelled, None), "{id} never launched after the stop");
+        }
+
+        // forge died while a job was being set up: after the restart it was cancelled by the restart, not failed.
+        let mut j = jobs.job(&waited).unwrap();
+        j.id = "1795660000001-agent".into();
+        j.status = Status::Running;
+        write_json(&jobs_dir().join(format!("{}.json", j.id)), &serde_json::to_value(&j).unwrap()).unwrap();
+        let again = Jobs::load();
+        assert_eq!(again.job(&j.id).unwrap().status, Status::Cancelled);
+        unsafe { std::env::remove_var("FORGE_TEST_RUNTIME") };
     }
 
     #[test]
