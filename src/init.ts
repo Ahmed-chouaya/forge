@@ -93,6 +93,24 @@ export function discoverFeatures(root: string, force = false): string {
   return fresh.length ? `features.json: ${fresh.length} features found (${fresh.filter((f) => f.skip).length} need an example path)` : "features.json: created empty; add the features agents must verify";
 }
 
+/** For a repo that already has forge.json: write only the agent files that are missing, never change existing ones. */
+export function initAgents(root: string): string[] {
+  // The owner forbids using forge on forge itself.
+  if (existsSync(join(root, "skill", "SKILL.md")) && has(root, "package.json") && readJson<{ name?: string }>(join(root, "package.json")).name === "forge") return ["this is the forge repository: nothing written"];
+  const log: string[] = [];
+  const skill = join(root, ".claude", "skills", "forge", "SKILL.md");
+  if (!existsSync(skill)) {
+    mkdirSync(join(root, ".claude", "skills", "forge"), { recursive: true });
+    writeFileSync(skill, readFileSync(skillFile, "utf8"));
+    log.push(".claude/skills/forge/SKILL.md: the forge method for agents");
+  }
+  if (!has(root, "AGENTS.md", "CLAUDE.md")) {
+    writeFileSync(join(root, "AGENTS.md"), AGENTS_SNIPPET);
+    log.push("AGENTS.md: forge section added");
+  }
+  return log;
+}
+
 export function init(root: string, opts: { preset?: string; installDeps: boolean }) {
   const log: string[] = [];
   if (existsSync(join(root, "forge.json"))) {

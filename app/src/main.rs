@@ -98,12 +98,18 @@ async fn add_repo(State(jobs): State<SharedJobs>, Json(body): Json<AddRepo>) -> 
         set_repos(&repos)?;
     }
     let id = repos.iter().position(|r| r == &top).unwrap();
-    let job = if PathBuf::from(&top).join("forge.json").exists() {
-        None
-    } else {
+    let root = PathBuf::from(&top);
+    let job = if !root.join("forge.json").exists() {
         let (prog, mut args) = forge_cli();
         args.push("init".into());
         Some(jobs.start(&top, "init", "Set up forge", prog, args, false, None, None, None)?)
+    } else if !root.join(".claude/skills/forge/SKILL.md").exists() {
+        // Already set up elsewhere: add only the missing agent files, the owner's forge.json and files stay as they are.
+        let (prog, mut args) = forge_cli();
+        args.extend(["init".into(), "--agents-only".into()]);
+        Some(jobs.start(&top, "init", "Add forge's agent files", prog, args, false, None, None, None)?)
+    } else {
+        None
     };
     Ok(Json(json!({ "id": id, "root": top, "job": job })))
 }

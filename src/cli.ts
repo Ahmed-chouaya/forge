@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { repoRoot, loadConfig } from "./config.ts";
 import { check, writeBaseline, addRuleToBaseline } from "./check.ts";
-import { init, discoverFeatures } from "./init.ts";
+import { init, initAgents, discoverFeatures } from "./init.ts";
 import { verify } from "./verify.ts";
 import { stats } from "./stats.ts";
 import { serveUi } from "./ui.ts";
@@ -15,6 +15,7 @@ import { applyPreset, listPresets } from "./presets.ts";
 const HELP = `forge: a quality environment for AI coding agents
 
   forge init [--preset name] [--no-install]  set up this repo from the tools it already uses (no opinions); optionally copy a preset
+  forge init --agents-only                   only add missing agent files (forge skill, AGENTS.md); changes nothing that exists
   forge preset list | apply <name>           optional starting points a team copies and then owns (e.g. ts-web-poteto, python-ruff)
   forge check [--only a,b] [--fast] [--json] run this repo's checks; recorded debt may only go down, anything new fails (--fast skips pass/fail checks)
   forge verify [ids...] [--changed [--base ref]] [--json]
@@ -48,6 +49,7 @@ async function main() {
     options: {
       preset: { type: "string" },
       "no-install": { type: "boolean", default: false },
+      "agents-only": { type: "boolean", default: false },
       fast: { type: "boolean", default: false },
       "no-typecheck": { type: "boolean", default: false },
       only: { type: "string" },
@@ -68,7 +70,7 @@ async function main() {
 
   switch (command) {
     case "init": {
-      for (const line of init(repoRoot(), { preset: values.preset, installDeps: !values["no-install"] })) console.log(`- ${line}`);
+      for (const line of values["agents-only"] ? initAgents(repoRoot()) : init(repoRoot(), { preset: values.preset, installDeps: !values["no-install"] })) console.log(`- ${line}`);
       console.log("\nNext: review forge.json (your checks, verifiers and method), commit it with features.json, .forge/ and the skill, then `forge check` and `forge verify`.");
       return;
     }
