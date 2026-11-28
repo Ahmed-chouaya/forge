@@ -2829,6 +2829,69 @@ mod tests {
         assert!(runs.contains(&format!("verify --changed {expect}")) && runs.contains(&format!("gate --merge {expect}")), "{runs}");
     }
 
+    /// T6: the team loop's merge and the owner's Approve for the same task at the same moment: merged once, verified
+    /// once, and the second never starts working in the main checkout while the first runs.
+    #[test]
+    fn the_team_loop_and_the_owners_approve_merge_a_task_once() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        init_main(root);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let ws = plan_worktree(&repo_s, "1795660454741-agent", "Raced work").unwrap();
+        create_worktree(&repo_s, &ws, |_| {}).unwrap();
+        let wt = PathBuf::from(ws.worktree.clone().unwrap());
+        std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
+        commit(&wt, &["-qam", "agent work"]);
+        let sha = crate::store::git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        let jobs = Jobs::default();
+        let id = jobs.insert("1795660454741-agent".into(), &repo_s, "agent", "Raced work", None, None, &ws);
+        jobs.update(&id, |j| {
+            j.team = true;
+            j.verified_sha = Some(sha.clone());
+        });
+        // forge's own verify takes a second, so the two merges overlap; each run of it is logged with start and end.
+        let log = home.path().join("cli.log");
+        let cli = home.path().join("forge-cli.sh");
+        std::fs::write(&cli, format!("#!/bin/sh\necho \"start $1\" >> {l}\nsleep 1\necho \"end $1\" >> {l}\nexit 0\n", l = log.display())).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&cli).status().unwrap();
+        unsafe { std::env::set_var("FORGE_CLI", &cli) };
+        let barrier = std::sync::Barrier::new(2);
+        let (team_loop, approve) = std::thread::scope(|s| {
+            let a = s.spawn(|| {
+                barrier.wait();
+                jobs.merge(&id, false, false)
+            });
+            let b = s.spawn(|| {
+                barrier.wait();
+                jobs.merge(&id, false, true)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        unsafe { std::env::remove_var("FORGE_CLI") };
+        let results = [team_loop, approve];
+        let merged: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        let refused: Vec<String> = results.iter().filter_map(|r| r.as_ref().err().map(|e| e.to_string())).collect();
+        assert_eq!(merged.len(), 1, "{merged:?} {refused:?}");
+        assert!(merged[0].contains("into main"), "{merged:?}");
+        assert!(refused[0].contains("already merged"), "{refused:?}");
+        let merges = crate::store::git(root, &["log", "--merges", "--format=%P", "main"]).unwrap_or_default();
+        assert_eq!(merges.lines().filter(|l| l.split(' ').nth(1) == Some(sha.as_str())).count(), 1, "merged once: {merges}");
+        let runs = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(runs, "start verify\nend verify\nstart gate\nend gate\n", "verified once, nothing interleaved");
+        assert_eq!(crate::store::git(root, &["status", "--porcelain"]).unwrap_or_default(), "", "the main checkout is clean");
+        assert!(!root.join(".git/MERGE_HEAD").exists());
+        assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged"));
+    }
+
     /// Runs the `fence_unavailable_inner` tests (here and in main.rs) in a child process whose PATH holds a bubblewrap
     /// too old to use, so no other test sees the changed PATH.
     #[test]
