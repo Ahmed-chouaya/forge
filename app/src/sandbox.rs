@@ -94,7 +94,7 @@ fn hidden(path: &Path) -> bool {
 
 /// Toolchains and the agent runtime's own files under $HOME. The spike on 2026-11-27 found these enough for Claude Code,
 /// node, npm and git on this machine; the owner adds more in App settings (sandboxHome).
-fn home_read(agent: bool, extra: &[String]) -> Vec<PathBuf> {
+fn home_read(agent: bool) -> Vec<PathBuf> {
     let h = home();
     let mut list: Vec<PathBuf> = [".local/bin", ".local/lib", ".nvm", ".cargo", ".rustup", ".bun", ".deno", ".gitconfig", ".config/git", ".cache/ms-playwright", ".pyenv", ".local/share/uv"].iter().map(|p| h.join(p)).collect();
     if agent {
@@ -107,7 +107,7 @@ fn home_read(agent: bool, extra: &[String]) -> Vec<PathBuf> {
             list.push(dir);
         }
     }
-    list.extend(extra.iter().map(PathBuf::from));
+    list.extend(crate::jobs::app_settings()["sandboxHome"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(PathBuf::from)));
     // The forge CLI itself (the stop hook runs `forge gate`), not the rest of its repository; the e2e fake agent only
     // in the throwaway forge the tests start.
     let forge = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -252,7 +252,7 @@ fn auth_env() -> Vec<(String, String)> {
 }
 
 /// The command that runs `program args` inside the fence: `pasta … -- bwrap … -- program args`.
-pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path, fence: &Fence, extra_home: &[String]) -> (String, Vec<String>) {
+pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path, fence: &Fence) -> (String, Vec<String>) {
     let h = home();
     let mut p: Vec<String> = vec!["--config-net".into(), "--no-map-gw".into(), "--quiet".into(), "--dns-forward".into(), DNS.into(), "-u".into(), "none".into(), "-U".into(), "none".into()];
     match fence.inbound_port {
@@ -297,7 +297,7 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
         b.extend(["--dir".into(), s(dir)]);
     }
     b.extend(["--ro-bind".into(), s(&resolv_conf()), s(&target)]);
-    for dir in home_read(fence.agent, extra_home) {
+    for dir in home_read(fence.agent) {
         b.extend(["--ro-bind".into(), s(&dir), s(&dir)]);
     }
     if fence.agent {
@@ -409,7 +409,7 @@ mod tests {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let fence = Fence { overlay: vec![dir.path().to_path_buf()], agent: false, ..Default::default() };
-        let (prog, args) = wrap("sh", &["-c".into(), "true".into()], &[("FORGE_X".into(), "1".into())], dir.path(), &fence, &[]);
+        let (prog, args) = wrap("sh", &["-c".into(), "true".into()], &[("FORGE_X".into(), "1".into())], dir.path(), &fence);
         assert_eq!(prog, "pasta");
         assert!(args.iter().any(|a| a == "--no-map-gw"));
         assert!(pair(&args, "-T", "none") && pair(&args, "-t", "none"), "no port in either direction by default");
@@ -421,7 +421,7 @@ mod tests {
         assert!(!args.iter().any(|a| a.ends_with("/.ssh") || a.ends_with("/.config/gh")));
         assert!(!args.windows(2).any(|w| w[0] == "--setenv" && w[1].starts_with("ANTHROPIC_")), "repository commands get no runtime login");
         let with_port = Fence { host_ports: vec![4999, 4545, 5432], ..fence };
-        assert!(pair(&wrap("true", &[], &[], dir.path(), &with_port, &[]).1, "-T", "4999,5432"), "forge's own port is dropped");
+        assert!(pair(&wrap("true", &[], &[], dir.path(), &with_port).1, "-T", "4999,5432"), "forge's own port is dropped");
         assert_eq!(allowed_ports(&serde_json::json!({ "sandboxPorts": [5432, 4545, 0, 70000] })), vec![5432]);
     }
 
@@ -526,7 +526,7 @@ mod tests {
         let fence = Fence { write: vec![dir.path().to_path_buf()], agent: true, ..Default::default() };
         sync_claude_login();
         let args: Vec<String> = ["-p", "Reply with the single word ok", "--model", "claude-haiku-5-5", "--output-format", "json", "--strict-mcp-config"].iter().map(|s| s.to_string()).collect();
-        let (prog, wrapped) = wrap("claude", &args, &[], dir.path(), &fence, &[]);
+        let (prog, wrapped) = wrap("claude", &args, &[], dir.path(), &fence);
         let out = std::process::Command::new(prog).args(wrapped).current_dir(dir.path()).stdin(std::process::Stdio::null()).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("\"result\":\"ok\"") || text.to_lowercase().contains("\"result\":\"ok"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
@@ -576,7 +576,7 @@ mod tests {
             std::env::set_var("ANTHROPIC_API_KEY", "needed");
         }
         let fence = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
-        let (_, args) = wrap("true", &[], &[], &work, &fence, &[]);
+        let (_, args) = wrap("true", &[], &[], &work, &fence);
         unsafe {
             std::env::remove_var("CLAUDE_CODE_MESSAGING_TOKEN");
             std::env::remove_var("ANTHROPIC_API_KEY");
@@ -832,7 +832,7 @@ mod tests {
             eprintln!("skipped: no bwrap or pasta");
             return None;
         }
-        let (prog, args) = wrap("sh", &["-c".into(), script.into()], &[], cwd, fence, &[]);
+        let (prog, args) = wrap("sh", &["-c".into(), script.into()], &[], cwd, fence);
         let out = std::process::Command::new(prog).args(args).current_dir(cwd).output().unwrap();
         Some((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
     }
@@ -879,7 +879,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("out.log");
         let fence = Fence { write: vec![dir.path().to_path_buf()], agent: true, ..Default::default() };
-        let (prog, args) = wrap("sh", &["-c".into(), "sleep 1; echo from-the-agent".into()], &[], dir.path(), &fence, &[]);
+        let (prog, args) = wrap("sh", &["-c".into(), "sleep 1; echo from-the-agent".into()], &[], dir.path(), &fence);
         let status = std::process::Command::new(prog).args(args).current_dir(dir.path()).stdin(std::process::Stdio::null()).stdout(std::fs::File::create(&log).unwrap()).stderr(std::process::Stdio::null()).process_group(0).status().unwrap();
         assert!(status.success());
         assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "from-the-agent", "the job waits for the agent and gets its output");
@@ -897,7 +897,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let marker = format!("forge-cancel-test-{}-{new_session}", std::process::id());
         let fence = Fence { write: vec![dir.path().to_path_buf()], ..Default::default() };
-        let (prog, mut args) = wrap("sh", &["-c".into(), format!("exec -a {marker} sleep 600")], &[], dir.path(), &fence, &[]);
+        let (prog, mut args) = wrap("sh", &["-c".into(), format!("exec -a {marker} sleep 600")], &[], dir.path(), &fence);
         if new_session && !args.iter().any(|a| a == "--new-session") {
             let at = args.iter().position(|a| a == "bwrap").unwrap() + 1;
             args.insert(at, "--new-session".into());
@@ -978,7 +978,7 @@ mod tests {
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let dir = tempfile::tempdir().unwrap();
             let fence = Fence { write: vec![dir.path().to_path_buf()], inbound_port: Some(port), ..Default::default() };
-            let (prog, args) = wrap("sh", &["-c".into(), format!("echo hi > index.html; exec timeout 10 python3 -m http.server {port} --bind {bind}")], &[], dir.path(), &fence, &[]);
+            let (prog, args) = wrap("sh", &["-c".into(), format!("echo hi > index.html; exec timeout 10 python3 -m http.server {port} --bind {bind}")], &[], dir.path(), &fence);
             let mut child = std::process::Command::new(prog).args(args).current_dir(dir.path()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
             let local = http_get("127.0.0.1", port);
             let lan = if bind == "0.0.0.0" && !own_lan_ip().is_empty() { http_get(&own_lan_ip(), port) } else { String::new() };

@@ -760,17 +760,11 @@ impl Jobs {
         // The command as the agent sees it is logged; the fence around it is summarised in one line.
         self.log(id, format!("$ {} {}", program, args.iter().map(|a| if a.contains(' ') { format!("{a:?}") } else { a.clone() }).collect::<Vec<_>>().join(" ")));
         let (program, args, env) = match fence {
-            Some(f) => match fenced_launch(&program, &args, &env, &ws.cwd, &f, true) {
-                Ok((p, a)) => {
-                    self.log(id, "● fenced: own files, processes and network; no forge API, no ~/.forge, no credentials".to_string());
-                    (p, a, vec![])
-                }
-                Err(None) => {
-                    self.log(id, "● NOT fenced: the owner allowed unfenced agents in App settings".to_string());
-                    (program, args, env)
-                }
-                Err(Some(why)) => bail!("{why}"),
-            },
+            Some(f) => {
+                let (p, a, e, fenced) = fenced_launch(program, args, env, &ws.cwd, &f, true).map_err(|why| anyhow!(why))?;
+                self.log(id, if fenced { "● fenced: own files, processes and network; no forge API, no ~/.forge, no credentials" } else { "● NOT fenced: the owner allowed unfenced agents in App settings" });
+                (p, a, e)
+            }
             None => (program, args, env),
         };
         let out = std::fs::File::create(log_path(id, "out"))?;
@@ -1203,11 +1197,7 @@ pub fn git_task(dir: &Path, repo: &Path, args: &[&str]) -> Option<std::process::
     }
     let mut full = vec!["-c".to_string(), "core.hooksPath=/dev/null".into(), "-c".into(), "user.name=forge".into(), "-c".into(), "user.email=forge@localhost".into()];
     full.extend(args.iter().map(|a| a.to_string()));
-    let (prog, wrapped) = match fenced_launch("git", &full, &[], &dir.to_string_lossy(), &f, false) {
-        Ok(cmd) => cmd,
-        Err(None) => ("git".to_string(), full),
-        Err(Some(_)) => return None,
-    };
+    let (prog, wrapped, _, _) = fenced_launch("git".into(), full, vec![], &dir.to_string_lossy(), &f, false).ok()?;
     std::process::Command::new(prog).args(wrapped).current_dir(dir).output().ok()
 }
 
@@ -1284,36 +1274,40 @@ pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> cra
     f
 }
 
-/// The fenced command, or Err(None) when the fence is missing and the owner allowed unfenced agents, or Err(Some(why)).
-/// `relay`: an agent writing to a log file runs behind `forge-app relay` (pasta loses output when a socket is in its
-/// stdio chain); a caller that reads through its own pipes does not need it.
-fn fenced_launch(program: &str, args: &[String], env: &[(String, String)], cwd: &str, f: &crate::sandbox::Fence, relay: bool) -> std::result::Result<(String, Vec<String>), Option<String>> {
-    let settings = app_settings();
-    if let Err(why) = crate::sandbox::available() {
-        return if settings["allowUnfenced"] == true { Err(None) } else { Err(Some(format!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings (agents can then read your keys and reach the app's API)"))) };
+/// Ok(true) when the fence is available, Ok(false) when it is missing and the owner allowed unfenced agents, else why not.
+fn use_fence() -> std::result::Result<bool, String> {
+    match crate::sandbox::available() {
+        Ok(()) => Ok(true),
+        Err(_) if app_settings()["allowUnfenced"] == true => Ok(false),
+        Err(why) => Err(format!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings (agents can then read your keys and reach the app's API)")),
     }
-    let extra: Vec<String> = settings["sandboxHome"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+}
+
+/// The command to run as (program, args, env, fenced): fenced, or as given when the fence is missing and the owner
+/// allowed unfenced agents; otherwise why not. `relay`: an agent writing to a log file runs behind `forge-app relay`
+/// (pasta loses output when a socket is in its stdio chain); a caller that reads through its own pipes does not need it.
+fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>, cwd: &str, f: &crate::sandbox::Fence, relay: bool) -> std::result::Result<(String, Vec<String>, Vec<(String, String)>, bool), String> {
+    if !use_fence()? {
+        return Ok((program, args, env, false));
+    }
     // The test forge's scripted agents need no login, and its throwaway FORGE_HOME gets no copy of the owner's.
     if f.agent && !crate::runtime::test_runtime() {
         crate::sandbox::agent_login_dir(&f.job);
         crate::sandbox::sync_claude_login();
     }
-    let (prog, wrapped) = crate::sandbox::wrap(program, args, env, Path::new(cwd), f, &extra);
+    let (prog, wrapped) = crate::sandbox::wrap(&program, &args, &env, Path::new(cwd), f);
     if !relay {
-        return Ok((prog, wrapped));
+        return Ok((prog, wrapped, vec![], true));
     }
-    let me = std::env::current_exe().map_err(|e| Some(format!("cannot find forge-app itself: {e}")))?;
-    Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat()))
+    let me = std::env::current_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
+    Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat(), vec![], true))
 }
 
 /// Tells a forge CLI run where `forge-app wrap` is, so it fences every command the repository defines. Without the
 /// fence the run is refused, unless the owner allowed unfenced agents.
 pub fn wrap_env() -> Result<Vec<(String, String)>> {
-    if let Err(why) = crate::sandbox::available() {
-        if app_settings()["allowUnfenced"] == true {
-            return Ok(vec![]);
-        }
-        bail!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings");
+    if !use_fence().map_err(|why| anyhow!(why))? {
+        return Ok(vec![]);
     }
     let exe = std::env::current_exe()?;
     Ok(vec![("FORGE_WRAP".to_string(), exe.to_string_lossy().into_owned())])
@@ -1533,15 +1527,13 @@ fn run_hook(cmd: &str, wt: &Path, ws: &Workspace, root: &Path) -> Result<String>
         ("FORGE_DEV_PORT".to_string(), ws.port.map(|p| p.to_string()).unwrap_or_default()),
     ];
     let unfenced = read_json(&root.join("forge.json")).ok().is_some_and(|c| c["worktree"]["fence"] == false);
+    let sh_args = vec!["-c".to_string(), cmd.to_string()];
     let (program, args, env) = if unfenced {
-        ("sh".to_string(), vec!["-c".to_string(), cmd.to_string()], env)
+        ("sh".to_string(), sh_args, env)
     } else {
         let fence = crate::sandbox::Fence { write: vec![wt.to_path_buf()], host_ports: crate::sandbox::allowed_ports(&app_settings()), ..Default::default() };
-        match fenced_launch("sh", &["-c".into(), cmd.into()], &env, &wt.to_string_lossy(), &fence, false) {
-            Ok((p, a)) => (p, a, vec![]),
-            Err(None) => ("sh".to_string(), vec!["-c".to_string(), cmd.to_string()], env),
-            Err(Some(why)) => bail!("{why}"),
-        }
+        let (p, a, e, _) = fenced_launch("sh".into(), sh_args, env, &wt.to_string_lossy(), &fence, false).map_err(|why| anyhow!(why))?;
+        (p, a, e)
     };
     let out = std::process::Command::new(program).args(args).current_dir(wt).envs(env).output()?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1931,7 +1923,7 @@ mod tests {
         let ws = Workspace { cwd: work.to_string_lossy().into_owned(), ..Default::default() };
         let env = agent_env_for(&ws.cwd, &ws, "agent");
         let fence = crate::sandbox::Fence { agent: true, write: vec![work.clone()], ..Default::default() };
-        let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "git commit -q --allow-empty -m w && git log -1 --format='%an <%ae>|%cn <%ce>'".into()], &env, &work, &fence, &[]);
+        let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "git commit -q --allow-empty -m w && git log -1 --format='%an <%ae>|%cn <%ce>'".into()], &env, &work, &fence);
         let out = std::process::Command::new(prog).args(args).current_dir(&work).output().unwrap();
         unsafe {
             for (k, v) in [("HOME", old_home), ("FORGE_HOME", old_forge)] {
@@ -2066,7 +2058,7 @@ mod tests {
 
         // An agent working in place writes the repository, but not the config or hooks the owner's own git runs.
         let fence = fence_for("agent", false, &repo_s, &Workspace { cwd: repo_s.clone(), ..Default::default() });
-        let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "echo b > b.txt; echo x >> .git/config; echo x > .git/hooks/post-checkout; true".into()], &[], &root, &fence, &[]);
+        let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "echo b > b.txt; echo x >> .git/config; echo x > .git/hooks/post-checkout; true".into()], &[], &root, &fence);
         std::process::Command::new(prog).args(args).current_dir(&root).output().unwrap();
         assert!(root.join("b.txt").exists(), "the in-place agent still writes the repository");
         assert_eq!(std::fs::read_to_string(&main_config).unwrap(), before);
@@ -2364,7 +2356,7 @@ mod tests {
         create_worktree(&repo_s, &ws, |_| {}).unwrap();
         let in_place = Workspace { cwd: repo_s.clone(), ..Default::default() };
         let reads = |kind: &str, read_only: bool, ws: &Workspace| {
-            let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "cat .env; true".into()], &[], Path::new(&ws.cwd), &fence_for(kind, read_only, &repo_s, ws), &[]);
+            let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "cat .env; true".into()], &[], Path::new(&ws.cwd), &fence_for(kind, read_only, &repo_s, ws));
             String::from_utf8_lossy(&std::process::Command::new(prog).args(args).current_dir(&ws.cwd).output().unwrap().stdout).contains("planted")
         };
         for (kind, w) in [("lead", &in_place), ("lead-reply", &in_place), ("research", &in_place), ("research", &ws), ("review-agent", &ws)] {
@@ -2468,7 +2460,7 @@ mod tests {
                  git --git-dir={g} update-ref refs/heads/main $(git rev-parse HEAD) 2>/dev/null && echo MOVED-MAIN; true",
                 g = git_dir.display()
             );
-            let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), script], &[], &wtf, &fence, &[]);
+            let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), script], &[], &wtf, &fence);
             let out = std::process::Command::new(prog).args(args).current_dir(&wtf).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(text.contains("COMMITTED"), "the worker commits on its branch: {text}");
@@ -2828,14 +2820,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let f = crate::sandbox::Fence::default();
-        match fenced_launch("true", &[], &[], "/", &f, false) {
-            Err(Some(why)) => assert!(why.contains("the fence is not available"), "{why}"),
+        match fenced_launch("true".into(), vec![], vec![], "/", &f, false) {
+            Err(why) => assert!(why.contains("the fence is not available"), "{why}"),
             other => panic!("an agent must not start unfenced: {other:?}"),
         }
         assert!(wrap_env().unwrap_err().to_string().contains("the fence is not available"));
         assert!(git_task(home.path(), home.path(), &["status"]).is_none(), "forge's git in an agent checkout does not run unfenced");
         write_json(&home.path().join("app/settings.json"), &json!({ "allowUnfenced": true })).unwrap();
-        assert!(matches!(fenced_launch("true", &[], &[], "/", &f, false), Err(None)), "the owner allowed unfenced agents");
+        assert!(matches!(fenced_launch("true".into(), vec![], vec![], "/", &f, false), Ok((_, _, _, false))), "the owner allowed unfenced agents");
         assert!(wrap_env().unwrap().is_empty());
     }
 }

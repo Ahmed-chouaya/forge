@@ -1644,8 +1644,7 @@ fn wrap_command(args: &[String]) -> anyhow::Result<()> {
     let secret = |k: &str| ["_TOKEN", "_SECRET", "_KEY", "_PASSWORD"].iter().any(|s| k.ends_with(s)) || k == "SSH_AUTH_SOCK" || k == "FORGE_WRAP" || ["ANTHROPIC_", "OPENAI_", "OPENCODE_", "CLAUDE_CODE_", "CODEX_", "GH_", "GITHUB_", "AWS_"].iter().any(|p| k.starts_with(p));
     let env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| !secret(k)).collect();
     sandbox::available().map_err(|why| anyhow::anyhow!("the fence is not available: {why}"))?;
-    let extra: Vec<String> = settings["sandboxHome"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-    let (prog, wrapped) = sandbox::wrap(program, rest, &env, &cwd, &fence, &extra);
+    let (prog, wrapped) = sandbox::wrap(program, rest, &env, &cwd, &fence);
     std::env::set_current_dir(&cwd)?;
     relay(&[vec![prog], wrapped].concat())
 }
