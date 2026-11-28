@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { parseEnv } from "node:util";
+import { onDevServer } from "./features.ts";
 
 export type Step =
   | { goto: string }
@@ -156,10 +157,19 @@ export function withPortOverride(config: ForgeConfig, port: string | undefined):
   return { ...config, dev: { url: url.href.replace(/\/$/, ""), command: config.dev.command.replace(new RegExp(`\\b${old}\\b`, "g"), port) } };
 }
 
-export function loadFeatures(root: string): Feature[] {
-  const file = join(root, "features.json");
-  if (!existsSync(file)) throw new Error(`no features.json in ${root}: run \`forge discover\``);
-  return readJson<{ features: Feature[] }>(file).features;
+/** In a task checkout the owner's features.json (main checkout) is the authority: a worker cannot skip, narrow or remove
+ *  an owner feature; it may add new ones whose path and gotos stay on the dev server. */
+export function loadFeatures(root: string, ownerRoot = process.env.FORGE_OWNER_ROOT): Feature[] {
+  const read = (dir: string) => (existsSync(join(dir, "features.json")) ? readJson<{ features: Feature[] }>(join(dir, "features.json")).features : null);
+  const own = read(root);
+  const owner = ownerRoot && resolve(ownerRoot) !== resolve(root) ? read(ownerRoot) : null;
+  if (!owner) {
+    if (!own) throw new Error(`no features.json in ${root}: run \`forge discover\``);
+    return own;
+  }
+  const ids = new Set(owner.map((f) => f.id));
+  const added = (own ?? []).filter((f) => !ids.has(f.id) && (f.path == null || onDevServer(f.path)) && (f.steps ?? []).every((s) => !("goto" in s) || onDevServer(s.goto)));
+  return [...owner, ...added];
 }
 
 export function loadDotenv(root: string): Record<string, string> {
