@@ -45,7 +45,8 @@ This folder is the whole system. Copy it into any React + Tailwind v4 app; it ha
 - A screen fits its main job in one viewport at 1440×900. Long lists collapse (`Collapsible`) or page; details open beside a list, never far below it.
 - Text is left-aligned. Reading columns stay under 72 characters (`max-w-[68ch]`).
 - Spacing steps: 4 / 8 / 12 / 16 / 24 / 32 px. Sections are 24 px apart, items in a section 8 to 12.
-- Every screen works at 1440, 1024 and 390 wide with no sideways page scroll.
+- Every screen works at 1440, 1024 and 390 wide with no sideways page scroll. In a row with an action (a composer's bottom row, a card header), the action never shrinks or clips: the other parts truncate first.
+- **Accessible names.** A control's accessible name starts from its visible text (`Model: OpenCode qwen3…` for a picker showing `OpenCode qwen3…`). Landmarks (`section` with a name, `nav`) get names that are unique on the screen.
 - **Scrollbars.** Every scroll area gets the thin bar from the base styles: 6 px, square, `line-strong`, flame on hover or drag. Strips you sweep sideways (tabs, pipeline, filter chips) and the sidebar lists use `scrollbar-none`: no bar, still scrolls by wheel, touch and keys. Never nest a scroll box inside a panel that already scrolls; let long text wrap (`[overflow-wrap:anywhere]`) instead of scrolling sideways. Previews fit the screen (`max-h` with `object-contain`), never scroll.
 
 ## Copy
@@ -120,7 +121,7 @@ Silkscreen is uppercase-only in practice. Never set paragraphs in it.
 | `Tabs` | `items` (`{ id, label, href, count }`), `active`, `variant` (`line` · `segmented`), `label`, `onSelect` | Square link tabs; the active tab has a 2px `flame` underline; `count` shows an ember counter. `segmented` is the boxed look for in-page segments and filters. With `onSelect`, items are toggle buttons (`aria-pressed`) instead of links. Give each one its own `label`. |
 | `Glyph` | `state` (`thinking` · `reading` · `building` · `verifying` · `researching` · `waiting` · `stuck` · `done` · `idle` · `idea`), `size` (`sm` · `lg`), `label` | 4×4 pixel agent state with an accessible name. Only working states animate. |
 | `Badge tone="live"` | | Smoldering ember edge while work runs. Also `spark` for "needs you". |
-| `Composer` | `label`, `onSubmit`, `tools`, `action`, `files`, `onFiles`, `busy`, plus `<textarea>` props | Message box. Enter sends, Shift+Enter breaks a line. Ignites while focused. `files` shows chips above the text; `onFiles` takes pasted and dropped files and shows a dashed drop state; while `busy`, Enter does nothing. |
+| `Composer` | `label`, `onSubmit`, `tools`, `action`, `files`, `onFiles`, `busy`, plus `<textarea>` props | Message box. Enter sends, Shift+Enter breaks a line. Ignites while focused. `tools` shrink to fit (a `ModelMenu` truncates its model name); `action` never shrinks, so Send stays whole at any width. `files` shows chips above the text; `onFiles` takes pasted and dropped files and shows a dashed drop state; while `busy`, Enter does nothing. |
 | `Level` | `label`, `steps`, `value`, `onChange`, `recommended`, `ends`, `valueText` | `role="slider"`, arrow keys, Home, End. A level, never progress. A fractional `value` (from `stepIndex`) lights no notch and puts a thin cursor between steps; the first arrow moves to the next step in that direction. |
 | `Meter` | `value` (0–1), `label` | Thin line for an amount against a limit. Turns red at 100%. |
 | `Bracket` | `label`, children | `[ agents 2/2 ]`. For a strip of key numbers, once per screen. |
@@ -132,21 +133,21 @@ Silkscreen is uppercase-only in practice. Never set paragraphs in it.
 | `Flare` + `useFlare` | `trigger` | Flares spark, cools to ember, settles to a line after a success. |
 | `Kbd` | | A key hint. |
 | `Menu` | `open`, `onClose`, `anchorRef`, `label`, `groups`, `value`, `onChange`, `filter`, `footer` | Square popover list under (or above) its trigger. With `filter` it is a combobox; without, a listbox. Arrows, Home, End, Enter, Esc; focus returns to the trigger. |
-| `ModelMenu` | `value`, `onChange`, `models`, `defaultLabel`, `allowDefault`, `label`, `footer` | Trigger showing runtime and model, opening a filtered `Menu` grouped by runtime. `""` means the default model. Apps wrap it to supply the models. |
+| `ModelMenu` | `value`, `onChange`, `models`, `defaultLabel`, `allowDefault`, `label`, `footer` | Trigger showing runtime and model, opening a filtered `Menu` grouped by runtime. `""` means the default model. Apps wrap it to supply the models. Its name is `label: runtime model`; in a narrow row the model name truncates. |
 | `AttachButton` | `onFiles`, `accept`, `disabled`, `label` | Square 32 px paperclip button wrapping a file input. |
 | `FileChip` | `name`, `size`, `mime`, `state` (`uploading` · `ready` · `error`), `error`, `thumbUrl`, `href`, `onRemove` | One attached file with its state. |
 | `SettingRow` + `useSaveQueue` | `name`, `help`, `aside` / `run(field, task, onError)`, `note(field)` | A settings row inside a `flush` `Card`. The queue runs saves one at a time and gives each row "Saved" or its error. |
 | `Timeline` | `items` (`{ tone: work · fail · ok, text }`) | What happened, one square dot per event. |
 | `EvidenceCard` + `EvidenceViewer` | `title`, `viewport`, `ok`, `shotUrl`, `videoUrl`, `problems`, … / `view`, `onClose` | A verification result with its screenshot; the viewer shows a screenshot or video full size. |
 | `AppShell` | `sidebar`, `footer`, `brand` | Sticky sidebar on desktop; on phones a top bar with a Menu button that closes after navigation. |
-| `SidebarSection` / `SidebarLink` | `label` / `href`, `active`, `glyph`, `trailing` | Sidebar groups and links, with an optional agent glyph. |
+| `SidebarSection` / `SidebarLink` | `label` / `href`, `active`, `glyph`, `trailing` | Sidebar groups and links, with an optional agent glyph. A section with a `label` is a named `nav`; one without is a plain group. |
 | `KeyHints` | | Bottom bar of `Kbd` hints. Hidden on phones. |
 | `SplitView` | `main`, `detail`, `detailLabel` | Details beside a list on wide screens, below it on narrow ones. |
 | `Pipeline` | `stages` (`name`, `glyph`, `lines`, `warn`) | Left-to-right flow of work. A `warn` stage gets a red edge. Scrolls inside itself on narrow screens. |
 | `Board` / `TaskCard` | `columns`, `done` / `id`, `glyph`, `tag`, `title`, `note`, `selected`, `href` | Columns of task cards; Done collapses into one narrow strip. Each column scrolls inside itself so the board fits the viewport. |
 | `Table` / `Tr` / `Td` | `columns`, `label` / `onOpen` | Dense rows. A row with `onOpen` opens on click, Enter or Space. |
 | `List` / `ListRow` | `label` / `glyph`, `title`, `meta`, `actions`, `href` | Rows of things that need you, each with its actions. |
-| `ActionCard` | `glyph`, `eyebrow`, `title`, `tag`, `tone`, `actions` | A result the person acts on, inside a chat or a list. `spark` has a full spark edge, `ember` marks a decision waiting on the owner. |
+| `ActionCard` | `glyph`, `eyebrow`, `title`, `tag`, `tone`, `actions`, `label` | A result the person acts on, inside a chat or a list. `spark` has a full spark edge, `ember` marks a decision waiting on the owner. A region named `eyebrow, title, tag`; pass `label` when two cards on one screen could still share all three. |
 | `ChatThread` / `ChatMessage` | `label` / `from`, `author`, `glyph` | A conversation; your messages sit right, the agent's left. |
 | `FireCanvas` | `mode` (`molten` · `flame`), `lit`, `igniteOnHover`, `reach` | Low-level. Fills its positioned parent; the parent receives the pointer events. |
 | `startFire(canvas, options)` | Same options | Framework-free engine for non-React code. Returns `{ setLit, stop }`. |

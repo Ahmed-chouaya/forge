@@ -61,9 +61,8 @@ export function Composer({ label, onSubmit, tools, action, files, onFiles, busy,
         {...props}
       />
       <div className="flex items-center gap-2 px-2.5 pt-2 pb-2.5">
-        {tools}
-        <span className="grow" />
-        {action}
+        <div className="flex min-w-0 grow items-center gap-2">{tools}</div>
+        {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
       </div>
     </div>
   )
