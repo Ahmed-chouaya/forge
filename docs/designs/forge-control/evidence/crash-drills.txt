@@ -1,0 +1,80 @@
+# forge crash/restart drills (test/drills/run.sh), 2026-11-28T07:08:48.807Z
+# binary: app/target/release/forge-app built from 1ed2c40; throwaway FORGE_HOME per drill under /tmp/claude-1000/-home-milgraph-Projects-forge/61d9c794-bdd2-4971-a219-11ba3613eb7e/scratchpad/drills; scripted agents (FORGE_TEST_RUNTIME=1)
+# Each drill: start forge, drive to the step, kill -9 forge-app only (agents keep running), restart on the same FORGE_HOME and port, check.
+# 15/15 PASS
+
+PASS 1a merge: verifier passed, merge not started
+     observed: killed while verifier 1795849257790-verify-agent ran; it passed while forge was down; task done attempts=0 workers=1 verifiers=1 review=merged verified=0aa613dacf merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: the lead is planning | the lead planned 1 new task(s) | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/252769-t1-hello-txt into main | the lead is planning
+
+PASS 1b merge: during forge's own verify in ~/.forge/merge
+     observed: killed during forge's verify (merge checkout present; 5 process(es) in it at the kill, still alive while the new verify ran: []); task done attempts=0 workers=1 verifiers=1 review=merged verified=c73b07d9ed merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: the lead is planning | the lead planned 1 new task(s) | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/288412-t1-hello-txt into main | the lead is planning
+
+PASS 1c merge: after git merge, during its cleanup (teardown hook held)
+     observed: killed after git merge, during its cleanup (merge commit on main, task merging, job review merged); task done attempts=0 workers=1 verifiers=1 review=merged verified=026a5334ea merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: the lead is planning | the lead planned 1 new task(s) | T1 started: Add hello.txt | T1 is with the verifier | T1 merged by the owner | the lead is planning
+
+PASS 2a proposal: killed after the claim, before the PUT
+     observed: card after restart: open; Apply again: HTTP 200 {"ok":true,"state":"applied"}; card then: applied; writes 1; checks [{"command":"true","format":"exit","name":"lint"}]
+
+PASS 2b proposal: killed after the PUT, before the card is marked applied
+     observed: card after restart: applied; Apply again: HTTP 409 {"error":"this proposal was already decided"}; card then: applied; writes 1; checks [{"name":"lint","command":"true","format":"exit"}]
+
+PASS 3a helpers: killed while both helpers run
+     observed: results in chat at the kill 0; after: A x1, B x1; helpers Helper: Helper B:ok, Helper: Helper A:ok; turns 2 (ok,ok); messages: owner > orchestrator > delegate > delegate > orchestrator
+
+PASS 3b helpers: killed between the two helper reports
+     observed: results in chat at the kill 1; after: A x1, B x1; helpers Helper: Helper A:ok, Helper: Helper B:ok; turns 2 (ok,ok); messages: owner > orchestrator > delegate > delegate > orchestrator
+
+PASS 4 stop/start
+     observed: after stop+kill: stopped=true; settings save HTTP 200 -> stopped=true, after another kill true; team create HTTP 200; lead jobs while stopped 0; after start+kill: stopped=false; lead started after Start: true
+
+PASS 4b stop with cancel while a worker is being set up
+     observed: stop with cancel while worker 1795849518535-agent was set up: HTTP 200 cancelled=1; it ended cancelled pid=null; workers launched while stopped 0; then Start; task done attempts=0 workers=2 verifiers=1 review=merged verified=59e302f6fe merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: T1 continues on the new worker model | waiting: the owner stopped everything: no new agents start until the owner presses Start again | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/518535-t1-hello-txt into main | the lead is planning
+
+PASS 5a lead chat reply
+     observed: lead replies 1 ("Here is my answer."); lead-reply runs 1795849555279-lead-reply:ok
+
+PASS 5b orchestrator turn
+     observed: answers 1 ("Here is my answer."); forge notes 0; turns 1795849587171-orchestrator:ok
+
+PASS 6a tool server keeps its port across a restart
+     observed: tool port 40697 -> 40697; tool results: tool forge_api: {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"body\":[{\"exists || tool forge_api: {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"body\":[{\"exists; answers 1; token files []
+
+PASS 6b tool port taken during the restart
+     observed: old port 40531 taken -> forge on 35555; job cancelled; reason "✗ forge restarted and its tool server moved to another port; start this again"; connections to the squatter 0; chat: owner: Use your tools twice. | forge: The orchestrator could not answer: ✗ forge restarted and its tool server moved t; token files []
+
+PASS 7 a running worker survives and its result is picked up
+     observed: worker 1795849669592-agent (pid 4029677) running at the kill; alive after restart: true; task done attempts=0 workers=1 verifiers=1 review=merged verified=32faf65ebc merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: the lead is planning | the lead planned 1 new task(s) | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/669592-t1-hello-txt into main | the lead is planning
+
+PASS 7b a worker whose clone was being set up
+     observed: killed while worker 1795849709494-agent's clone was set up (no process yet); task done attempts=0 workers=2 verifiers=1 review=merged verified=86eef5c8c9 merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: T1 started: Add hello.txt | T1 continues on the new worker model | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/709494-t1-hello-txt into main | the lead is planning
+## Before the fixes: the same drills on the binary built from 26a206c (2026-11-28T06:45Z; 1b, 1c, 6a checks were sharpened afterwards, 4b did not exist yet)
+PASS 1a merge: verifier passed, merge not started
+     observed: killed while verifier 1795847995950-verify-agent ran; it passed while forge was down; task done attempts=0 workers=1 verifiers=1 review=merged verified=1ceabebc70 merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: the lead is planning | the lead planned 1 new task(s) | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/990832-t1-hello-txt into main | the lead is planning
+PASS 1b merge: during forge's own verify in ~/.forge/merge
+     observed: killed during forge's verify (merge checkout present; 2 verify process(es) running at the kill); task done attempts=0 workers=1 verifiers=1 review=merged verified=c13ad1b9a5 merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: the lead is planning | the lead planned 1 new task(s) | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/026594-t1-hello-txt into main | the lead is planning
+FAIL 1c merge: after git merge, before the job is marked merged -- failed: exactly one merge commit of the verified commit; worker ran once; job review merged
+     observed: killed after git merge (merge commit on main, job not yet marked merged, task merging); task done attempts=1 workers=2 verifiers=1 review=discarded verified=undefined merges-of-it=0 merge-dirs=[] refs=[] clones=[] strays=[] events: T1 rejected by the gate; it goes back to its worker | T1 back to its worker: Add hello.txt | T1 is done: its branch adds nothing that main does not already have | the lead is planning | the lead planned 0 new task(s); it considers the brief done | the lead reports the brief is done; the team stopped. Read the last report.
+FAIL 2a proposal: killed after the claim, before the PUT -- failed: card ends open after restart (not stuck applying); the change is in the file exactly once; the owner can finish what was interrupted
+     observed: card after restart: applying; Apply again: HTTP 409 {"error":"this proposal was already decided"}; card then: applying; writes 0; checks []
+FAIL 2b proposal: killed after the PUT, before the card is marked applied -- failed: card ends applied after restart (not stuck applying); the owner can finish what was interrupted
+     observed: card after restart: applying; Apply again: HTTP 409 {"error":"this proposal was already decided"}; card then: applying; writes 1; checks [{"name":"lint","command":"true","format":"exit"}]
+PASS 3a helpers: killed while both helpers run
+     observed: results in chat at the kill 0; after: A x1, B x1; helpers Helper: Helper B:ok, Helper: Helper A:ok; turns 2 (ok,ok); messages: owner > orchestrator > delegate > delegate > orchestrator
+PASS 3b helpers: killed between the two helper reports
+     observed: results in chat at the kill 1; after: A x1, B x1; helpers Helper: Helper B:ok, Helper: Helper A:ok; turns 2 (ok,ok); messages: owner > orchestrator > delegate > delegate > orchestrator
+FAIL 6a tool server keeps its port across a restart -- failed: both tool calls answered; turn finished and answered once
+     observed: tool port 46595 -> 46595; tool results: tool forge_api: {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"403: GET /api/stop-a || tool forge_api: {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"403: GET /api/stop-a; answers 0
+PASS 6b tool port taken during the restart
+     observed: old port 37321 taken -> forge on 44697; job cancelled; reason "✗ forge restarted and its tool server moved to another port; start this again"; connections to the squatter 0; chat: owner: Use your tools twice. | orchestrator: Done before the run stopped: | forge: The orchestrator could not answer: tool forge_api: {"id":1,"jsonrpc":"2.0","resu
+PASS 7 a running worker survives and its result is picked up
+     observed: worker 1795848298729-agent (pid 3775657) running at the kill; alive after restart: true; task done attempts=0 workers=1 verifiers=1 review=merged verified=82c83333d2 merges-of-it=1 merge-dirs=[] refs=[] clones=[] strays=[] events: the lead is planning | the lead planned 1 new task(s) | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/298729-t1-hello-txt into main | the lead is planning
+FAIL 7b a worker whose clone was being set up -- failed: no refs/forge/tasks ref left
+     observed: killed while worker 1795848338384-agent's clone was set up (no process yet); task done attempts=1 workers=2 verifiers=1 review=merged verified=fd3f22f142 merges-of-it=1 merge-dirs=[] refs=[refs/forge/tasks/1795848340470-agent] clones=[] strays=[] events: T1 started: Add hello.txt | T1 rejected by the runtime; it goes back to its worker | T1 started: Add hello.txt | T1 is with the verifier | T1 merged: merged forge/338384-t1-hello-txt into main | the lead is planning
+
+## Notes
+- 6a FAIL in the run before was the drill's own mistake (it called GET /api/stop-all, which agents may not read, and checked before the chat loop collected the answer); fixed in the drill, no tool-server change.
+- 1b passed before only because the old verify ended on its own: at the kill 2 processes ran in the merge checkout and kept running beside the restarted forge's new verify. The sharper check ("the old verify stopped before the new one ran") came with the fix (stop_processes_in in verify_and_gate) and was not run on the old binary.
+- 1c before: the restarted forge judged the already-merged work again, the gate rejected it (a try spent), a second worker ran, the job ended "discarded". Now the job is marked merged before the cleanup, so the kill finds review=merged and the task finishes Done with no second run. The narrower gap (git merge done, job not yet marked: milliseconds) is covered by the unit test a_merge_forge_died_in_is_finished_after_a_restart_not_redone, not by a drill.
+- 2a/2b write the on-disk state a kill -9 between the claim and the PUT (or the PUT and the mark) leaves, while forge is down: the three steps take milliseconds inside one request and cannot be held from outside.
+- 4b and 7b before: Stop with cancel did not see a worker still being set up (unit test stop_reaches_agents_still_being_set_up_and_a_restart_never_blames_them failed before); a worker forge died setting up was failed by the restart, so its task spent a try ("T1 rejected by the runtime"), and the retried run left its refs/forge/tasks ref behind.
+- Not drillable (milliseconds, nothing to hold): a kill between start_agent and the chat/team recording the job (unit tests jobs_a_crash_kept_out_of_their_chat_are_taken_back_at_startup, lead_chat_jobs_a_crash_kept_off_the_board_are_taken_back_at_startup); Stop with cancel racing a job that finishes by itself (unit test only_a_job_that_was_really_cancelled_counts_as_spared).
