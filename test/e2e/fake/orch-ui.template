@@ -1,0 +1,9 @@
+{ "steps": [
+  { "mcp": { "tool": "forge_api", "args": { "method": "POST", "path": "/api/repos/REPO/team/chat", "body": { "text": "The owner wants the hello file first. Please plan it before anything else." } } } },
+  { "mcp": { "tool": "propose", "args": { "path": "/api/repos/REPO/config", "patch": { "checks": [{ "name": "lint", "command": "true", "format": "exit" }] }, "why": "Every change should pass a lint check." } } },
+  { "mcp": { "tool": "propose", "args": { "path": "/api/repos/REPO/config", "patch": { "checks": [{ "name": "tests", "command": "npm run test -- --reporter=verbose --coverage.enabled=true src/components/really/long/path/without/any/spaces/ComponentName.test.tsx", "format": "exit" }] }, "why": "Tests should run on every change, with coverage." } } },
+  { "mcp": { "tool": "propose", "args": { "path": "/api/repos/REPO/config", "patch": { "checks": [{ "name": "types", "command": "true", "format": "exit" }] }, "why": "Type errors should block a merge." } } },
+  { "mcp": { "tool": "propose", "args": { "path": "/api/repos/REPO/config", "patch": { "checks": [{ "name": "format", "command": "true", "format": "exit" }] }, "why": "Formatting should be checked." } } },
+  { "mcp": { "tool": "delegate", "args": { "repo": "REPO", "task": "Read the README.", "title": "README", "model": "fake:child-1s" } } },
+  { "result": "I messaged the lead, proposed four checks for you to decide, and asked a helper to read the README." }
+] }

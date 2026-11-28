@@ -178,7 +178,7 @@ function StopEverything() {
     )
   }
   return (
-    <>
+    <div className="contents" onClick={(e) => e.stopPropagation()}>
       <Button variant="ghost" size="sm" onClick={() => setAsking(true)}>Stop everything</Button>
       <Dialog open={asking} onClose={() => setAsking(false)} title="Stop everything">
         <p>No new agent, automation or merge starts until you press Start again. Your own chats and buttons still work.</p>
@@ -189,6 +189,6 @@ function StopEverything() {
           <Button variant="ghost" size="sm" onClick={() => setAsking(false)}>Keep going</Button>
         </div>
       </Dialog>
-    </>
+    </div>
   )
 }

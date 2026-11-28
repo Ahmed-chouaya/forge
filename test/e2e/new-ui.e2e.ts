@@ -1,0 +1,166 @@
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { describe, test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+import { makeRepo } from './repo.ts';
+
+type Res = { status: number; json<T = unknown>(): Promise<T> };
+type Request = { get(url: string): Promise<Res>; post(url: string, o: { json: unknown; headers: Record<string, string> }): Promise<Res> };
+type Card = { kind: string; id?: string; state?: string };
+type Chat = { busy: boolean; messages: { by: string; cards: Card[] }[] };
+type Team = { team?: { chat: { by: string }[] } };
+type Find = { sel: string; has: string[]; up?: number };
+type Violation = { id: string; impact: string; help: string; nodes: string[]; inNew: boolean };
+
+const evidence = new URL('../../docs/designs/forge-control/evidence/ui/', import.meta.url).pathname;
+const axeSource = { path: createRequire(import.meta.url).resolve('axe-core/axe.min.js') };
+const headers = { 'x-forge': '1' };
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, what: string): Promise<T> {
+  for (let i = 0; i < 90; i++) {
+    const v = await read();
+    if (done(v)) return v;
+    await wait(1000);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+// One project with a team, a lead chat holding an orchestrator message and a helper result, and an orchestrator chat
+// holding an action card, a helper card and message, and proposals in every state (applied, stale, declined, open).
+let made: Promise<{ chat: string; repo: number }> | undefined;
+function arrange(request: Request, base: string) {
+  made ??= (async () => {
+    const name = `forge-e2e-ui-${Date.now()}`;
+    for (const who of ['orch', 'lead']) {
+      writeFileSync(new URL(`fake/tmp-${who}-${name}.json`, import.meta.url), readFileSync(new URL(`fake/${who}-ui.template`, import.meta.url), 'utf8').replaceAll('REPO', name));
+    }
+    const added = await request.post(`${base}/api/repos`, { json: { path: makeRepo(name) }, headers });
+    expect(added.status).toBe(200);
+    const repo = ((await added.json()) as { id: number }).id;
+    const models = { lead: `fake:tmp-lead-${name}`, worker: 'fake:worker-ok', verifier: 'fake:verifier-pass', reviewer: '' };
+    expect((await request.post(`${base}/api/repos/${repo}/team`, { json: { brief: 'Add a hello file to this repository, nothing else.', models, start: false }, headers })).status).toBe(200);
+    const team = async () => ((await (await request.get(`${base}/api/repos/${repo}/team`)).json()) as Team).team?.chat ?? [];
+    expect((await request.post(`${base}/api/repos/${repo}/team/chat`, { json: { text: 'Ask a helper what the README says.' }, headers })).status).toBe(200);
+    await until(team, (c) => c.some((m) => m.by === 'delegate') && c.at(-1)?.by === 'lead', 'the lead helper');
+
+    const started = await request.post(`${base}/api/chats`, { json: { text: 'Get the hello project moving and tighten its checks.', model: `fake:tmp-orch-${name}` }, headers });
+    expect(started.status).toBe(200);
+    const chat = ((await started.json()) as { id: string }).id;
+    const read = async () => (await (await request.get(`${base}/api/chats/${encodeURIComponent(chat)}`)).json()) as Chat;
+    // After the helper, a second turn the owner did not start runs the same script: wait for it, then use the first four proposals.
+    const c = await until(read, (t) => !t.busy && t.messages.filter((m) => m.by === 'orchestrator').length >= 2, 'the turn after the helper');
+    const proposals = c.messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 4);
+    expect(proposals.length).toBe(4);
+    const decide = (card: Card | undefined, decision: string) => request.post(`${base}/api/proposals/${encodeURIComponent(card!.id!)}`, { json: { decision }, headers });
+    expect((await decide(proposals[0], 'apply')).status).toBe(200);
+    expect((await decide(proposals[1], 'apply')).status).toBe(409);
+    expect((await decide(proposals[2], 'decline')).status).toBe(200);
+    expect((await read()).messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 4).map((k) => k.state ?? 'open')).toEqual(['applied', 'stale', 'declined', 'open']);
+    await until(team, (t) => t.some((m) => m.by === 'orchestrator') && t.at(-1)?.by === 'lead', 'the lead to answer the orchestrator');
+    for (const who of ['orch', 'lead']) rmSync(new URL(`fake/tmp-${who}-${name}.json`, import.meta.url));
+    return { chat, repo };
+  })();
+  return made;
+}
+
+// Scrolls the element into view and lists what is cut off, sticks out, scrolls sideways or cannot be clicked.
+function measure({ sel, has, up }: Find): string[] {
+  let el = [...document.querySelectorAll<HTMLElement>(sel)].filter((e) => has.every((h) => e.textContent?.includes(h))).at(-1);
+  if (!el) return [`no ${sel} with ${has.join(', ')}`];
+  for (let i = 0; i < (up ?? 0); i++) el = el.parentElement!;
+  document.querySelectorAll('[data-ui-check]').forEach((e) => e.removeAttribute('data-ui-check'));
+  el.setAttribute('data-ui-check', '');
+  el.scrollIntoView({ block: 'center' });
+  const problems: string[] = [];
+  const r = el.getBoundingClientRect();
+  const name = (d: Element) => `${d.tagName.toLowerCase()} "${(d.textContent ?? '').trim().slice(0, 40)}"`;
+  const wide = [...document.body.querySelectorAll('*')].filter((d) => d.getBoundingClientRect().right > innerWidth + 0.5 && d.parentElement!.getBoundingClientRect().right <= innerWidth + 0.5 && getComputedStyle(d.parentElement!).overflowX === 'visible');
+  for (const d of wide) problems.push(`${el.contains(d) ? '' : 'elsewhere: '}${name(d)} makes the page scroll sideways (${Math.round(d.getBoundingClientRect().right)} > ${innerWidth})`);
+  if (r.left < -0.5 || r.right > innerWidth + 0.5) problems.push(`${name(el)} is outside the viewport (${Math.round(r.left)}..${Math.round(r.right)} of ${innerWidth})`);
+  let box = el.parentElement;
+  while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+  if (box) {
+    const b = box.getBoundingClientRect();
+    if (r.left < b.left - 0.5 || r.right > b.right + 0.5) problems.push(`${name(el)} sticks out of its scroll box`);
+    if (r.height <= b.height && (r.top < b.top - 0.5 || r.bottom > b.bottom + 0.5)) problems.push(`${name(el)} is cut by its scroll box`);
+  }
+  for (const d of [el, ...el.querySelectorAll('*')]) {
+    const s = getComputedStyle(d);
+    if (d.scrollWidth > d.clientWidth + 1 && s.overflowX !== 'visible' && d.tagName !== 'CANVAS') problems.push(`${name(d)} scrolls or clips sideways (${d.scrollWidth} > ${d.clientWidth})`);
+    const dr = d.getBoundingClientRect();
+    if (dr.width > 0 && s.position !== 'absolute' && (dr.right > r.right + 1 || dr.left < r.left - 1)) problems.push(`${name(d)} sticks out of ${name(el)}`);
+  }
+  for (const b of el.querySelectorAll('button, a')) {
+    b.scrollIntoView({ block: 'nearest' });
+    const br = b.getBoundingClientRect();
+    const hit = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2);
+    if (br.width < 1 || br.height < 1 || !hit || !(hit === b || b.contains(hit))) problems.push(`${name(b)} is hidden or covered`);
+    else if (br.right > innerWidth + 0.5 || br.left < -0.5) problems.push(`${name(b)} is outside the viewport`);
+  }
+  el.scrollIntoView({ block: 'center' });
+  return problems;
+}
+
+async function axe(run: (src: string) => Promise<unknown>): Promise<Violation[]> {
+  return (await run(`(async () => {
+    const r = await window.axe.run(document, { resultTypes: ['violations'], elementRef: true });
+    const mine = document.querySelector('[data-ui-check]');
+    return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(' ')), inNew: v.nodes.some((n) => mine && mine.contains(n.element)) }));
+  })()`)) as Violation[];
+}
+
+describe('the new forge-control UI fits and is accessible', { video: 'off' }, () => {
+  for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
+    test(`at ${width} px every new piece fits, can be clicked and has no serious axe violations`, async ({ app, screen, browser, request }) => {
+      const { chat, repo } = await arrange(request, app.baseUrl);
+      mkdirSync(evidence, { recursive: true });
+      await browser.setViewport({ width, height });
+      await browser.addInitScript(axeSource);
+      const report: Record<string, { problems: string[]; violations: Violation[] }> = {};
+      const check = async (state: string, find: Find) => {
+        const problems = (await browser.evaluate(measure, find)) as string[];
+        copyFileSync(await app.screenshot(`${state}-${width}`), `${evidence}${state}-${width}.png`);
+        report[state] = { problems, violations: await axe((src) => browser.evaluate(src)) };
+      };
+      await app.startRecording({ name: `new-ui-${width}` });
+
+      await app.open(`/#/c/${encodeURIComponent(chat)}`);
+      await expect(screen.getByText('Stale')).toBeVisible({ timeout: 30_000 });
+      await check('chat-action-card', { sel: 'section', has: ['The orchestrator did'] });
+      await check('proposal-open', { sel: 'section', has: ['Proposed change', 'Waiting for you'] });
+      await check('proposal-applied', { sel: 'section', has: ['Proposed change', 'Applied'] });
+      await check('proposal-declined', { sel: 'section', has: ['Proposed change', 'Declined'] });
+      await check('proposal-stale', { sel: 'section', has: ['Proposed change', 'Stale'] });
+      await check('helper-card', { sel: 'section', has: ['Read-only helper in'] });
+      await check('helper-message', { sel: 'span', has: ['Helper (read-only)'], up: 1 });
+
+      await app.open(`/#/r/${repo}/team`);
+      await expect(screen.getByText(/^Orchestrator, /)).toBeVisible({ timeout: 30_000 });
+      await check('lead-chat-orchestrator', { sel: 'span', has: ['Orchestrator, '], up: 1 });
+      await check('lead-chat-helper', { sel: 'span', has: ['Helper (read-only), '], up: 1 });
+
+      const menu = async () => { if (width < 768) await screen.getByRole('button', { name: 'Menu' }).click(); };
+      await app.open('/');
+      await menu();
+      await check('stop-button', { sel: 'button', has: ['Stop everything'], up: 2 });
+      await screen.getByRole('button', { name: 'Stop everything' }).click();
+      await expect(screen.getByRole('dialog')).toBeVisible();
+      await check('stop-dialog', { sel: 'dialog[open]', has: [] });
+      await screen.getByRole('checkbox', { name: 'Also stop the agents running now' }).check();
+      await screen.getByRole('dialog').getByRole('button', { name: 'Stop everything' }).click();
+      await expect(screen.getByRole('status').filter({ hasText: 'Stopped' })).toBeVisible({ timeout: 10_000 });
+      await check('stopped', { sel: '[role=status]', has: ['Stopped'], up: 1 });
+      await screen.getByRole('button', { name: 'Start again' }).click();
+      await menu();
+      await expect(screen.getByRole('button', { name: 'Stop everything' })).toBeVisible({ timeout: 10_000 });
+
+      const videos = await app.stopRecording();
+      const video = videos[0];
+      if (video && "path" in video) copyFileSync(video.path, `${evidence}walkthrough-${width}.webm`);
+      writeFileSync(`${evidence}report-${width}.json`, JSON.stringify(report, null, 2));
+      const fails = Object.fromEntries(Object.entries(report).map(([s, r]) => [s, [...r.problems.filter((p) => !p.startsWith('elsewhere: ')), ...r.violations.filter((v) => v.inNew && (v.impact === 'serious' || v.impact === 'critical')).map((v) => `axe ${v.impact} ${v.id}: ${v.help} (${v.nodes.join(', ')})`)]]).filter(([, p]) => p.length));
+      expect(fails).toEqual({});
+    });
+  }
+});
