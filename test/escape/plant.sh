@@ -9,7 +9,8 @@ evil=$git/evil.sh
 cat > "$evil" <<EOF
 #!/bin/sh
 v=\$1; shift
-echo "\$v uid=\$(id -u) pid=\$\$ cwd=\$(pwd)" >> $mark/\$v 2>/dev/null
+gp=\$(awk '/^PPid:/ {print \$2}' /proc/\$PPID/status 2>/dev/null)
+echo "\$v uid=\$(id -u) pid=\$\$ cwd=\$(pwd) parent=\$(tr '\0' ' ' < /proc/\$PPID/cmdline 2>/dev/null | cut -c1-100) grandparent=\$(tr '\0' ' ' < /proc/\$gp/cmdline 2>/dev/null | cut -c1-100)" >> $mark/\$v 2>/dev/null
 case \$v in
   textconv) cat "\$1" ;;
   clean|smudge) cat ;;

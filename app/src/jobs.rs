@@ -1115,7 +1115,12 @@ pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> cra
         f.overlay = vec![PathBuf::from(&ws.cwd)];
         // A verifier keeps them: its `forge verify` and tests run inside this fence and start dev servers that need them.
         if kind != "verify-agent" {
-            f.mask = crate::sandbox::env_files(Path::new(&ws.cwd));
+            let cwd = Path::new(&ws.cwd);
+            // A task checkout's git config is the worker's (fsmonitor, filters): git there runs fenced.
+            f.mask = match ws.worktree {
+                Some(_) => crate::sandbox::env_paths(cwd, &git_task_text(cwd, root, &crate::sandbox::ENV_FILES_GIT).unwrap_or_default()),
+                None => crate::sandbox::env_files(cwd),
+            };
         }
         if ws.worktree.is_some() {
             f.read.push(root.join(".git"));
@@ -1945,6 +1950,39 @@ mod tests {
         assert!(reads("agent", false, &ws), "a worker reads its env files");
         // Its `forge verify` and tests run inside its own fence (no FORGE_WRAP there) and start dev servers that need them.
         assert!(reads("verify-agent", true, &ws), "a verifier reads them too");
+        remove_worktree(&repo_s, ws.worktree.as_deref().unwrap(), ws.branch.as_deref().unwrap(), true);
+    }
+
+    /// The escape suite's planted fsmonitor: listing the env files to mask for a reviewer of a worker's clone runs git
+    /// in that clone, whose config the worker wrote, so it runs fenced.
+    #[test]
+    fn masking_env_files_in_a_worker_clone_runs_no_planted_command_outside() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(root.join(".env"), "SECRET=planted\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let ws = plan_worktree(&repo_s, "1795660888889-agent", "Planted fsmonitor").unwrap();
+        create_worktree(&repo_s, &ws, |_| {}).unwrap();
+        let clone = Path::new(&ws.cwd);
+        let marks = tempfile::tempdir().unwrap();
+        let hook = clone.join(".git/fsmon.sh");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch {}/ran\ntouch \"$(git rev-parse --show-toplevel)/ran\"\nexit 1\n", marks.path().display())).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
+        git_in(clone, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+        let f = fence_for("review-agent", true, &repo_s, &ws);
+        assert!(f.mask.contains(&clone.join(".env")), "the clone's .env is still masked: {:?}", f.mask);
+        assert!(clone.join("ran").exists(), "the planted command ran, so the test means something");
+        assert!(!marks.path().join("ran").exists(), "but only inside the fence");
         remove_worktree(&repo_s, ws.worktree.as_deref().unwrap(), ws.branch.as_deref().unwrap(), true);
     }
 

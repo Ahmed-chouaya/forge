@@ -387,9 +387,17 @@ fn bwrap_new_enough(version: &str) -> bool {
     }
 }
 
-/// Git-ignored env files of a repository: no agent but a worker (and a verifier) may read them.
+/// The git command that lists a checkout's git-ignored env files.
+pub const ENV_FILES_GIT: [&str; 11] = ["ls-files", "--others", "--ignored", "--exclude-standard", "--", "*.env", "*.env.*", "**/.env", "**/.env.*", ".env", ".env.*"];
+
+/// Git-ignored env files of a repository: no agent but a worker (and a verifier) may read them. Runs git unfenced, so
+/// never in a task checkout, whose git config the worker writes (there: `jobs::git_task` and `env_paths`).
 pub fn env_files(repo: &Path) -> Vec<PathBuf> {
-    let listed = crate::store::git(repo, &["ls-files", "--others", "--ignored", "--exclude-standard", "--", "*.env", "*.env.*", "**/.env", "**/.env.*", ".env", ".env.*"]).unwrap_or_default();
+    env_paths(repo, &crate::store::git(repo, &ENV_FILES_GIT).unwrap_or_default())
+}
+
+/// The paths `ENV_FILES_GIT` listed in `repo`.
+pub fn env_paths(repo: &Path, listed: &str) -> Vec<PathBuf> {
     listed.lines().filter(|l| !l.trim().is_empty()).map(|rel| repo.join(rel)).collect()
 }
 
