@@ -2640,6 +2640,10 @@ mod tests {
 
     #[test]
     fn sparks_review_after_the_verifier() {
+        // verifier_passed holds merges while forge is stopped: a fresh FORGE_HOME, so another test's stop never leaks in.
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", _home.path()) };
         // Old saved state (no tier, no round, no reviewer model) still loads; the reviewer follows the workers' model.
         let old: Task = serde_json::from_value(json!({ "id": "T9", "title": "x", "status": "todo", "created": 0 })).unwrap();
         assert!(old.tier.is_none() && old.round.is_none());
@@ -2683,6 +2687,10 @@ mod tests {
 
     #[test]
     fn a_round_decides_by_the_judge() {
+        // verifier_passed holds merges while forge is stopped: a fresh FORGE_HOME, so another test's stop never leaks in.
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", _home.path()) };
         let dir = tempfile::tempdir().unwrap();
         let wt = dir.path();
         let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(wt).output().unwrap().status.success(), "git {a:?}");

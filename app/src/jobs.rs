@@ -1287,7 +1287,8 @@ fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>,
         crate::sandbox::sync_claude_login();
     }
     let (prog, wrapped) = crate::sandbox::wrap(&program, &args, &env, Path::new(cwd), f);
-    if !relay {
+    // Tests have no forge-app binary to relay through (see self_exe); the fence itself still applies.
+    if !relay || cfg!(test) {
         return Ok((prog, wrapped, vec![], true));
     }
     let me = self_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
@@ -1307,6 +1308,11 @@ pub fn wrap_env() -> Result<Vec<(String, String)>> {
 /// forge-app's own path. A rebuild while the app runs makes current_exe() "<path> (deleted)"; the rebuilt binary at
 /// <path> has the same `relay` and `wrap` subcommands, so launch that.
 fn self_exe() -> std::io::Result<PathBuf> {
+    // Under `cargo test` current_exe() is the test binary, which reads `relay`/`wrap` as test filters and runs the
+    // suite again, recursively (hundreds of fences, OOM). Tests get a stand-in path that never runs.
+    if cfg!(test) {
+        return Ok(PathBuf::from("/nonexistent/forge-app-under-test"));
+    }
     std::env::current_exe().map(live_exe)
 }
 
