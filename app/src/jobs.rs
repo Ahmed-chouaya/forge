@@ -370,6 +370,7 @@ impl Jobs {
         // A job cancelled with its pid whose follow never finished (forge died within seconds of the stop) is followed
         // to its end too, so its process, logs and token file are cleaned up; its status stays Cancelled.
         let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running || (j.status == Status::Cancelled && j.pid.is_some() && log_path(&j.id, "out").exists())).cloned().collect();
+        crate::sandbox::drop_agent_logins_except(&resume.iter().map(|j| j.id.clone()).collect::<Vec<_>>());
         for job in resume {
             if job.status == Status::Cancelled {
                 if let Some(pid) = job.pid.filter(|p| pid_alive(*p)) {
@@ -571,6 +572,7 @@ impl Jobs {
     /// A job that never launched: its tool token file goes too.
     fn fail(&self, id: &str, why: String) {
         let _ = std::fs::remove_file(token_file(id));
+        crate::sandbox::drop_agent_login(id);
         self.update(id, |j| {
             j.lines.push(format!("✗ {why}"));
             j.status = Status::Failed;
@@ -2257,6 +2259,35 @@ mod tests {
         let again = Jobs::load();
         assert_eq!(again.job(&id2).unwrap().status, Status::Cancelled);
         assert!(!token.exists(), "a never-started job's tool token file was left");
+    }
+
+    /// Per-job login folders go at every job end: a job that failed to launch, and at startup every folder whose job
+    /// is not running (left by jobs that ended while forge was down, or by older forges).
+    #[test]
+    fn login_folders_of_ended_jobs_are_removed() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs = Jobs::default();
+        let failed = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        let failed_dir = crate::sandbox::agent_login_dir(&failed);
+        jobs.fail(&failed, "could not start claude".into());
+        assert!(!failed_dir.exists(), "a job that failed to launch kept its login folder");
+
+        // A running agent (its process writes to its log) keeps its folder; a leftover and the "default" one go.
+        let running = jobs.insert(new_id("agent"), "/r", "agent", "t", None, None, &Workspace::default());
+        std::fs::create_dir_all(logs_dir()).unwrap();
+        let out = std::fs::File::create(log_path(&running, "out")).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").stdout(out).spawn().unwrap();
+        let (keep, stale, default) = (crate::sandbox::agent_login_dir(&running), crate::sandbox::agent_login_dir("1795660000000-agent"), crate::sandbox::agent_login_dir(""));
+        let again = Jobs::load();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(again.job(&running).unwrap().status, Status::Running);
+        assert!(keep.exists(), "a running job lost its login folder");
+        assert!(!stale.exists() && !default.exists(), "login folders of jobs that are not running were left");
     }
 
     #[test]
