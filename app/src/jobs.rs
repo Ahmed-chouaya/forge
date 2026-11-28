@@ -580,6 +580,11 @@ impl Jobs {
         if !crate::runtime::valid(&model) {
             bail!("unknown model {model}");
         }
+        // OpenCode keeps the owner's credentials, sessions and automations in one writable folder its agents would
+        // share; until agents get a folder of their own, they do not start.
+        if crate::runtime::split(&model).0 == "opencode" {
+            bail!("OpenCode agents are off for now: OpenCode keeps your own logins, sessions and automations in a folder agents could change. Use a Claude model, or wait for OpenCode agents to get a folder of their own");
+        }
         // Verifiers finish work already built; the owner's own chats (orchestrator, lead replies to the owner) are the
         // owner's choice. A lead reply to the orchestrator is not, so the orchestrator cannot spend past the limit.
         let owner_chat = spec.owner_turn && ["orchestrator", "lead-reply"].contains(&kind);
@@ -1837,6 +1842,19 @@ mod tests {
         std::os::unix::fs::symlink(out.path(), wt.path().join(".forge")).unwrap();
         fill_checkout(root.path(), wt.path(), &Workspace::default(), &|_| {}).unwrap();
         assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0, "forge wrote the owner's files outside the checkout");
+    }
+
+    #[test]
+    fn opencode_agents_stay_off_until_their_data_folder_is_their_own() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let repo = home.path().to_string_lossy().into_owned();
+        let err = jobs.start_agent(&repo, "agent", "t", None, None, AgentSpec { in_place: true, model: "opencode:opencode/any".into(), ..Default::default() }, |_| String::new()).unwrap_err();
+        assert!(err.to_string().contains("OpenCode agents are off"), "{err}");
     }
 
     #[test]
