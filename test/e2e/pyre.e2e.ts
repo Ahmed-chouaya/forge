@@ -51,7 +51,7 @@ describe('Pyre parts fit any width and are accessible', { video: 'off' }, () => 
 
       const problems = (await browser.evaluate(sendProblems)) as string[];
       for (const [shot, sel] of [['composer', 'Message box with files'], ['narrow-composer', 'Message box in a narrow panel']]) {
-        await browser.evaluate((s: string) => document.querySelector(`textarea[aria-label="${s}"]`)!.scrollIntoView({ block: 'center' }), sel);
+        await browser.evaluate((s: string) => { document.querySelector(`textarea[aria-label="${s}"]`)!.scrollIntoView({ block: "center" }); return null; }, sel);
         copyFileSync(await app.screenshot(`${shot}-${width}`), `${evidence}${phase}-${shot}-${width}.png`);
       }
       const violations = await axe((src) => browser.evaluate(src));
