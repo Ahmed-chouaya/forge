@@ -23,6 +23,11 @@ use jobs::{AgentSpec, Jobs, SharedJobs, forge_cli, rule_prompt, task_prompt};
 /// The agent calling through forge's tool server, when there is one (`tools::Caller`).
 type AgentCaller = Option<axum::Extension<tools::Caller>>;
 
+/// Who acted, for team events: an agent's call comes from the orchestrator.
+fn who(caller: &AgentCaller) -> &'static str {
+    if caller.is_some() { "the orchestrator" } else { "the owner" }
+}
+
 fn agent_refused(why: &str) -> ApiError {
     ApiError(StatusCode::FORBIDDEN, why.to_string())
 }
@@ -1032,7 +1037,7 @@ async fn update_team(State(jobs): State<SharedJobs>, caller: AgentCaller, held: 
             t.max_agents = n;
         }
         if let Some(r) = p.running {
-            team::set_running(t, r, if caller.is_some() { "the orchestrator" } else { "the owner" });
+            team::set_running(t, r, who(&caller));
         }
         Ok(())
     })?;
@@ -1053,7 +1058,7 @@ async fn team_meeting(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiRe
         }
         t.replan = true;
         t.report_requested = true;
-        t.events.push(team::Note { at: store::now_secs(), text: format!("{} asked the lead for a report", if caller.is_some() { "the orchestrator" } else { "the owner" }), job: None });
+        t.events.push(team::Note { at: store::now_secs(), text: format!("{} asked the lead for a report", who(&caller)), job: None });
         Ok(())
     })?;
     Ok(Json(json!({ "ok": true })))
@@ -1178,22 +1183,22 @@ async fn thread_act(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath
     }
     let root = root_str(&repo(a.repo)?);
     let name = Path::new(&root).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let who = if caller.is_some() { "The orchestrator" } else { "You" };
     let (note, card) = match a.action.as_str() {
         "plan" => {
             let i = orchestrator::plan_idea(&root, &a.idea)?;
-            (format!("You chose to plan {}. The {name} lead is adding the tasks.", i.id), Some(orchestrator::Card { kind: "plan".into(), repo: root.clone(), idea: Some(i.id), title: i.title, ..Default::default() }))
+            (format!("{who} chose to plan {}. The {name} lead is adding the tasks.", i.id), Some(orchestrator::Card { kind: "plan".into(), repo: root.clone(), idea: Some(i.id), title: i.title, ..Default::default() }))
         }
         "research" => {
             let id = orchestrator::start_research(&jobs, &root, "", Some(&a.idea), Some(&tid))?;
-            (format!("You chose to research {id} first. A read-only agent is on it (up to ${:.0}).", orchestrator::RESEARCH_CAP_USD), None)
+            (format!("{who} chose to research {id} first. A read-only agent is on it (up to ${:.0}).", orchestrator::RESEARCH_CAP_USD), None)
         }
         "drop" => {
             orchestrator::drop_idea(&root, &a.idea)?;
-            (format!("You dropped {} from the {name} backlog.", a.idea), None)
+            (format!("{who} dropped {} from the {name} backlog.", a.idea), None)
         }
         _ => return Err(ApiError(StatusCode::BAD_REQUEST, "action must be plan, research or drop".into())),
     };
-    let note = if caller.is_some() { note.replacen("You chose", "The orchestrator chose", 1).replacen("You dropped", "The orchestrator dropped", 1) } else { note };
     orchestrator::with_thread(&tid, |t| {
         t.messages.push(orchestrator::Message { by: "forge".into(), text: note.clone(), at: store::now_secs(), files: vec![], cards: card.into_iter().collect(), helper_turn: false });
         Ok(())
@@ -1410,7 +1415,7 @@ async fn task_action(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPat
             }
             other => anyhow::bail!("unknown action {other}"),
         }
-        t.events.push(team::Note { at: store::now_secs(), text: format!("{} {} {tid}", if caller.is_some() { "the orchestrator" } else { "the owner" }, if body.action == "retry" { "retried" } else { "cancelled" }), job: None });
+        t.events.push(team::Note { at: store::now_secs(), text: format!("{} {} {tid}", who(&caller), if body.action == "retry" { "retried" } else { "cancelled" }), job: None });
         Ok(discard)
     })?;
     if let Some(j) = discard {
