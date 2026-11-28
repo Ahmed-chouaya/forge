@@ -132,6 +132,9 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       await check('proposal-applied', { sel: 'section', has: ['Proposed change', 'Applied'] });
       await check('proposal-declined', { sel: 'section', has: ['Proposed change', 'Declined'] });
       await check('proposal-stale', { sel: 'section', has: ['Proposed change', 'Stale'] });
+      // Only an open proposal keeps the spark edge on its "+" box.
+      const sparkEdges = await browser.evaluate(() => [...document.querySelectorAll('section')].filter((s) => s.textContent?.includes('Proposed change') && /Applied|Declined|Stale/.test(s.textContent)).map((s) => s.querySelectorAll('pre[class*="border-spark"]').length));
+      expect(sparkEdges).toEqual([0, 0, 0]);
       await check('helper-card', { sel: 'section', has: ['Read-only helper in'] });
       await check('helper-message', { sel: 'span', has: ['Helper (read-only)'], up: 1 });
 
@@ -139,6 +142,10 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       await expect(screen.getByText(/^Orchestrator, /)).toBeVisible({ timeout: 30_000 });
       await check('lead-chat-orchestrator', { sel: 'span', has: ['Orchestrator, '], up: 1 });
       await check('lead-chat-helper', { sel: 'span', has: ['Helper (read-only), '], up: 1 });
+      // Orchestrator and helper messages carry a glyph like the main chat, and the scroll box is keyboard-reachable.
+      const glyphs = await browser.evaluate(() => [...document.querySelectorAll('span')].filter((s) => /^(Orchestrator|Helper \(read-only\)), /.test(s.textContent ?? '')).map((s) => s.querySelector('[role=img]') !== null));
+      expect(glyphs.length > 0 && glyphs.every(Boolean)).toBe(true);
+      expect(report['lead-chat-orchestrator']!.violations.map((v) => v.id)).not.toContain('scrollable-region-focusable');
 
       const menu = async () => { if (width < 768) await screen.getByRole('button', { name: 'Menu' }).click(); };
       await app.open('/');
@@ -149,7 +156,8 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       await check('stop-dialog', { sel: 'dialog[open]', has: [] });
       await screen.getByRole('checkbox', { name: 'Also stop the agents running now' }).check();
       await screen.getByRole('dialog').getByRole('button', { name: 'Stop everything' }).click();
-      await expect(screen.getByRole('status').filter({ hasText: 'Stopped' })).toBeVisible({ timeout: 10_000 });
+      // The stopped state is a Banner with Start again as its action.
+      await expect(screen.getByRole('status').filter({ hasText: 'Stopped' }).getByRole('button', { name: 'Start again' })).toBeVisible({ timeout: 10_000 });
       await check('stopped', { sel: '[role=status]', has: ['Stopped'], up: 1 });
       await screen.getByRole('button', { name: 'Start again' }).click();
       await menu();

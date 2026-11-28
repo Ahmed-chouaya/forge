@@ -17,7 +17,7 @@
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
           "nav:nth-child(4)",
-          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -41,7 +41,7 @@
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
           "nav:nth-child(4)",
-          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -89,7 +89,7 @@
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
           "nav:nth-child(4)",
-          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -113,7 +113,7 @@
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
           "nav:nth-child(4)",
-          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -137,7 +137,7 @@
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
           "nav:nth-child(4)",
-          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -161,7 +161,7 @@
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
           "nav:nth-child(4)",
-          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -187,15 +187,6 @@
           "nav:nth-child(4)"
         ],
         "inNew": false
-      },
-      {
-        "id": "scrollable-region-focusable",
-        "impact": "serious",
-        "help": "Scrollable region must have keyboard access",
-        "nodes": [
-          ".max-h-\\[28rem\\]"
-        ],
-        "inNew": false
       }
     ]
   },
@@ -217,15 +208,6 @@
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
           "nav:nth-child(4)"
-        ],
-        "inNew": false
-      },
-      {
-        "id": "scrollable-region-focusable",
-        "impact": "serious",
-        "help": "Scrollable region must have keyboard access",
-        "nodes": [
-          ".max-h-\\[28rem\\]"
         ],
         "inNew": false
       }

@@ -194,9 +194,10 @@ async fn forge_api(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<V
     Ok(json!({ "status": status, "body": value }))
 }
 
-/// How a forge_api call reads on its card: `POST /api/repos/x/team/tasks/T1 retry`.
+/// How a forge_api call reads on its card: `POST /api/repos/x/team/tasks/T1 retry` (the UI words it: web/src/ui/cardTitles.ts).
 fn call_title(args: &Value) -> String {
-    let what = args["body"]["action"].as_str().or(args["body"]["kind"].as_str()).map(|a| format!(" {a}")).unwrap_or_default();
+    let body = &args["body"];
+    let what = body["action"].as_str().or(body["kind"].as_str()).map(|a| format!(" {a}")).or(body["running"].as_bool().map(|r| format!(" running={r}"))).unwrap_or_default();
     format!("{} {}{what}", args["method"].as_str().unwrap_or("GET").to_uppercase(), args["path"].as_str().unwrap_or(""))
 }
 

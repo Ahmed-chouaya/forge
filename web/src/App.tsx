@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { AppShell, Button, Checkbox, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
+import { AppShell, Banner, Button, Checkbox, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
 import { api, post, type ChatSummary, type Job, type Models, type Repo } from "./api"
 import { ModelPicker } from "./ui/ModelPicker"
 import { usePoll } from "./hooks/usePoll"
@@ -171,8 +171,7 @@ function StopEverything() {
   if (state.data?.stopped) {
     return (
       <>
-        <p role="status" className="text-label text-flame">Stopped: no new agents, automations or merges</p>
-        <Button variant="secondary" size="sm" onClick={() => void act("/api/start-all")}>Start again</Button>
+        <Banner tone="waiting" title="Stopped" action={<Button variant="secondary" size="sm" onClick={() => void act("/api/start-all")}>Start again</Button>}>No new agents, automations or merges.</Banner>
         <ErrorNote error={error} />
       </>
     )

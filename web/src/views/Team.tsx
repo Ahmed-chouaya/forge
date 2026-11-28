@@ -87,7 +87,7 @@ function Said({ by, at, text, files }: { by: string; at: number; text: string; f
     )
   }
   return (
-    <ChatMessage from="agent" author={`${AUTHORS[by] ?? "Forge"}, ${ago(at)}`} glyph={by === "lead" ? "done" : undefined}>
+    <ChatMessage from="agent" author={`${AUTHORS[by] ?? "Forge"}, ${ago(at)}`} glyph={AUTHORS[by] ? "done" : undefined}>
       {text && <Markdown text={text} />}
       <SentChips files={files ?? []} />
     </ChatMessage>
@@ -165,7 +165,7 @@ function LeadChat({ repoId, team, lit, reload }: { repoId: number; team: TeamT; 
   })
   return (
     <section aria-label="Talk to the lead" className="grid gap-3">
-      <div ref={box} className="grid max-h-[28rem] gap-4 overflow-y-auto">
+      <div ref={box} tabIndex={0} role="region" aria-label="Lead chat history" className="grid max-h-[28rem] gap-4 overflow-y-auto">
         {chat.length === 0 ? (
           <p className="text-muted">Ask the lead anything, or tell it what to add, change or drop. It answers from the code and the plan, and changes the board itself. It never edits code: workers do.</p>
         ) : (

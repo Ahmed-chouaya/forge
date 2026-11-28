@@ -18,7 +18,7 @@ test('the orchestrator proposes, the owner applies, declines, or finds it stale'
     expect(made).toBeOK();
     const chat = ((await made.json()) as { id: string }).id;
     await app.open(`/#/c/${encodeURIComponent(chat)}`);
-    await expect(screen.getByRole('region', { name: '/api/repos/forge-e2e-proposal/config' })).toBeVisible({ timeout: 60_000 });
+    await expect(screen.getByRole('region', { name: 'Change the checks of forge-e2e-proposal' }).last()).toBeVisible({ timeout: 60_000 });
   };
 
   await ask();
