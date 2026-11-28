@@ -19,3 +19,4 @@ web/node_modules/
 .e2e/videos/
 .e2e/forge-home/
 test/e2e/fake/tmp-*
+.claude/worktrees/
