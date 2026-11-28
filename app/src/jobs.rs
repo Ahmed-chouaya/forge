@@ -906,10 +906,12 @@ impl Jobs {
         // One merge at a time per repository: the team loop and the owner's buttons share the main checkout.
         let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
         let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+        let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
         if job.review.as_deref().is_some_and(|r| r.starts_with("merged")) {
+            // Forge may have died while cleaning up after it: finish that.
+            remove_worktree(&job.repo, &worktree, &branch, false);
             bail!("this task is already merged");
         }
-        let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
         let repo = Path::new(&job.repo);
         let wt = Path::new(&worktree);
         if git_task_text(wt, repo, &["status", "--porcelain"]).is_none_or(|s| !s.is_empty()) {
@@ -926,6 +928,13 @@ impl Jobs {
             }
         }
         let target = crate::store::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+        // Forge died between `git merge` and recording it: record it now instead of judging (and rejecting) it again.
+        if merged_into_head(repo, &sha) {
+            self.update(id, |j| j.review = Some("merged".into()));
+            self.persist(id);
+            remove_worktree(&job.repo, &worktree, &branch, false);
+            return Ok(format!("{branch} was already merged into {target}"));
+        }
         if crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{sha}")]).unwrap_or_default() == "0" {
             bail!("{branch} has no commits that {target} does not already have");
         }
@@ -938,9 +947,10 @@ impl Jobs {
             let _ = std::process::Command::new("git").args(["merge", "--abort"]).current_dir(repo).status();
             bail!("merging {branch} into {target} failed, nothing changed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         }
-        remove_worktree(&job.repo, &worktree, &branch, false);
+        // Recorded before the cleanup (seconds: teardown hook), so a crash in between cannot make it look unmerged.
         self.update(id, |j| j.review = Some(if force { "merged by owner override".into() } else { "merged".into() }));
         self.persist(id);
+        remove_worktree(&job.repo, &worktree, &branch, false);
         Ok(format!("merged {branch} into {target}"))
     }
 
@@ -950,6 +960,8 @@ impl Jobs {
     fn verify_and_gate(&self, job: &Job, sha: &str) -> Result<()> {
         let repo = Path::new(&job.repo);
         let dir = merge_dir(repo, &job.id);
+        // A verify from before a forge restart (its CLI outlives forge) must not keep running beside this one.
+        stop_processes_in(&dir);
         let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.parent().unwrap())?;
@@ -1444,6 +1456,11 @@ fn stop_processes_in(dir: &Path) {
 
 static MERGE_LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
 
+/// A merge commit on HEAD (among the last 500) merged exactly `sha`: forge's own `git merge --no-ff` of a task.
+fn merged_into_head(repo: &Path, sha: &str) -> bool {
+    crate::store::git(repo, &["log", "--merges", "-n", "500", "--format=%P", "HEAD"]).is_some_and(|out| out.lines().any(|l| l.split(' ').nth(1) == Some(sha)))
+}
+
 /// Where forge verifies a task's commit itself before merging it.
 fn merge_dir(repo: &Path, job: &str) -> PathBuf {
     forge_home().join("merge").join(format!("{}-{job}", repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
@@ -1481,6 +1498,7 @@ pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: b
     // A merge check forge was running when it stopped.
     let check = merge_dir(root, &job);
     if check.exists() {
+        stop_processes_in(&check);
         let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&check).current_dir(root).output();
         let _ = std::fs::remove_dir_all(&check);
     }
@@ -2078,6 +2096,57 @@ mod tests {
         assert!(!Path::new(ws2.worktree.as_deref().unwrap()).exists());
         let branches = String::from_utf8(std::process::Command::new("git").args(["branch"]).current_dir(root).output().unwrap().stdout).unwrap();
         assert!(!branches.contains("forge/"), "{branches}");
+    }
+
+    #[test]
+    fn a_merge_forge_died_in_is_finished_after_a_restart_not_redone() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        git_in(root, &["config", "user.email", "t@t"]);
+        git_in(root, &["config", "user.name", "t"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let jobs = Jobs::default();
+        let task = |n: &str| {
+            let id = format!("179566045473{n}-agent");
+            let ws = plan_worktree(&repo_s, &id, &format!("Task {n}")).unwrap();
+            create_worktree(&repo_s, &ws, |_| {}).unwrap();
+            let wt = PathBuf::from(ws.worktree.clone().unwrap());
+            std::fs::write(wt.join(format!("{n}.txt")), "work\n").unwrap();
+            git_in(&wt, &["add", "-A"]);
+            git_in(&wt, &["commit", "-qm", "agent work"]);
+            jobs.insert(id.clone(), &repo_s, "agent", "t", None, None, &ws);
+            let sha = fetch_task(root, &wt, &id).unwrap();
+            jobs.update(&id, |j| {
+                j.team = true;
+                j.verified_sha = Some(sha.clone());
+            });
+            (id, wt, sha)
+        };
+        let merges_of = |sha: &str| crate::store::git(root, &["log", "--merges", "--format=%P", "main"]).unwrap_or_default().lines().filter(|l| l.split(' ').nth(1) == Some(sha)).count();
+
+        // Killed right after `git merge`, before the job was marked merged: the next merge finishes it, merging nothing again.
+        let (id, wt, sha) = task("1");
+        git_in(root, &["-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-q", "-m", "Merge: agent work", &sha]);
+        assert!(jobs.merge(&id, false).unwrap().contains("already merged"));
+        assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged"));
+        assert_eq!(merges_of(&sha), 1, "merged once");
+        assert!(!wt.exists(), "its clone is gone");
+        assert!(crate::store::git(root, &["for-each-ref", "refs/forge/tasks"]).unwrap_or_default().is_empty(), "its task ref is gone");
+
+        // Killed while cleaning up after the merge was recorded: the next try cleans up and changes nothing else.
+        let (id, wt, sha) = task("2");
+        git_in(root, &["-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-q", "-m", "Merge: agent work", &sha]);
+        jobs.set_review(&id, "merged").unwrap();
+        assert!(jobs.merge(&id, false).unwrap_err().to_string().contains("already merged"));
+        assert!(!wt.exists() && merges_of(&sha) == 1);
+        assert!(crate::store::git(root, &["for-each-ref", "refs/forge/tasks"]).unwrap_or_default().is_empty());
     }
 
     #[test]
