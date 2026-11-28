@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { ActionCard, AttachButton, Button, ChatMessage, ChatThread, Composer, ErrorNote, Glyph, type BadgeTone, type GlyphState } from "../pyre"
+import { ActionCard, AttachButton, Button, ChatMessage, ChatThread, Collapsible, Composer, Dialog, ErrorNote, Glyph, type BadgeTone, type GlyphState } from "../pyre"
 import { api, post, put, type Chat, type ChatCard } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
@@ -8,7 +8,8 @@ import { useAttachments } from "../hooks/useAttachments"
 import { PendingChips, SentChips } from "../ui/AttachmentChips"
 import { ModelPicker } from "../ui/ModelPicker"
 import { Markdown } from "../ui/Markdown"
-import { callTitle, proposalTitle } from "../ui/cardTitles"
+import { callTitle, changeLines, helperBody, looserLines, proposalTitle, refusalText } from "../ui/cardTitles"
+import { ago } from "../ui/format"
 
 export const ORCHESTRATOR = "Orchestrator"
 
@@ -24,6 +25,7 @@ const ideaTag: Record<string, { label: string; tone: BadgeTone }> = {
 
 const proposalTag: Record<string, { label: string; tone: BadgeTone }> = {
   open: { label: "Waiting for you", tone: "spark" },
+  applying: { label: "Applying…", tone: "live" },
   applied: { label: "Applied", tone: "success" },
   declined: { label: "Declined", tone: "neutral" },
   stale: { label: "Stale", tone: "neutral" },
@@ -31,45 +33,125 @@ const proposalTag: Record<string, { label: string; tone: BadgeTone }> = {
 
 const show = (v: unknown) => (v === undefined || v === null ? "(not set)" : typeof v === "string" ? v : JSON.stringify(v, null, 2))
 
-function Proposal({ card, decide }: { card: ChatCard; decide: (card: ChatCard, decision: string) => void }) {
-  const state = card.state ?? "open"
+// A plain line with `code` in backticks.
+function Plain({ text }: { text: string }) {
+  return <>{text.split("`").map((part, i) => (i % 2 ? <code key={i} className="border border-line px-1 text-spark">{part}</code> : part))}</>
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+function Proposal({ card, reload }: { card: ChatCard; reload: () => Promise<void> }) {
+  const [error, setError] = useState<string | null>(null)
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const state = card.state === "open" && card.stale ? "stale" : (card.state ?? "open")
   const tag = proposalTag[state] ?? { label: state, tone: "neutral" as BadgeTone }
+  const patch = card.patch ?? {}
+  const keys = Object.keys(patch)
+  const before = card.before ?? {}
+  const current = card.current
+  const title = card.path ? proposalTitle(card.path, keys) : card.title
+  const lines = keys.flatMap((k) => changeLines(k, before[k], patch[k]))
+  const since = current ? keys.filter((k) => JSON.stringify(current[k]) !== JSON.stringify(before[k])).flatMap((k) => changeLines(k, before[k], current[k])) : []
+  const looser = looserLines(patch, current ?? before)
+  const what = `${title}: ${lines.join("; ").replaceAll("`", "")}`
+  const decide = async (decision: string) => {
+    setAsking(false)
+    setBusy(true)
+    setError(null)
+    try {
+      await post(`/api/proposals/${encodeURIComponent(card.id ?? "")}`, { decision })
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
+      await reload()
+    }
+  }
+  const eyebrow = "Proposed change: yours to decide"
   return (
-    <ActionCard glyph={state === "applied" ? "done" : "idea"} eyebrow="Proposed change: yours to decide" title={card.path ? proposalTitle(card.path, Object.keys(card.patch ?? {})) : card.title} tag={tag.label} tagTone={tag.tone} tone={state === "open" ? "spark" : "plain"}
-      actions={state === "open" ? (
+    <ActionCard
+      glyph={state === "applied" ? "done" : state === "stale" ? "stuck" : "idea"}
+      eyebrow={eyebrow}
+      title={title}
+      tag={tag.label}
+      tagTone={tag.tone}
+      tone={state === "open" ? "spark" : "plain"}
+      label={`${eyebrow}, ${title}, ${tag.label}, ${lines.join("; ").replaceAll("`", "")}, ${card.id ?? ""}`}
+      actions={card.state === "open" ? (
         <>
-          <Button variant="secondary" size="sm" onClick={() => decide(card, "apply")}>Apply</Button>
-          <Button variant="ghost" size="sm" onClick={() => decide(card, "decline")}>Decline</Button>
+          {state === "open" && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Apply: ${what}`} onClick={() => (looser.length ? setAsking(true) : void decide("apply"))}>Apply</Button>}
+          <Button variant="ghost" size="sm" disabled={busy} aria-label={`Decline: ${what}`} onClick={() => void decide("decline")}>Decline</Button>
         </>
       ) : undefined}
     >
-      {card.path && <code className="text-label text-muted [overflow-wrap:anywhere]">{card.path}</code>}
       {card.note && <p className="text-muted">{card.note}</p>}
-      {Object.entries(card.patch ?? {}).map(([key, after]) => (
-        <div key={key} className="grid gap-1">
-          <span className="text-label">{key}</span>
-          <pre className="overflow-x-auto border border-line px-2 py-1 text-muted whitespace-pre-wrap">{`- ${show(card.before?.[key])}`}</pre>
-          <pre className={`overflow-x-auto border px-2 py-1 whitespace-pre-wrap ${state === "open" ? "border-spark/50" : "border-line"}`}>{`+ ${show(after)}`}</pre>
+      <ul className="grid gap-1">{lines.map((l, i) => <li key={i}><Plain text={l} /></li>)}</ul>
+      {state === "stale" && (
+        <div className="grid gap-1 text-muted">
+          <p>These settings changed after it was proposed, so Apply would refuse it. Ask again if you still want it.</p>
+          {since.map((l, i) => <p key={i}>Since then: <Plain text={l} /></p>)}
         </div>
-      ))}
-      {state === "stale" && <p className="text-muted">These settings changed after it was proposed, so it was not applied. Ask again if you still want it.</p>}
+      )}
+      <ErrorNote error={error} />
+      <Collapsible summary="Show the exact change">
+        {card.path && <span className="text-label text-muted [overflow-wrap:anywhere]">{card.path}</span>}
+        {keys.map((key) => (
+          <div key={key} className="grid gap-1">
+            <span className="text-label">{key}</span>
+            <span className="text-label text-muted">When proposed</span>
+            <pre className="border border-line px-2 py-1 text-muted whitespace-pre-wrap [overflow-wrap:anywhere]">{show(before[key])}</pre>
+            {current && JSON.stringify(current[key]) !== JSON.stringify(before[key]) && (
+              <>
+                <span className="text-label text-muted">Now</span>
+                <pre className="border border-line px-2 py-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{show(current[key])}</pre>
+              </>
+            )}
+            <span className="text-label text-muted">Proposed</span>
+            <pre className={`border px-2 py-1 whitespace-pre-wrap [overflow-wrap:anywhere] ${state === "open" ? "border-spark/50" : "border-line"}`}>{show(patch[key])}</pre>
+          </div>
+        ))}
+      </Collapsible>
+      <Dialog open={asking} onClose={() => setAsking(false)} title="This loosens the rules">
+        <p>Applying this makes the rules agents work under looser:</p>
+        <ul className="grid gap-1">{looser.map((l, i) => <li key={i}><Plain text={l} /></li>)}</ul>
+        <p className="text-muted">Agents can never loosen these themselves. Apply it only if you mean to.</p>
+        <div className="flex gap-2">
+          <Button variant="secondary" size="sm" onClick={() => void decide("apply")}>Apply anyway</Button>
+          <Button variant="ghost" size="sm" onClick={() => setAsking(false)}>Keep the rules</Button>
+        </div>
+      </Dialog>
     </ActionCard>
   )
 }
 
-function Card({ card, act, decide }: { card: ChatCard; act: (card: ChatCard, action: string) => void; decide: (card: ChatCard, decision: string) => void }) {
-  if (card.kind === "proposal") return <Proposal card={card} decide={decide} />
-  if (card.kind === "delegate") {
-    const log = card.repoId !== null && card.id ? <a className="text-flame hover:underline" href={href.repo(card.repoId, "runs", card.id)}>Open its log</a> : null
-    return <ActionCard glyph="done" eyebrow={`Read-only helper in ${card.repoName}`} title={card.title} tag={card.state === "ok" ? "Done" : "Stopped"} tagTone={card.state === "ok" ? "success" : "neutral"}>{card.note && <p className="text-muted">{card.note}</p>}{log}</ActionCard>
-  }
+// A read-only helper: running (from the chat's running helpers) or finished (its card on the result message).
+export function HelperCard({ id, title, repoName, repoId, state, last }: { id?: string; title: string; repoName: string; repoId: number | null; state: string; last?: string | null }) {
+  const running = state === "running"
+  const log = repoId !== null && id ? <a className="text-flame hover:underline" href={href.repo(repoId, "runs", id)}>Open its log</a> : null
+  return (
+    <ActionCard glyph={running ? "researching" : state === "ok" ? "done" : "stuck"} eyebrow={`Read-only helper in ${repoName}`} title={title} tag={running ? "Running" : state === "ok" ? "Done" : "Stopped"} tagTone={running ? "live" : state === "ok" ? "success" : "neutral"}>
+      {running && last && <p className="truncate text-muted">{last}</p>}
+      {log}
+    </ActionCard>
+  )
+}
+
+function Card({ card, act, reload }: { card: ChatCard; act: (card: ChatCard, action: string) => void; reload: () => Promise<void> }) {
+  if (card.kind === "proposal") return <Proposal card={card} reload={reload} />
+  if (card.kind === "delegate") return <HelperCard id={card.id} title={card.title} repoName={card.repoName} repoId={card.repoId} state={card.state ?? ""} />
   if (card.kind === "refused" || card.kind === "action") {
     const raw = card.kind === "refused" ? card.title.replace(/^Refused: /, "") : card.title
     const plain = callTitle(raw, card.kind === "action")
-    const title = plain === raw ? card.title : plain
-    const call = plain !== raw && <code className="text-label text-muted [overflow-wrap:anywhere]">{raw}</code>
-    if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={title} tag="Done" tagTone="success">{call}</ActionCard>
-    return <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title={title} tag="Refused" tagTone="danger">{call}<p className="text-muted">{card.note}</p></ActionCard>
+    const call = plain !== raw && <span className="text-label text-muted [overflow-wrap:anywhere]">{raw}</span>
+    if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={plain} tag="Done" tagTone="success">{call}</ActionCard>
+    return (
+      <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title={plain} tag="Refused" tagTone="danger">
+        <p>{refusalText(card.note)}</p>
+        <span className="text-label text-muted [overflow-wrap:anywhere]">Forge said: {card.note}</span>
+        {call}
+      </ActionCard>
+    )
   }
   const tag = card.status ? ideaTag[card.status] : undefined
   const open = card.status === "idea" || card.status === "researched"
@@ -134,7 +216,8 @@ function Thread({ id }: { id: string }) {
     }).finally(() => setSending(false))
   }
   const act = (card: ChatCard, action: string) => void run(() => post(`/api/chats/${encodeURIComponent(id)}/act`, { repo: card.repoId, idea: card.idea, action }))
-  const decide = (card: ChatCard, decision: string) => void run(() => post(`/api/proposals/${encodeURIComponent(card.id ?? "")}`, { decision }))
+  const reload = chat.reload
+  const helpers = c?.helpers ?? []
   if (chat.error && !c) return <ErrorNote error={chat.error} />
   return (
     <div className="mx-auto flex h-[calc(100vh-7rem)] max-w-180 flex-col gap-4 md:h-[calc(100vh-4rem)]">
@@ -150,19 +233,23 @@ function Thread({ id }: { id: string }) {
             ) : m.by === "forge" ? (
               <div key={i} className="grid gap-2.5">
                 <p className="text-muted">{m.text}</p>
-                {m.cards.map((card, j) => <Card key={j} card={card} act={act} decide={decide} />)}
+                {m.cards.map((card, j) => <Card key={j} card={card} act={act} reload={reload} />)}
               </div>
             ) : (
-              <ChatMessage key={i} from="agent" author={m.by === "delegate" ? "Helper (read-only)" : ORCHESTRATOR} glyph="done">
-                <Markdown text={m.text} />
-                {m.cards.map((card, j) => <Card key={j} card={card} act={act} decide={decide} />)}
+              // Refusals come first, so the reply's words cannot hide them.
+              <ChatMessage key={i} from="agent" author={`${m.by === "delegate" ? "Helper (read-only)" : ORCHESTRATOR}, ${ago(m.at)}`} glyph={m.by === "delegate" && m.cards[0]?.state !== "ok" ? "stuck" : "done"}>
+                {m.helperTurn && <p className="text-label text-muted">Started when the helpers finished: it can read but not act.</p>}
+                {m.cards.filter((card) => card.kind === "refused").map((card, j) => <Card key={`r${j}`} card={card} act={act} reload={reload} />)}
+                <Markdown text={m.by === "delegate" ? helperBody(m.text) : m.text} />
+                {m.cards.filter((card) => card.kind !== "refused").map((card, j) => <Card key={j} card={card} act={act} reload={reload} />)}
               </ChatMessage>
             ),
           )}
+          {helpers.map((h) => <HelperCard key={h.id} id={h.id} title={h.title} repoName={h.repoName} repoId={h.repoId} state="running" last={h.last} />)}
           {c?.busy && (
             <p role="status" className="flex items-center gap-2 text-label text-spark">
-              <Glyph state="thinking" />
-              <span className="truncate">{ORCHESTRATOR} is thinking{c.last ? `: ${c.last}` : ""}</span>
+              <Glyph state={helpers.length && !c.last ? "researching" : "thinking"} />
+              <span className="truncate">{helpers.length && !c.last ? `${helpers.length} ${helpers.length > 1 ? "helpers" : "helper"} running. The ${ORCHESTRATOR} reads their results when all are done.` : `${ORCHESTRATOR} is thinking${c.last ? `: ${c.last}` : ""}`}</span>
             </p>
           )}
         </ChatThread>

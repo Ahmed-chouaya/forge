@@ -10,6 +10,7 @@ import { AppSettings } from "./views/AppSettings"
 import { Login } from "./views/Login"
 import { PyreGallery } from "./views/PyreGallery"
 import { ChatHome, ORCHESTRATOR } from "./views/Chat"
+import { StoppedContext } from "./ui/useStopped"
 
 function AddRepo({ open, onClose, onAdded }: { open: boolean; onClose: () => void; onAdded: (id: number) => void }) {
   const [path, setPath] = useState("")
@@ -92,6 +93,8 @@ export function App() {
   const chats = usePoll(() => api<ChatSummary[]>("/api/chats"), 4000, "chats")
   const schedules = usePoll(() => api<Parameters<typeof inboxItems>[2]>("/api/schedules"), 15000, "schedules")
   const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? [], schedules.data ?? []).length
+  const stop = useStop()
+  const [cancelled, setCancelled] = useState<number | null>(null)
   if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
   const running = (root: string) => (jobs.data ?? []).some((j) => j.repo === root && j.status === "running")
   const repoGlyph = (r: Repo) => (running(r.root) || r.team?.running ? "building" : !r.stats?.lastRun ? "idle" : r.stats.lastRun.ok ? "done" : "stuck")
@@ -99,7 +102,11 @@ export function App() {
   const working = (jobs.data ?? []).filter((j) => j.status === "running").length
   const sidebar = (
     <>
-      <Button variant="secondary" size="sm" className="mx-3" onClick={() => { location.hash = "#/" }}>New chat</Button>
+      <div className="mx-3 grid gap-1">
+        <Button variant="secondary" size="sm" onClick={() => { location.hash = "#/" }}>New chat</Button>
+        {/* Pinned near the top, so it is never below every chat and repository. */}
+        <StopEverything stop={stop} onStopped={setCancelled} />
+      </div>
       {(chats.data ?? []).length > 0 && (
         <SidebarSection label={`Chats with the ${ORCHESTRATOR}`} className="scrollbar-none max-h-60 overflow-y-auto">
           {(chats.data ?? []).slice(0, 12).map((c) => (
@@ -120,10 +127,7 @@ export function App() {
         <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>Add repository</Button>
       </div>
       <ErrorNote error={repos.error && "The forge app is not reachable. Is forge-app running?"} />
-      <div className="mx-3 mt-auto grid gap-1">
-        <StopEverything />
-      </div>
-      <SidebarSection>
+      <SidebarSection className="mt-auto">
         <SidebarLink href={href.settings} active={route.page === "settings"}>App settings</SidebarLink>
         <SidebarLink href={href.pyre} active={route.page === "pyre"}>Design system</SidebarLink>
       </SidebarSection>
@@ -131,8 +135,9 @@ export function App() {
   )
 
   return (
-    <>
+    <StoppedContext.Provider value={stop.stopped}>
     <AppShell sidebar={sidebar}>
+        <StoppedBanner stop={stop} cancelled={cancelled} />
         {route.page === "repo" && repos.data?.[route.repo] ? (
           <RepoView key={route.repo} repo={repos.data[route.repo]!} route={route} jobs={(jobs.data ?? []).filter((j) => j.repo === repos.data![route.repo]!.root)} reload={() => { void repos.reload(); void jobs.reload() }} />
         ) : route.page === "repo" && repos.data ? (
@@ -149,33 +154,34 @@ export function App() {
     </AppShell>
       <NewProject open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); void repos.reload(); location.hash = href.repo(id, "team") }} />
       <AddRepo open={adding} onClose={() => setAdding(false)} onAdded={(id) => { setAdding(false); void repos.reload(); location.hash = href.repo(id) }} />
-    </>
+    </StoppedContext.Provider>
   )
 }
 
-function StopEverything() {
+type Stop = { stopped: boolean; reload: () => Promise<void> }
+
+function useStop(): Stop {
   const state = usePoll(() => api<{ stopped: boolean }>("/api/stop-all"), 5000, "stopped")
+  return { stopped: Boolean(state.data?.stopped), reload: state.reload }
+}
+
+// The sidebar's Stop everything button and its confirmation. Hidden while stopped: the banner takes over.
+function StopEverything({ stop, onStopped }: { stop: Stop; onStopped: (cancelled: number) => void }) {
   const [asking, setAsking] = useState(false)
   const [cancel, setCancel] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const act = async (path: string, body?: object) => {
+  const act = async () => {
     setError(null)
     try {
-      await post(path, body ?? {})
+      const res = await post<{ cancelled: number }>("/api/stop-all", { cancel })
       setAsking(false)
-      await state.reload()
+      onStopped(res.cancelled ?? 0)
+      await stop.reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
   }
-  if (state.data?.stopped) {
-    return (
-      <>
-        <Banner tone="waiting" title="Stopped" action={<Button variant="secondary" size="sm" onClick={() => void act("/api/start-all")}>Start again</Button>}>No new agents, automations or merges.</Banner>
-        <ErrorNote error={error} />
-      </>
-    )
-  }
+  if (stop.stopped) return null
   return (
     <div className="contents" onClick={(e) => e.stopPropagation()}>
       <Button variant="ghost" size="sm" onClick={() => setAsking(true)}>Stop everything</Button>
@@ -184,8 +190,41 @@ function StopEverything() {
         <label className="flex items-center gap-2"><Checkbox checked={cancel} onChange={(e) => setCancel(e.target.checked)} />Also stop the agents running now</label>
         <ErrorNote error={error} />
         <div className="flex gap-2">
-          <Button variant="secondary" size="sm" onClick={() => void act("/api/stop-all", { cancel })}>Stop everything</Button>
+          <Button variant="secondary" size="sm" onClick={() => void act()}>Stop everything</Button>
           <Button variant="ghost" size="sm" onClick={() => setAsking(false)}>Keep going</Button>
+        </div>
+      </Dialog>
+    </div>
+  )
+}
+
+// The stopped state at the top of every page, with Start again (which asks first: it restarts everything at once).
+function StoppedBanner({ stop, cancelled }: { stop: Stop; cancelled: number | null }) {
+  const [asking, setAsking] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!stop.stopped) return null
+  const start = async () => {
+    setError(null)
+    try {
+      await post("/api/start-all", {})
+      setAsking(false)
+      await stop.reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  const note = cancelled === null ? "" : cancelled ? ` The stop cancelled ${cancelled} running agent${cancelled > 1 ? "s" : ""}.` : " No running agent was cancelled."
+  return (
+    <div className="mb-6 grid gap-2">
+      <Banner tone="waiting" title="Stopped" action={<Button variant="secondary" size="sm" onClick={() => setAsking(true)}>Start again</Button>}>
+        No new agents, automations or merges until you start again.{note}
+      </Banner>
+      <ErrorNote error={error} />
+      <Dialog open={asking} onClose={() => setAsking(false)} title="Start again">
+        <p>Teams pick up their work, automations run on their schedules again, and forge merges what passed. Everything that waited starts at once.</p>
+        <div className="flex gap-2">
+          <Button variant="secondary" size="sm" onClick={() => void start()}>Start again</Button>
+          <Button variant="ghost" size="sm" onClick={() => setAsking(false)}>Stay stopped</Button>
         </div>
       </Dialog>
     </div>

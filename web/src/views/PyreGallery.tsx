@@ -226,7 +226,17 @@ export function PyreGallery() {
           </ActionCard>
           <ActionCard glyph="done" eyebrow="Research done for Systms" title="B14 Offline capture with sync later" tag="Researched" tagTone="spark" />
         </ChatMessage>
+        <ChatMessage from="agent" author="Orchestrator, 2 min ago" glyph="done">
+          <p className="text-label text-muted">Started when the helpers finished: it can read but not act.</p>
+          <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title="Message the Systms lead" tag="Refused" tagTone="danger">
+            <p>Not done: the orchestrator can only act in a reply to your own message. Ask it again.</p>
+            <span className="text-label text-muted">Forge said: writes need a turn the owner started</span>
+          </ActionCard>
+          <p>The helpers agree the capture sheet is the risk. I would message the lead next.</p>
+        </ChatMessage>
+        <ActionCard glyph="researching" eyebrow="Read-only helper in Systms" title="Helper: capture sheet tests" tag="Running" tagTone="live" />
       </ChatThread>
+      <Banner tone="waiting" title="Stopped" action={<Button variant="secondary" size="sm">Start again</Button>}>No new agents, automations or merges until you start again. The stop cancelled 2 running agents.</Banner>
 
       <footer className="flex flex-wrap items-center gap-5 border-t border-line pt-4 text-label text-muted">
         <span className="flex items-center gap-2"><FireMark size={14} /> Forge mark</span>

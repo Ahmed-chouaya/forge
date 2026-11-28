@@ -3,21 +3,11 @@
     "problems": [],
     "violations": [
       {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
-        "nodes": [
-          ".max-w-64"
-        ],
-        "inNew": false
-      },
-      {
         "id": "landmark-unique",
         "impact": "moderate",
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
-          "nav:nth-child(4)",
-          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
+          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -27,21 +17,11 @@
     "problems": [],
     "violations": [
       {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
-        "nodes": [
-          ".max-w-64"
-        ],
-        "inNew": false
-      },
-      {
         "id": "landmark-unique",
         "impact": "moderate",
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
-          "nav:nth-child(4)",
-          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
+          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -51,23 +31,13 @@
     "problems": [],
     "violations": [
       {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
-        "nodes": [
-          ".max-w-64"
-        ],
-        "inNew": false
-      },
-      {
         "id": "landmark-unique",
         "impact": "moderate",
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
-          "nav:nth-child(4)",
-          "section[data-ui-check=\"\"]"
+          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
-        "inNew": true
+        "inNew": false
       }
     ]
   },
@@ -75,21 +45,11 @@
     "problems": [],
     "violations": [
       {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
-        "nodes": [
-          ".max-w-64"
-        ],
-        "inNew": false
-      },
-      {
         "id": "landmark-unique",
         "impact": "moderate",
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
-          "nav:nth-child(4)",
-          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
+          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -99,21 +59,11 @@
     "problems": [],
     "violations": [
       {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
-        "nodes": [
-          ".max-w-64"
-        ],
-        "inNew": false
-      },
-      {
         "id": "landmark-unique",
         "impact": "moderate",
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
-          "nav:nth-child(4)",
-          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
+          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -123,21 +73,11 @@
     "problems": [],
     "violations": [
       {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
-        "nodes": [
-          ".max-w-64"
-        ],
-        "inNew": false
-      },
-      {
         "id": "landmark-unique",
         "impact": "moderate",
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
-          "nav:nth-child(4)",
-          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
+          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
       }
@@ -147,85 +87,45 @@
     "problems": [],
     "violations": [
       {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
-          ".max-w-64"
+          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
         ],
         "inNew": false
-      },
+      }
+    ]
+  },
+  "helper-turn": {
+    "problems": [],
+    "violations": [
       {
         "id": "landmark-unique",
         "impact": "moderate",
         "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         "nodes": [
-          "nav:nth-child(4)",
-          ".grid:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
+          "div[data-ui-check=\"\"] > section:nth-child(3)"
         ],
-        "inNew": false
+        "inNew": true
       }
     ]
+  },
+  "proposal-loosen-dialog": {
+    "problems": [],
+    "violations": []
   },
   "lead-chat-orchestrator": {
     "problems": [],
-    "violations": [
-      {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
-        "nodes": [
-          ".max-w-64"
-        ],
-        "inNew": false
-      },
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          "nav:nth-child(4)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "lead-chat-helper": {
     "problems": [],
-    "violations": [
-      {
-        "id": "label-content-name-mismatch",
-        "impact": "serious",
-        "help": "Elements must have their visible text as part of their accessible name",
-        "nodes": [
-          ".max-w-64"
-        ],
-        "inNew": false
-      },
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          "nav:nth-child(4)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "stop-button": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          "nav:nth-child(4)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "stop-dialog": {
     "problems": [],
@@ -233,16 +133,14 @@
   },
   "stopped": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          "nav:nth-child(4)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
+  },
+  "stopped-team": {
+    "problems": [],
+    "violations": []
+  },
+  "start-again-dialog": {
+    "problems": [],
+    "violations": []
   }
 }

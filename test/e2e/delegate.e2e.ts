@@ -22,6 +22,9 @@ test('helpers report back and their turn cannot act', async ({ app, screen, requ
   expect(made).toBeOK();
   const chat = ((await made.json()) as { id: string }).id;
   await app.open(`/#/c/${encodeURIComponent(chat)}`);
+  // A helper shows while it runs, and keeps the chat busy.
+  await expect(screen.getByRole('region', { name: /Read-only helper in .*Helper: settings, Running/ })).toBeVisible({ timeout: 60_000 });
+  await expect(screen.getByRole('status').filter({ hasText: /helpers? running/ })).toBeVisible();
   await expect(screen.getByText(/Child one: the README says original/)).toBeVisible({ timeout: 60_000 });
   await expect(screen.getByText(/Child two: there is no hello file/)).toBeVisible({ timeout: 60_000 });
   await expect(screen.getByText(/Child three: forge.json has no checks/)).toBeVisible({ timeout: 60_000 });
