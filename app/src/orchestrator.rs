@@ -79,7 +79,7 @@ pub struct Message {
     pub helper_turn: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Thread {
     pub id: String,
     pub title: String,
@@ -235,7 +235,7 @@ pub fn create_thread(text: &str, model: &str, files: Vec<Attachment>) -> Result<
         bail!("write something first");
     }
     let id = format!("c{}{}", now_secs(), &crate::auth::random_hex(3));
-    let t = Thread { id: id.clone(), title: title_from(text), model: model.into(), created: now_secs(), messages: vec![Message { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, cards: vec![], helper_turn: false }], job: None, answered_upto: Some(0), turn_upto: 0, session: None, runtime: String::new(), pending_cards: vec![], delegates: vec![], reported: vec![] };
+    let t = Thread { id: id.clone(), title: title_from(text), model: model.into(), created: now_secs(), messages: vec![Message { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, cards: vec![], helper_turn: false }], answered_upto: Some(0), ..Default::default() };
     let _g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     save_thread(&t)?;
     Ok(t)
@@ -641,7 +641,7 @@ mod tests {
     #[test]
     fn owner_messages_after_the_last_turn_are_due() {
         let msg = |by: &str| Message { by: by.into(), text: "x".into(), at: 0, files: vec![], cards: vec![], helper_turn: false };
-        let mut t = Thread { id: "c1".into(), title: "t".into(), model: String::new(), created: 0, messages: vec![msg("owner")], job: None, answered_upto: Some(0), turn_upto: 0, session: None, runtime: String::new(), pending_cards: vec![], delegates: vec![], reported: vec![] };
+        let mut t = Thread { id: "c1".into(), title: "t".into(), messages: vec![msg("owner")], answered_upto: Some(0), ..Default::default() };
         assert!(t.due());
         // A turn covered message 1; the owner wrote message 2 while it ran; the reply is appended after it.
         t.turn_upto = 1;

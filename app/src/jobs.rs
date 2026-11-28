@@ -8,16 +8,17 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
+    #[default]
     Running,
     Ok,
     Failed,
     Cancelled,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
     pub id: String,
@@ -435,7 +436,7 @@ impl Jobs {
     /// A running job holding `token` for the tool server, as tests need it.
     #[cfg(test)]
     pub fn add_tool_job(&self, token: &str, owner_turn: bool) {
-        let job = Job { id: format!("tool-{token}"), repo: "/r".into(), kind: "orchestrator".into(), title: "t".into(), status: Status::Running, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: None, cost_usd: None, review: None, verified_sha: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None, tool_token: Some(crate::tools::hash_token(token)), thread: None, owner_turn };
+        let job = Job { id: format!("tool-{token}"), repo: "/r".into(), kind: "orchestrator".into(), title: "t".into(), agent: true, tool_token: Some(crate::tools::hash_token(token)), owner_turn, ..Default::default() };
         self.jobs.lock().unwrap().insert(job.id.clone(), job);
     }
 
@@ -586,36 +587,14 @@ impl Jobs {
             title: title.to_string(),
             status: Status::Running,
             started: now_secs(),
-            ended: None,
-            lines: vec![],
-            session_id: None,
             parent,
-            result: None,
-            cost_usd: None,
-            review: None,
-            verified_sha: None,
             prompt,
             worktree: ws.worktree.clone(),
             branch: ws.branch.clone(),
             base: ws.base.clone(),
             base_branch: ws.base_branch.clone(),
             port: ws.port,
-            pid: None,
-            agent: false,
-            pre_lines: 0,
-            messages: vec![],
-            result_ok: None,
-            result_at: None,
-            runtime: String::new(),
-            model: None,
-            tokens: 0,
-            team: false,
-            steps: 0,
-            in_tool: false,
-            stopped: None,
-            tool_token: None,
-            thread: None,
-            owner_turn: false,
+            ..Default::default()
         };
         self.jobs.lock().unwrap().insert(id.clone(), job);
         self.persist(&id);
@@ -2641,7 +2620,7 @@ mod tests {
     #[test]
     fn summary_survives_a_short_final_aside() {
         let report = format!("Done. {}", "details ".repeat(100));
-        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: Some("On the design hook: left it.".into()), cost_usd: None, review: None, verified_sha: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![report.clone(), "On the design hook: left it.".into()], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None, tool_token: None, thread: None, owner_turn: false };
+        let mut job = Job { id: "j".into(), repo: "/r".into(), kind: "agent".into(), title: "t".into(), status: Status::Ok, result: Some("On the design hook: left it.".into()), agent: true, messages: vec![report.clone(), "On the design hook: left it.".into()], ..Default::default() };
         let s = Jobs::summary_of(&job).unwrap();
         assert!(s.starts_with("Done.") && s.ends_with("left it."));
         job.messages = vec!["short".into(), "On the design hook: left it.".into()];

@@ -265,7 +265,7 @@ pub struct Note {
     pub job: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
     pub repo: String,
@@ -496,7 +496,7 @@ pub fn create(repo: &str, brief: &str, models: Models, running: bool) -> Result<
             bail!("unknown model {m}");
         }
     }
-    let team = Team { chat_delegates: vec![], chat_reported: vec![], repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 0, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: now_secs(), paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, chat_total: 0, chat_answered: Some(0), chat_turn: 0, keys: vec![], health: vec![], health_seen: Default::default() };
+    let team = Team { repo: repo.into(), brief: brief.trim().into(), running, models, max_agents: 3, auto_merge: true, max_attempts: 3, next_task: 1, created: now_secs(), chat_answered: Some(0), ..Default::default() };
     std::fs::create_dir_all(dir())?;
     save(&team)?;
     Ok(team)
@@ -2195,7 +2195,7 @@ mod tests {
     fn reads_plans_and_verdicts_from_weak_models() {
         let text = "Report...\n```forge-plan\n{\"report\":\"r\",\"tasks\":[{\"key\":\"setup\",\"title\":\"Scaffold\",\"kind\":\"setup\"},{\"key\":\"b\",\"title\":\"Board\",\"deps\":[\"setup\",\"T99\"]}],\"done\":false}\n```\nThanks";
         let plan = parse_plan(text).unwrap();
-        let mut team = Team { chat_delegates: vec![], chat_reported: vec![], repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, chat_total: 0, chat_answered: Some(0), chat_turn: 0, keys: vec![], health: vec![], health_seen: Default::default() };
+        let mut team = Team { repo: "/r".into(), brief: "b".into(), running: true, max_agents: 3, auto_merge: true, max_attempts: 3, lead_runs: 1, next_task: 1, chat_answered: Some(0), ..Default::default() };
         assert_eq!(apply_plan(&mut team, &plan, "j"), 2);
         assert_eq!(team.tasks[0].kind, "setup");
         assert_eq!(team.tasks[1].deps, vec!["T1"], "keys become task ids; unknown ids are dropped");
@@ -2335,7 +2335,7 @@ mod tests {
     }
 
     fn review_team() -> Team {
-        Team { chat_delegates: vec![], chat_reported: vec![], repo: "/r".into(), brief: "b".into(), running: true, models: Models::default(), max_agents: 3, auto_merge: true, max_attempts: 3, tasks: vec![], reports: vec![], decisions: vec![], events: vec![], lead_job: None, lead_runs: 1, idle_plans: 0, merged_since_lead: 0, done: false, replan: false, next_task: 1, created: 0, paused_reason: None, switching: vec![], replan_after: None, lead_idle: false, plan_error: None, report_requested: false, chat: vec![], chat_job: None, chat_total: 0, chat_answered: Some(0), chat_turn: 0, keys: vec![], health: vec![], health_seen: Default::default() }
+        Team { repo: "/r".into(), brief: "b".into(), running: true, max_agents: 3, auto_merge: true, max_attempts: 3, lead_runs: 1, next_task: 1, chat_answered: Some(0), ..Default::default() }
     }
 
     fn job(id: &str, kind: &str, text: &str, worktree: Option<&str>) -> Job {
