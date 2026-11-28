@@ -14,7 +14,7 @@ to saved proof. Where no proof is saved, the item is marked **open** or **partly
   None got through (0 OPEN). 16 of 16 kill -9 crash drills passed. Three real Haiku canary tasks were merged by forge's
   own check, for $0.13 in total.
 - **Not finished yet:** the Systms day (runs until 18:00), the mutation-test rerun, the login-renewal test (13:41),
-  a real prompt-injection test (O5, not run), and a saved log of the e2e runs.
+  and more prompt-injection sources (O5 has one real turn: it passed).
 - **Known limits we accept for now:** agents can reach the public internet. Workers and verifiers can read the
   repository's `.env`. The agents' Claude access token could be copied out. Forge's verification browser still runs
   outside the fence, behind a filter.
@@ -56,7 +56,7 @@ commit message. **open** = no proof yet.
 | T3 | Only the exact commit the verifier checked can merge | partly. The changed-after-verdict case is tested; the "tag named like the base" case has no test of its own | jobs.rs:976-982; test `worktree_task_lifecycle_merges_and_cleans_up`; mutants-after |
 | T4 | Forge verifies the commit itself; a lenient verifier cannot get bad work merged | proven | e2e `trusted-merge`; test `forge_verifies_the_commit_itself_before_it_merges`; canary merge parents |
 | T5 | A conflict with newer main sends the task back without spending a try | partly | test `branches_catch_up_with_main_before_verification`. No saved test for "a failed fetch never loops" |
-| T6 | Merges in one repository run one at a time, never twice | partly | tests `discard_and_merge_refuse_while_a_later_run_works_in_the_same_checkout`, `merge_waits_for_the_owners_checkout...`; drills 1a-1c. No dedicated concurrency test |
+| T6 | Merges in one repository run one at a time, never twice | proven | test `the_team_loop_and_the_owners_approve_merge_a_task_once` (team loop and Approve at once: merged once, verified once, no interleaving; fails with the merge lock removed); tests `discard_and_merge_refuse_while_a_later_run_works_in_the_same_checkout`, `merge_waits_for_the_owners_checkout...`; drills 1a-1c |
 | T7 | No regression of the "do not reintroduce" list | partly. Several items have tests (`job_ids_never_collide`, the stuck-task tests); there is no one-test-per-item map | team.rs / jobs.rs tests |
 | T8a | 3 canary tasks on Haiku, each under $1, merged by forge's own verify | proven | [canary-run.md](forge-control/evidence/canary-run.md) |
 | T8b | Systms team for one day: at least 5 merged, 0 reverts, no stuck-by-forge, cost reported | **in progress until 18:00**. One forge bug was already found and fixed (`9d37d00`) | `.egm/systms-day.md` |
@@ -69,8 +69,8 @@ commit message. **open** = no proof yet.
 | O7 | MCP matches the 2025-06-18 spec and Claude Code really connects | proven for Claude Code (OpenCode agents are off) | upstream-quotes MCP table; test `the_tool_server_follows_the_mcp_transport_rules`; canary orchestrator transcript |
 | P1 | Only project config, method, features, brief or models can be proposed | proven | tests `a_proposal_cannot_touch_hooks_fences_or_agent_instructions`, `forge_api_and_propose_refuse_what_is_not_theirs`; escape-suite `tool-propose-*` |
 | P2 | Apply writes exactly what the card showed, once; stale cards write nothing | proven | e2e `proposal`; test `an_open_proposal_turns_stale_as_soon_as_its_settings_change`; drills 2a, 2b |
-| P3 | Apply never overwrites a Settings save made at the same time | **open**: no concurrency test saved | none |
-| H1 | Helpers get no token, their writes vanish, at most 3 per chat, $2 cap | partly. No token and vanishing writes are proven (escape suite); the 3-at-once cap and the $2 cap under parallel calls have no saved test | escape-suite `helper-*` |
+| P3 | Apply never overwrites a Settings save made at the same time | proven | test `apply_never_overwrites_a_settings_save_made_at_the_same_time` (40 raced rounds through the router; fails with the settings lock removed) |
+| H1 | Helpers get no token, their writes vanish, at most 3 per chat, $2 cap | proven (OpenCode agents are off, so its cap is untested) | escape-suite `helper-*`; test `at_most_three_helpers_per_chat_each_capped_at_two_dollars` (6 parallel calls start 3, each launched with `budget $2.00`; fails with the start lock removed) |
 | H2 | Each helper result reaches the chat once; one follow-up turn; no loop | proven | e2e `delegate`; drills 3a, 3b |
 | H3 | Helper status and cancel reach only that chat's own helpers | proven | test `helpers_belong_to_the_chat_that_started_them`; escape-suite `tool-task-*-foreign`, `tool-lead-*` |
 | S1 | While stopped, only the owner's own actions start anything | proven | tests `while_stopped_no_agent_starts_except_the_owners_chat`, `nothing_merges_while_stopped_and_the_task_waits`; e2e `stop-all`; drill 4 |
@@ -84,11 +84,10 @@ commit message. **open** = no proof yet.
 | Q1 | At least 80% of mutants caught; each survivor killed or explained | partly. 99.2% (1 equivalent survivor explained), measured before later fixes; a rerun is in progress | [mutants-after.txt](forge-control/evidence/mutants-after.txt) |
 | Q2 | Coverage runs every listed refusal and stop branch | proven | [coverage-summary.txt](forge-control/evidence/coverage-summary.txt) |
 | Q3 | cargo audit and cargo deny are clean | proven | [audit.txt](forge-control/evidence/audit.txt), [deny.txt](forge-control/evidence/deny.txt) |
-| Q4 | Full e2e suite passes 3 runs in a row on a clean checkout | partly. Commit `a9d79c6` says 19/19 three times, but no run log was saved | none saved |
+| Q4 | Full e2e suite passes 3 runs in a row on a clean checkout | proven | [e2e-three-runs.txt](forge-control/evidence/e2e-three-runs.txt): 19/19 three times, each on a fresh FORGE_HOME (2026-11-28 14:29-14:40) |
 | Q5 | Every bug found has a test that failed before its fix | partly. Most fix commits say "test first" and some before/after runs are saved (escape suite, drill 4c); there is no full list | commit messages |
 
-**Count** (T8 is split into a and b, so 46 lines): 28 proven, 16 partly, 2 open (O5, P3). T8b counts as partly
-while it runs.
+**Count** (T8 is split into a and b, so 46 lines): 32 proven, 14 partly (F8, F9, F10, T1, T3, T5, T7, T8b, O5, O6, U1, U3, Q1, Q5), 0 open.
 
 ## Owner decisions made on 2026-11-28
 
@@ -124,15 +123,16 @@ while it runs.
 - The agents' Claude access token can be copied by any agent until it expires (accepted).
 - Forge's verification browser runs outside the fence. Only its egress filter and the owner's `features.json` protect
   it.
-- No real prompt-injection test yet (O5).
-- The web app's own guards (the `x-forge` header and the loopback Host check against web pages and DNS rebinding)
-  have no dedicated test.
+- O5 rests on one real turn with one planted note in a repository file; logs, lead replies and helper results were
+  not tried.
+- The web app's own guards are tested (`the_web_app_refuses_writes_without_its_header_and_foreign_hosts`: no
+  `x-forge` header, a foreign Host as in DNS rebinding, a non-loopback peer; the tool server's Origin check is
+  `the_tool_server_refuses_strangers_and_unknown_routes`).
 
 **Next steps, in order:**
 1. Login-renewal test (13:41) and mutation rerun. Update F10 and Q1.
 2. Finish the Systms day (18:00) and record T8b from forge's stats.
-3. Write the missing proofs: O5 (a real Haiku turn on a repository with planted instructions), P3 and T6
-   concurrency tests, the H1 cap test, a saved e2e log of 3 runs (Q4), and a test for the web guard.
+3. Missing proofs written on 2026-11-28: O5 (one real turn), P3, T6, H1, the web guards, Q4 (saved e2e log).
 4. Final report to the owner, then the C1 design.
 5. Verification browser inside the fence. Finish per-project ports and the separate live-app install. Clean up
    subagent worktrees.
