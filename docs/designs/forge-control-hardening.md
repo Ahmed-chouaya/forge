@@ -48,8 +48,8 @@ commit message. **open** = no proof yet.
 | F6 | Cancel stops the whole fenced process tree fast | proven | test `cancelling_the_process_group_leaves_nothing_behind`; drill 4c |
 | F7 | No bwrap/pasta means work is refused with the reason | proven | test `the_fence_missing_is_a_refusal`; [coverage](forge-control/evidence/coverage-summary.txt) "Fence-unavailable refusal" |
 | F8 | Every relied-on behaviour is documented upstream | partly. Three behaviours are undocumented and were confirmed by running them; the mismatches were fixed in `49b8ebf` | [upstream-quotes.md](forge-control/evidence/upstream-quotes.md) "Not found or not tested" |
-| F9 | `.env` files hidden from every agent that does not need them | partly. Hidden from the orchestrator, helpers, leads and reviewers. **The verifier reads them by design** (under discussion) | escape-suite `read-env-own-checkout`; test `env_files_are_masked_for_every_agent_but_workers_and_verifiers` |
-| F10 | Agents use the owner's Claude login; nothing else of the owner's Claude state is visible | partly. Decision updated: access token only, copied one way. Unit-tested; the real renewal test is at 13:41. | tests `agents_get_only_the_owners_access_token_and_nothing_flows_back`, `an_agent_sees_none_of_the_owners_runtime_state`; escape-suite `read-~/.claude/*` |
+| F9 | `.env` files hidden from every agent that does not need them | partly. Hidden from the orchestrator, helpers, leads and reviewers. **The verifier reads them by design** (owner's decision, like T3; key split in the shipping phase) | escape-suite `read-env-own-checkout`; test `env_files_are_masked_for_every_agent_but_workers_and_verifiers` |
+| F10 | Agents use the owner's Claude login; nothing else of the owner's Claude state is visible | partly. Access token only, copied one way (acceptance.md wording updated). The live renewal across expiry passed: running agents' copies followed the renewed token, never with a refresh token | tests `agents_get_only_the_owners_access_token_and_nothing_flows_back`, `an_agent_sees_none_of_the_owners_runtime_state`; escape-suite `read-~/.claude/*`; [login-renewal.md](forge-control/evidence/login-renewal.md) |
 | F11 | After a forge restart, a tool-using agent keeps working tools or stops with a reason | proven | drills 6a, 6b |
 | T1 | Each worker has its own clone; parallel workers never see each other | partly. Separate clones are tested; two workers running side by side was not tested | test `clone_dir_copies_are_independent_and_never_slow`; escape-suite `write-other-repo` |
 | T2 | Planted git config in an agent's checkout never runs outside the fence | proven (it failed before fix `7274a06`) | escape-suite `host/forge-ran-planted-git-commands`, `host/owner-git-runs-planted-command`; test `git_in_an_agent_clone_runs_fenced` |
@@ -108,8 +108,12 @@ while it runs.
 10. **Keep OpenCode agents off** until wanted (they would share the owner's OpenCode data folder; `37ede4e`).
 11. **C1 design comes next,** after the final report.
 12. **Clean up subagent worktrees** at the end.
-13. **Still under discussion:** (a) verifiers reading `.env`; (b) agents not seeing the owner's global Claude
-    settings, plugins and CLAUDE.md (today they see an empty `~/.claude`).
+13. **Project keys (`.env`):** workers and verifiers keep reading them, as in T3 Code. Splitting keys into settings
+    agents may see and real secrets forge injects only into the running app is built in the company plan's shipping
+    phase. Until then, prefer development or spend-capped keys.
+14. **Agents' Claude setup:** agents keep an empty `~/.claude` for now. After the final report, build an "agent
+    profile" in App settings: the owner picks what agents get (global `CLAUDE.md`, ponytail, trusted skills); MCP servers
+    that can spend money or change data (ERP, ads, databases), history and hooks are never shared.
 
 ## Open limits and next steps
 

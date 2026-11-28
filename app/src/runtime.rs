@@ -65,7 +65,9 @@ pub fn command(spec: &Spec) -> (String, Vec<String>) {
     if mode != "bypassPermissions" {
         args.extend(["--allowedTools".into(), "Bash(forge:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(git:*) Bash(ls:*) Bash(cat:*) Bash(grep:*) Bash(rg:*) Bash(find:*) Edit Write Read Glob Grep".into()]);
     }
-    let mut denied = "Bash(git push:*) Bash(git remote:*) Bash(git config:*)".to_string();
+    // Headless agents never sleep, schedule, ask, switch modes or worktrees, or start subagents (those would bypass
+    // forge's caps and watchdog; forge's own `delegate` helper is the sanctioned way).
+    let mut denied = "Bash(git push:*) Bash(git remote:*) Bash(git config:*) ScheduleWakeup CronCreate CronDelete CronList RemoteTrigger Monitor PushNotification EnterPlanMode ExitPlanMode AskUserQuestion EnterWorktree ExitWorktree SendToProject TaskStop Workflow Agent Task SendMessage TeamCreate TeamDelete".to_string();
     if spec.read_only {
         denied.push_str(" Edit Write NotebookEdit");
     } else {
@@ -141,5 +143,20 @@ mod tests {
         assert!(!args.iter().any(|a| a == "--settings"), "read-only agents get no stop hook");
         assert_eq!(split("claude-sonnet-5-5"), ("claude", "claude-sonnet-5-5"));
         assert!(valid("opencode:opencode/glm-5.3-flash#high") && !valid("opencode:x; rm -rf /"));
+    }
+
+    /// A live verifier once called ScheduleWakeup and slept instead of verifying: no agent kind gets Claude Code's
+    /// interactive, scheduling, session or subagent tools.
+    #[test]
+    fn headless_agents_never_get_interactive_tools() {
+        for (read_only, full) in [(true, true), (true, false), (false, true), (false, false)] {
+            let spec = Spec { model: "claude:", prompt: "p", resume: None, read_only, full, budget_usd: None, mcp_config: None };
+            let args = command(&spec).1;
+            let i = args.iter().position(|a| a == "--disallowedTools").unwrap();
+            let denied: Vec<&str> = args[i + 1].split(' ').collect();
+            for t in ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "RemoteTrigger", "Monitor", "PushNotification", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "EnterWorktree", "ExitWorktree", "SendToProject", "TaskStop", "Workflow", "Agent", "Task", "SendMessage", "TeamCreate", "TeamDelete"] {
+                assert!(denied.contains(&t), "{t} is denied (read_only {read_only}, full {full})");
+            }
+        }
     }
 }
