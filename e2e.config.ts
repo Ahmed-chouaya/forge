@@ -4,6 +4,8 @@ import { web } from '@e2e-dev/web';
 // No model on purpose: tests use exact locators, so runs are deterministic and call no paid service.
 export default {
   tests: 'test/e2e/**/*.e2e.ts',
+  // One file at a time: stop-all.e2e.ts stops the whole test forge, which would hold other files' agents.
+  workers: 1,
   targets: [{
     engine: web(),
     app: {
