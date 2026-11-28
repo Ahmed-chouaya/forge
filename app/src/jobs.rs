@@ -851,6 +851,11 @@ impl Jobs {
             (true, Some(r)) => r,
             _ => exit_ok.unwrap_or(false) && (child.is_some() || !agent || self.job(&id).is_some_and(|j| j.result.is_some())),
         };
+        if agent && !ok && !crate::runtime::test_runtime() && self.job(&id).is_some_and(|j| j.runtime == "claude" || j.runtime.is_empty()) {
+            if let Some(why) = crate::sandbox::claude_login_expired() {
+                self.log(&id, format!("✗ {why}"));
+            }
+        }
         self.update(&id, |j| {
             j.ended = Some(now_secs());
             if j.status == Status::Running {

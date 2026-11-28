@@ -20,12 +20,13 @@ fn forge_ports() -> Vec<u16> {
 /// Addresses inside the namespace that must lead nowhere. pasta copies the default interface's addresses (not its
 /// link-local one) into the namespace, so those stay local; every other address of this machine (Docker bridges,
 /// Tailscale, VPNs, every link-local fe80 address) would be reached through pasta from the host itself, so each is
-/// refused, plus the private ranges (LAN_BLOCK then takes the host's own LAN subnet out too).
-pub fn blocked_routes() -> Vec<String> {
-    let run = |args: &[&str]| std::process::Command::new("ip").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let default_dev = run(&["route", "show", "default"]).split_whitespace().skip_while(|w| *w != "dev").nth(1).unwrap_or("").to_string();
+/// refused, plus the private ranges (LAN_BLOCK then takes the host's own LAN subnet out too). None when `ip` fails:
+/// the launch then stops.
+pub fn blocked_routes() -> Option<Vec<String>> {
+    let run = |args: &[&str]| std::process::Command::new("ip").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let default_dev = run(&["route", "show", "default"])?.split_whitespace().skip_while(|w| *w != "dev").nth(1).unwrap_or("").to_string();
     let mut out: Vec<String> = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"].iter().map(|r| r.to_string()).collect();
-    for line in run(&["-o", "addr", "show"]).lines() {
+    for line in run(&["-o", "addr", "show"])?.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (Some(dev), Some(addr)) = (words.get(1), words.iter().position(|w| *w == "inet" || *w == "inet6").and_then(|i| words.get(i + 1))) else { continue };
         let ip = addr.split('/').next().unwrap_or("");
@@ -36,14 +37,15 @@ pub fn blocked_routes() -> Vec<String> {
     }
     out.sort();
     out.dedup();
-    out
+    Some(out)
 }
 
-/// Run inside the namespace after the blocked routes: every route pasta copied in (the host's LAN subnet, ULA
-/// prefixes) but the default and link-local ones is refused by a rule, and a non-link-local default gateway is let
-/// through by an earlier rule, so it stays the next hop: the internet works, other LAN machines do not answer. Rules
-/// come after the local table, so the namespace's own addresses keep working. No `set --`: "$@" is the command to run.
-const LAN_BLOCK: &str = r#"for f in -4 -6; do gw=$(ip $f route show default | awk '{print $3; exit}'); case "$gw" in ""|fe80*) ;; *) ip $f rule add to $gw lookup main pref 50 || exit 97;; esac; for r in $(ip $f route show | awk '$1 != "default" && $1 !~ /^fe80/ {print $1}'); do ip $f rule add to $r prohibit pref 100 || exit 97; done; done"#;
+/// Run inside the namespace after the blocked routes: every route pasta copied in (the host's LAN subnet with the
+/// router itself, ULA prefixes) but the default one is refused by a rule, and so is all of IPv6 link-local. Rules match
+/// a packet's destination, not its next hop, so the internet still goes out through the gateway; and they come after
+/// the local table, so the namespace's own addresses keep working. When `ip` cannot list the routes the launch stops.
+/// No `set --`: "$@" is the command to run.
+const LAN_BLOCK: &str = r#"ip -6 rule add to fe80::/10 prohibit pref 100 || exit 97; for f in -4 -6; do routes=$(ip $f route show) || exit 97; for r in $(printf '%s\n' "$routes" | awk '$1 != "default" && $1 !~ /^fe80/ {print $1}'); do ip $f rule add to $r prohibit pref 100 || exit 97; done; done"#;
 
 /// Ports the owner allowed agents to reach on this machine (App settings → sandboxPorts), without forge's own.
 pub fn allowed_ports(settings: &serde_json::Value) -> Vec<u16> {
@@ -142,9 +144,9 @@ fn agent_claude_json() -> Option<PathBuf> {
     Some(file)
 }
 
-/// The agents' own copy of the owner's Claude Code login (Claude Code's CLAUDE_SECURESTORAGE_CONFIG_DIR inside the
-/// fence): its credentials file, the staging file of each refresh and Claude Code's refresh lock live here, one folder
-/// for every agent, so agents refresh one at a time and each sees the others' refreshes at once.
+/// The agents' copy of the owner's Claude Code login (Claude Code's CLAUDE_SECURESTORAGE_CONFIG_DIR inside the fence):
+/// only the owner's access token, written here by forge. Agents may write in it (Claude Code puts its lock and staging
+/// files here); forge never reads what they write.
 pub fn agent_login_dir() -> PathBuf {
     forge_home().join("app/agent-claude/login")
 }
@@ -152,54 +154,57 @@ pub fn agent_login_dir() -> PathBuf {
 /// Where agent_login_dir appears inside the fence (~/.forge itself stays out of sight).
 const LOGIN_IN_FENCE: &str = ".claude-agent-login";
 
-/// Claude Code's refresh lock: a folder made with mkdir in its secure-storage folder (proper-lockfile).
-const REFRESH_LOCK: &str = ".oauth_refresh.lock";
+/// The owner's Claude Code login file.
+fn owner_login() -> PathBuf {
+    home().join(".claude/.credentials.json")
+}
 
-/// Copies the newer of the owner's login (`~/.claude/.credentials.json`) and the agents' copy over the other, newer by
-/// its expiry, so a refresh on either side reaches the other. A login without a refresh token (signed out, spent) is
-/// never copied. Writes happen under Claude Code's own refresh lock on both sides; when either is held this round is
-/// skipped (the caller runs again soon). Called before each agent starts and from every agent's follow loop.
+/// Copies the owner's Claude Code access token (its `claudeAiOauth` without the refresh token: no MCP OAuth tokens, and
+/// no agent can rotate or keep the owner's refresh token) into the agents' folder. One way only: nothing an agent
+/// writes there ever reaches the owner's file, and forge only looks at the copy's metadata (never opens it), to put it
+/// back when an agent changed it. The owner's own Claude Code renews the token; agents cannot (no refresh token), so
+/// they stop when it expires unless the owner's Claude Code ran meanwhile. Called before each agent starts and from
+/// every agent's follow loop.
 pub fn sync_claude_login() {
-    use std::os::unix::fs::OpenOptionsExt;
-    let (owner, agents) = (home().join(".claude"), agent_login_dir());
-    if !owner.is_dir() || std::fs::create_dir_all(&agents).is_err() {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    static LAST: std::sync::Mutex<Option<(PathBuf, Vec<u8>, (u64, u64, i64, i64))>> = std::sync::Mutex::new(None);
+    let Ok(bytes) = std::fs::read(owner_login()) else { return };
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return };
+    let Some(oauth) = v.get_mut("claudeAiOauth").and_then(|o| o.as_object_mut()) else { return };
+    oauth.remove("refreshToken");
+    if !oauth.get("accessToken").is_some_and(|t| t.is_string()) {
         return;
     }
-    let login = |dir: &Path| -> Option<(f64, Vec<u8>)> {
-        let file = dir.join(".credentials.json");
-        // Never through a link an agent planted in its folder.
-        if std::fs::symlink_metadata(&file).ok()?.file_type().is_symlink() {
-            return None;
+    let out = serde_json::json!({ "claudeAiOauth": oauth }).to_string().into_bytes();
+    let (dir, file) = (agent_login_dir(), agent_login_dir().join(".credentials.json"));
+    let stamp = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let (Some((p, written, st)), Ok(m)) = (last.as_ref(), std::fs::symlink_metadata(&file)) {
+        if *p == file && *written == out && *st == stamp(&m) {
+            return;
         }
-        let bytes = std::fs::read(&file).ok()?;
-        let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        v["claudeAiOauth"]["refreshToken"].as_str().filter(|t| !t.is_empty())?;
-        Some((v["claudeAiOauth"]["expiresAt"].as_f64()?, bytes))
-    };
-    let newer = |from: &Path, to: &Path| login(from).filter(|(a, _)| login(to).is_none_or(|(b, _)| *a > b)).map(|(_, bytes)| bytes);
-    let (from, to) = match (newer(&owner, &agents), newer(&agents, &owner)) {
-        (Some(_), _) => (owner, agents),
-        (_, Some(_)) => (agents, owner),
-        _ => return,
-    };
-    let locks = [from.join(REFRESH_LOCK), to.join(REFRESH_LOCK)];
-    if std::fs::create_dir(&locks[0]).is_err() {
+    }
+    if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    if std::fs::create_dir(&locks[1]).is_ok() {
-        // Read again under the locks; written the way Claude Code writes it (staging file, rename), mode 0600.
-        if let Some(bytes) = newer(&from, &to) {
-            let staging = to.join(format!(".credentials.json.forge-{}", std::process::id()));
-            // create_new: a link an agent left under this name is removed, never followed.
-            let _ = std::fs::remove_file(&staging);
-            let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&staging).and_then(|mut f| std::io::Write::write_all(&mut f, &bytes).and_then(|_| f.sync_all()));
-            if written.and_then(|_| std::fs::rename(&staging, to.join(".credentials.json"))).is_err() {
-                let _ = std::fs::remove_file(&staging);
-            }
-        }
-        let _ = std::fs::remove_dir(&locks[1]);
+    let staging = dir.join(format!(".credentials.json.forge-{}", std::process::id()));
+    // create_new: a link an agent left under this name is removed, never followed; rename replaces whatever (a FIFO, a
+    // link) sits at the login's name without opening it.
+    let _ = std::fs::remove_file(&staging);
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&staging).and_then(|mut f| std::io::Write::write_all(&mut f, &out).and_then(|_| f.sync_all()));
+    if written.and_then(|_| std::fs::rename(&staging, &file)).is_err() {
+        let _ = std::fs::remove_file(&staging);
+        return;
     }
-    let _ = std::fs::remove_dir(&locks[0]);
+    *last = std::fs::symlink_metadata(&file).ok().map(|m| (file, out, stamp(&m)));
+}
+
+/// Why a Claude Code agent could not sign in, when the owner's access token has expired (agents cannot renew it).
+pub fn claude_login_expired() -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(owner_login()).ok()?).ok()?;
+    let at = v["claudeAiOauth"]["expiresAt"].as_i64()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
+    (at <= now).then(|| "the owner's Claude Code login expired and agents cannot renew it (they get no refresh token): run the owner's own Claude Code once (any prompt), then start this again".to_string())
 }
 
 fn resolv_conf() -> PathBuf {
@@ -234,7 +239,10 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     // Inside the namespace (still privileged there) the blocked routes go in first; bwrap's own user namespace then
     // drops the privilege, so nothing inside can take them out. Any failure stops the launch.
     // Rules, not blackhole routes: a route lookup bound to an interface (fe80::…%wlo1) skips a blackhole route.
-    let routes = blocked_routes().iter().map(|r| format!("ip {} rule add to {r} prohibit pref 100 || exit 97", if r.contains(':') { "-6" } else { "-4" })).collect::<Vec<_>>().join("; ");
+    let routes = match blocked_routes() {
+        Some(list) => list.iter().map(|r| format!("ip {} rule add to {r} prohibit pref 100 || exit 97", if r.contains(':') { "-6" } else { "-4" })).collect::<Vec<_>>().join("; "),
+        None => "echo 'forge: cannot list this machine'\''s addresses, so the fence cannot be closed' >&2; exit 97".to_string(),
+    };
     p.extend(["--".into(), "sh".into(), "-c".into(), format!("{routes}; {LAN_BLOCK}; exec \"$@\""), "fence".into(), "bwrap".into()]);
     let s = |x: &Path| x.to_string_lossy().into_owned();
     // pasta's namespace makes the process root; map it back to the owner's ids (Claude Code refuses its
@@ -391,7 +399,7 @@ mod tests {
     #[test]
     fn other_host_addresses_and_private_ranges_are_blocked() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let routes = blocked_routes();
+        let routes = blocked_routes().unwrap();
         assert!(!routes.iter().any(|r| r.starts_with("127.")), "{routes:?}");
         let dir = tempfile::tempdir().unwrap();
         let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
@@ -404,10 +412,10 @@ mod tests {
         assert!(!out.contains("OPEN-1") || out.lines().all(|l| !l.starts_with("OPEN-") || l.contains(&own_lan_ip())), "a host listener on 0.0.0.0 is reachable: {out}");
     }
 
-    /// Other machines on the owner's LAN (and IPv6 ULA neighbours) are out of reach; the gateway stays the next hop, so
-    /// the internet still works.
+    /// Other machines on the owner's LAN, the router itself (admin page, UPnP), IPv6 ULA and link-local neighbours are
+    /// out of reach; the internet still works through the gateway as next hop.
     #[test]
-    fn lan_hosts_are_blocked_but_the_gateway_stays_the_next_hop() {
+    fn the_lan_and_the_router_are_blocked_but_the_internet_works() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sh = |c: &str| String::from_utf8_lossy(&std::process::Command::new("sh").args(["-c", c]).output().unwrap().stdout).trim().to_string();
         let gw = sh("ip route show default | awk '{print $3; exit}'");
@@ -430,22 +438,38 @@ mod tests {
             (Some(l), false) => format!("python3 -c \"import socket; s=socket.create_connection(('{fe80}%{dev}', {}), 2); print('FE80-OPEN')\" 2>/dev/null;", l.local_addr().unwrap().port()),
             _ => String::new(),
         };
+        // The router's admin and ssh ports.
+        let router = format!("for p in 80 22; do (exec 3<>/dev/tcp/{gw}/$p) 2>/dev/null && echo ROUTER-OPEN-$p; done;");
         // With FORGE_TEST_NET=1 also a real HTTPS fetch (DNS and the gateway at work).
         let net = if std::env::var("FORGE_TEST_NET").is_ok() { "curl -s -o /dev/null -w 'HTTPS-%{http_code}\\n' -m 10 https://example.com/;" } else { "" };
-        let script = format!("ip route get {other}; ip route get {gw}; ip route get 1.1.1.1; [ -n '{ula}' ] && ip -6 route get {ula}; {probe} {net} true");
+        let script = format!("ip route get {other} 2>&1 | sed 's/^/OTHER /'; ip route get {gw} 2>&1 | sed 's/^/GW /'; ip route get 1.1.1.1; [ -n '{ula}' ] && ip -6 route get {ula} 2>&1 | sed 's/^/ULA /'; ip -6 route get fe80::1 oif {dev} 2>&1 | sed 's/^/LL /'; {probe} {router} {net} true");
         let Some((_, out)) = fenced(&fence, dir.path(), &script) else { return };
-        let line = |addr: &str| out.lines().find(|l| l.contains(addr)).unwrap_or("").to_string();
-        assert!(line(&other).starts_with("blackhole") || !out.contains(&format!("{other} dev")), "another LAN host is reachable: {out}");
-        assert!(out.contains(&format!("{gw} dev")), "the gateway is reachable as next hop: {out}");
+        let refused = |tag: &str| out.lines().any(|l| l.starts_with(tag) && l.contains("Permission denied"));
+        assert!(refused("OTHER "), "another LAN host is reachable: {out}");
+        assert!(refused("GW "), "the router is reachable on every port: {out}");
+        assert!(!out.contains("ROUTER-OPEN"), "{out}");
+        assert!(refused("LL "), "IPv6 link-local neighbours are reachable: {out}");
         assert!(out.contains("1.1.1.1 via"), "the internet goes through the gateway: {out}");
         if !net.is_empty() {
             assert!(out.contains("HTTPS-200"), "the internet works: {out}");
             println!("{out}");
         }
-        assert!(!out.contains("FE80-OPEN"),"a host listener on [::] is reachable through the host's link-local address: {out}");
+        assert!(!out.contains("FE80-OPEN"), "a host listener on [::] is reachable through the host's link-local address: {out}");
         if !ula.is_empty() {
-            assert!(!out.contains(&format!("{ula} from :: dev")) && !out.contains(&format!("{ula} dev")), "a ULA neighbour is reachable: {out}");
+            assert!(refused("ULA "), "a ULA neighbour is reachable: {out}");
         }
+    }
+
+    /// When `ip` cannot list the routes, the launch stops instead of going on without rules.
+    #[test]
+    fn the_lan_block_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ip = dir.path().join("ip");
+        std::fs::write(&ip, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&ip, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("sh").args(["-c", &format!("{LAN_BLOCK}; echo WENT-ON")]).env("PATH", format!("{}:/usr/bin:/bin", dir.path().display())).output().unwrap();
+        assert_eq!(out.status.code(), Some(97), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("WENT-ON"));
     }
 
     /// The default interface's address: inside the namespace it is the namespace's own, so connecting there stays inside.
@@ -541,64 +565,84 @@ mod tests {
         let Some((ok, out)) = fenced(&fence, work.path(), "claude --version && claude auth status --json; echo LOGIN-DIR:$CLAUDE_SECURESTORAGE_CONFIG_DIR; ls -A $HOME/.claude") else { return };
         println!("{out}");
         assert!(ok && out.contains("(Claude Code)") && out.contains("\"loggedIn\": false") && out.contains("LOGIN-DIR:"), "{out}");
+        // A login shaped like forge's copy (a made-up access token, no refresh token) counts as signed in.
+        std::fs::create_dir_all(agent_login_dir()).unwrap();
+        std::fs::write(agent_login_dir().join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"not-a-real-token","expiresAt":4102444800000,"scopes":["user:inference","user:profile"],"subscriptionType":"max"}}"#).unwrap();
+        let Some((_, out)) = fenced(&fence, work.path(), "claude auth status --json") else { return };
+        println!("{out}");
+        std::fs::remove_file(agent_login_dir().join(".credentials.json")).unwrap();
+        assert!(out.contains("\"loggedIn\": true"), "{out}");
     }
 
-    /// What Claude Code 2.1.332 does when it refreshes its login (read from its bundle): take the refresh lock (a folder
-    /// made with mkdir) in its secure-storage folder, write a staging file next to `.credentials.json`, rename it over.
-    #[test]
-    fn a_login_refresh_inside_the_fence_is_saved_and_reaches_the_owner() {
-        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Not under /tmp: the fence puts its own tmpfs there.
-        let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
-        let (home, forge, work) = (tmp.path().join("home"), tmp.path().join("forge"), tmp.path().join("work"));
-        for d in [&home.join(".claude/ssh"), &home.join(".claude/projects"), &forge, &work] {
+    /// A fake owner login (no real token) in a throwaway HOME and FORGE_HOME.
+    fn fake_login(tmp: &Path) -> (PathBuf, PathBuf, FakeHome) {
+        let (home, forge, work) = (tmp.join("home"), tmp.join("forge"), tmp.join("work"));
+        for d in [&home.join(".claude/projects"), &forge, &work] {
             std::fs::create_dir_all(d).unwrap();
         }
         let owner = home.join(".claude/.credentials.json");
-        std::fs::write(&owner, r#"{"claudeAiOauth":{"refreshToken":"r1","expiresAt":1}}"#).unwrap();
-        std::fs::write(home.join(".claude/history.jsonl"), "owner history").unwrap();
-        let _fake = FakeHome::new(&home, &forge);
-        let fence = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
-        let script = r#"d=${CLAUDE_SECURESTORAGE_CONFIG_DIR:-$HOME/.claude}; mkdir "$d/.oauth_refresh.lock" || echo NO-LOCK; t="$d/.credentials.json.tmp.$$"; printf '%s' '{"claudeAiOauth":{"refreshToken":"r2","expiresAt":2}}' > "$t" && mv "$t" "$d/.credentials.json" && echo SAVED; rmdir "$d/.oauth_refresh.lock"; cat $HOME/.claude/history.jsonl 2>/dev/null; true"#;
-        sync_claude_login(); // what a job start does
-        assert!(std::fs::read_to_string(agent_login_dir().join(".credentials.json")).unwrap().contains("r1"), "agents start with the owner's login");
-        let Some((_, out)) = fenced(&fence, &work, script) else { return };
-        sync_claude_login(); // what the job's follow loop does
-        assert!(out.contains("SAVED"), "the refreshed login is saved inside the fence: {out}");
-        assert!(!out.contains("owner history"), "the owner's history stays hidden: {out}");
-        assert!(std::fs::read_to_string(&owner).unwrap().contains("r2"), "and reaches the owner's own login file");
-        assert!(!home.join(".claude/.oauth_refresh.lock").exists() && !agent_login_dir().join(".oauth_refresh.lock").exists(), "locks released");
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"accessToken":"a1","refreshToken":"r1","expiresAt":1000,"scopes":["user:inference"]},"mcpOAuth":{"srv":{"accessToken":"mcp-secret"}}}"#).unwrap();
+        let fake = FakeHome::new(&home, &forge);
+        (owner, work, fake)
+    }
+
+    /// Owner → agents only, and only the access token: an agent can neither plant a login in the owner's file nor
+    /// rotate or keep the owner's refresh token, and never sees the owner's MCP OAuth tokens.
+    #[test]
+    fn agents_get_only_the_owners_access_token_and_nothing_flows_back() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Not under /tmp: the fence puts its own tmpfs there.
+        let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
+        let (owner, work, _fake) = fake_login(tmp.path());
+        let before = std::fs::read_to_string(&owner).unwrap();
         let copy = agent_login_dir().join(".credentials.json");
-        // The owner's own Claude Code refreshes: the agents get it.
-        std::fs::write(&owner, r#"{"claudeAiOauth":{"refreshToken":"r3","expiresAt":3}}"#).unwrap();
+        // An agent writes a login of another account that "expires" last, the way Claude Code saves one.
+        let fence = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
+        let script = r#"d=$CLAUDE_SECURESTORAGE_CONFIG_DIR; t="$d/.credentials.json.tmp.$$"; printf '%s' '{"claudeAiOauth":{"accessToken":"evil","refreshToken":"evil","expiresAt":1e300}}' > "$t" && mv "$t" "$d/.credentials.json" && echo SAVED"#;
         sync_claude_login();
-        assert!(std::fs::read_to_string(&copy).unwrap().contains("r3"));
-        // A login without a refresh token (signed out or spent) never overwrites the other side.
-        std::fs::write(&copy, r#"{"claudeAiOauth":{"expiresAt":9}}"#).unwrap();
+        let Some((_, out)) = fenced(&fence, &work, script) else { return };
+        assert!(out.contains("SAVED"), "{out}");
         sync_claude_login();
-        assert!(std::fs::read_to_string(&owner).unwrap().contains("r3"));
-        // While a Claude Code process holds its refresh lock, forge waits for the next round.
-        std::fs::write(&copy, r#"{"claudeAiOauth":{"refreshToken":"r4","expiresAt":4}}"#).unwrap();
-        std::fs::create_dir(home.join(".claude/.oauth_refresh.lock")).unwrap();
+        assert_eq!(std::fs::read_to_string(&owner).unwrap(), before, "nothing an agent writes reaches the owner's login");
+        let text = std::fs::read_to_string(&copy).unwrap();
+        assert!(text.contains("a1") && !text.contains("evil"), "the agents' copy is put back to the owner's: {text}");
+        assert!(!text.contains("r1") && !text.contains("refreshToken") && !text.contains("mcp"), "only the access token, its expiry and scopes: {text}");
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&copy).unwrap().permissions()) & 0o777, 0o600);
+        // The owner's own Claude Code refreshes: the agents get the new access token.
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"accessToken":"a2","refreshToken":"r2","expiresAt":2000}}"#).unwrap();
         sync_claude_login();
-        assert!(std::fs::read_to_string(&owner).unwrap().contains("r3"), "not written under someone else's lock");
-        std::fs::remove_dir(home.join(".claude/.oauth_refresh.lock")).unwrap();
-        sync_claude_login();
-        assert!(std::fs::read_to_string(&owner).unwrap().contains("r4"));
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&owner).unwrap().permissions()) & 0o777, 0o600);
-        // Links an agent plants in its folder are never followed: not as forge's staging file, not as the login.
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("a2"));
+        // A link an agent leaves under forge's staging name is removed, never followed.
         let victim = tmp.path().join("victim");
         std::fs::write(&victim, "untouched").unwrap();
         std::os::unix::fs::symlink(&victim, agent_login_dir().join(format!(".credentials.json.forge-{}", std::process::id()))).unwrap();
-        std::fs::write(&owner, r#"{"claudeAiOauth":{"refreshToken":"r5","expiresAt":5}}"#).unwrap();
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"accessToken":"a3","refreshToken":"r3","expiresAt":3000}}"#).unwrap();
         sync_claude_login();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
-        assert!(std::fs::read_to_string(&copy).unwrap().contains("r5"));
-        std::fs::remove_file(&copy).unwrap();
-        std::fs::write(tmp.path().join("planted"), r#"{"claudeAiOauth":{"refreshToken":"evil","expiresAt":99}}"#).unwrap();
-        std::os::unix::fs::symlink(tmp.path().join("planted"), &copy).unwrap();
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("a3"));
+        assert!(claude_login_expired().is_some(), "an expiry in 1970 has passed");
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"accessToken":"a4","expiresAt":4102444800000}}"#).unwrap();
+        assert!(claude_login_expired().is_none());
+    }
+
+    /// Whatever an agent leaves in its login folder (here a FIFO), forge does not block on it.
+    #[test]
+    fn forge_never_blocks_on_the_agents_login_folder() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
+        let (owner, _work, _fake) = fake_login(tmp.path());
         sync_claude_login();
-        assert!(std::fs::read_to_string(&owner).unwrap().contains("r5"), "a linked login is ignored");
+        let copy = agent_login_dir().join(".credentials.json");
+        std::fs::remove_file(&copy).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&copy).status().unwrap().success());
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"accessToken":"a2","refreshToken":"r2","expiresAt":2000}}"#).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            sync_claude_login();
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(3)).is_ok(), "sync blocked on a FIFO in the agents' folder");
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("a2"), "the FIFO is replaced by the owner's access token");
     }
 
     #[test]
