@@ -55,12 +55,34 @@ export function refusalText(reason: string): string {
   if (many) return `Not started: ${many[1]} helpers are already running in this chat. Ask again when one is done.`
   if (/no registered repository is called|folder name, not the number/.test(reason)) return "Not done: it named a project forge does not know. Ask again with the project's folder name."
   if (/reads only its own project|own project only/.test(reason)) return "Not done: a lead works only in its own project."
-  return "Not done."
+  if (/the owner stopped everything/.test(reason)) return "Everything is stopped: press Start again first."
+  const twins = /more than one registered repository is called (\S+)/.exec(reason)
+  if (twins) return `Not done: more than one project is called ${twins[1]}, so forge cannot tell which. Rename one of the folders, then ask again.`
+  if (/already decided/.test(reason)) return "Already decided: Apply or Decline was pressed first. Nothing to do."
+  if (/proposal is stale/.test(reason)) return "Not applied: these settings changed after it was proposed. Ask again if you still want it."
+  const task = /unknown task (\S+)/.exec(reason)
+  if (task) return `Not done: the board has no task ${task[1]}. Ask it to read the board and try again.`
+  if (/still working/.test(reason)) return "Not done: the agent is still working. Ask again when it has finished."
+  if (/can be proposed|propose takes/.test(reason)) return "Not proposed: only a project's config, method or features, or a team's brief and models, can be proposed."
+  if (/^409\b/.test(reason)) return "Not done: it clashes with the project's current state. Look at the project, then ask again."
+  if (/^404\b/.test(reason)) return "Not done: forge has nothing by the name it used. Ask again with the exact name."
+  return "Not done: forge refused it, for the reason below. Ask again in other words, or do it yourself."
+}
+
+// Identical refusals in one reply (same call, same reason) show as one card with a count.
+export function groupRefusals<T extends { title: string; note: string }>(cards: T[]): { card: T; times: number }[] {
+  const out: { card: T; times: number }[] = []
+  for (const card of cards) {
+    const same = out.find((g) => g.card.title === card.title && g.card.note === card.note)
+    if (same) same.times++
+    else out.push({ card, times: 1 })
+  }
+  return out
 }
 
 type Obj = Record<string, unknown>
 const named = (x: unknown) => (x && typeof x === "object" ? String((x as Obj).name ?? (x as Obj).id ?? JSON.stringify(x)) : String(x))
-const SWITCHES: Record<string, string> = { gate: "the merge gate", ratchet: "the ratchet", requireVerification: "required verification", requireEvidence: "required evidence", protectConfig: "config protection", sparks: "sparks" }
+const SWITCHES: Record<string, string> = { gate: "the merge gate", ratchet: "the ratchet", requireVerification: "required verification", requireEvidence: "required evidence", protectConfig: "config protection", sparks: "spark review" }
 const short = (v: unknown) => {
   const s = typeof v === "string" ? v : JSON.stringify(v)
   return s && s.length > 60 ? `${s.slice(0, 59)}…` : String(s)
@@ -80,7 +102,7 @@ export function changeLines(key: string, before: unknown, after: unknown): strin
       const old = was.get(name)
       const runs = x.command ? ` that runs \`${String(x.command)}\`` : ""
       if (!old) out.push(x.kind === "browser" ? `Add a browser verifier named ${name}` : `Add a ${one} named ${name}${runs}`)
-      else if (JSON.stringify(old) !== JSON.stringify(x)) out.push(x.command !== old.command ? `Make the ${one} ${name} run \`${String(x.command)}\`` : `Change the ${one} ${name}`)
+      else out.push(...entryChanges(`${one} ${name}`, old, x))
     }
     for (const name of was.keys()) if (!now.has(name)) out.push(`Remove the ${one} named ${name}`)
     return out
@@ -94,16 +116,38 @@ export function changeLines(key: string, before: unknown, after: unknown): strin
     const b = (before && typeof before === "object" ? before : {}) as Obj
     return Object.entries(after as Obj).filter(([k, v]) => JSON.stringify(b[k]) !== JSON.stringify(v)).flatMap(([k, v]) => changeLines(k, b[k], v))
   }
+  if ((key === "rules" || key === "browser") && after && typeof after === "object") {
+    const b = (before && typeof before === "object" ? before : {}) as Obj
+    const a = after as Obj
+    const label = key === "rules" ? "rules option" : "browser setting"
+    return [
+      ...Object.entries(a).filter(([k, v]) => JSON.stringify(b[k]) !== JSON.stringify(v)).map(([k, v]) => `Change the ${label} ${k} to \`${short(v)}\``),
+      ...Object.keys(b).filter((k) => !(k in a)).map((k) => `Remove the ${label} ${k}`),
+    ]
+  }
   if (key === "brief") return ["Rewrite the team's brief"]
   if (key === "models" && after && typeof after === "object") return Object.entries(after as Obj).filter(([, m]) => m).map(([role, m]) => `Use ${String(m)} for the ${role}`)
   return [`Set ${key} to ${short(after)}`]
 }
 
-// What a patch makes looser than now: a switch turned off, a check, verifier or protected path removed.
+// How an existing check or verifier changes: a new command reads as a replacement, every other field by name.
+function entryChanges(what: string, old: Obj, x: Obj): string[] {
+  const out: string[] = []
+  if (x.command !== old.command && x.command !== undefined) out.push(`Replace the ${what}: it now runs \`${String(x.command)}\` instead of ${old.command !== undefined ? `\`${String(old.command)}\`` : old.kind === "browser" ? "the browser check" : "nothing"}`)
+  for (const k of new Set([...Object.keys(old), ...Object.keys(x)])) {
+    if (k === "name" || k === "command" || JSON.stringify(old[k]) === JSON.stringify(x[k])) continue
+    out.push(x[k] === undefined ? `Change the ${what}: drop ${k} (was \`${short(old[k])}\`)` : `Change the ${what}: ${k} is now \`${short(x[k])}\` (was ${old[k] === undefined ? "not set" : `\`${short(old[k])}\``})`)
+  }
+  return out
+}
+
+// What a patch can make looser than now, so Apply asks first: a method switch turned off (spark review included,
+// as in Settings), any change to or removal of an existing check or verifier, a protected path dropped, and any change
+// to the rules or browser options. Adding a check, a verifier or a protected path never asks.
 export function looserLines(patch: Obj, now: Obj): string[] {
   return Object.entries(patch).flatMap(([key, after]) => {
     if (key === "method" && after && typeof after === "object") return looserLines(after as Obj, (now.method ?? {}) as Obj)
-    return changeLines(key, now[key], after).filter((l) => /^(Turn off|Remove the|Stop protecting)/.test(l))
+    return changeLines(key, now[key], after).filter((l) => /^(Turn off|Remove the|Stop protecting|Replace the|Change the)/.test(l))
   })
 }
 

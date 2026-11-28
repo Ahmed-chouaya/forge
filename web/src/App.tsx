@@ -94,7 +94,6 @@ export function App() {
   const schedules = usePoll(() => api<Parameters<typeof inboxItems>[2]>("/api/schedules"), 15000, "schedules")
   const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? [], schedules.data ?? []).length
   const stop = useStop()
-  const [cancelled, setCancelled] = useState<number | null>(null)
   if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
   const running = (root: string) => (jobs.data ?? []).some((j) => j.repo === root && j.status === "running")
   const repoGlyph = (r: Repo) => (running(r.root) || r.team?.running ? "building" : !r.stats?.lastRun ? "idle" : r.stats.lastRun.ok ? "done" : "stuck")
@@ -105,7 +104,7 @@ export function App() {
       <div className="mx-3 grid gap-1">
         <Button variant="secondary" size="sm" onClick={() => { location.hash = "#/" }}>New chat</Button>
         {/* Pinned near the top, so it is never below every chat and repository. */}
-        <StopEverything stop={stop} onStopped={setCancelled} />
+        <StopEverything stop={stop} />
       </div>
       {(chats.data ?? []).length > 0 && (
         <SidebarSection label={`Chats with the ${ORCHESTRATOR}`} className="scrollbar-none max-h-60 overflow-y-auto">
@@ -136,8 +135,8 @@ export function App() {
 
   return (
     <StoppedContext.Provider value={stop.stopped}>
-    <AppShell sidebar={sidebar}>
-        <StoppedBanner stop={stop} cancelled={cancelled} />
+    <AppShell sidebar={sidebar} fill={route.page === "chat"}>
+        <StoppedBanner stop={stop} />
         {route.page === "repo" && repos.data?.[route.repo] ? (
           <RepoView key={route.repo} repo={repos.data[route.repo]!} route={route} jobs={(jobs.data ?? []).filter((j) => j.repo === repos.data![route.repo]!.root)} reload={() => { void repos.reload(); void jobs.reload() }} />
         ) : route.page === "repo" && repos.data ? (
@@ -158,24 +157,36 @@ export function App() {
   )
 }
 
-type Stop = { stopped: boolean; reload: () => Promise<void> }
+// What the stop did is kept by the server with the stopped state, so every tab says the same until Start again.
+type StopState = { stopped: boolean; cancelled?: number | null; leftRunning?: number | null }
+type Stop = StopState & { reload: () => Promise<void> }
 
 function useStop(): Stop {
-  const state = usePoll(() => api<{ stopped: boolean }>("/api/stop-all"), 5000, "stopped")
-  return { stopped: Boolean(state.data?.stopped), reload: state.reload }
+  const state = usePoll(() => api<StopState>("/api/stop-all"), 5000, "stopped")
+  return { ...state.data, stopped: Boolean(state.data?.stopped), reload: state.reload }
+}
+
+const agents = (n: number) => `${n} agent${n === 1 ? "" : "s"}`
+
+// The banner's second sentence: what the stop did to the agents that were running then.
+function stopNote({ cancelled, leftRunning }: StopState): string {
+  const out: string[] = []
+  if (cancelled) out.push(`The stop cancelled ${agents(cancelled)}.`)
+  if (leftRunning) out.push(`It left ${agents(leftRunning)} running: they finish what they are doing, and their merges wait for Start again.`)
+  if (!out.length && cancelled === 0) out.push("No agent was running.")
+  return out.join(" ")
 }
 
 // The sidebar's Stop everything button and its confirmation. Hidden while stopped: the banner takes over.
-function StopEverything({ stop, onStopped }: { stop: Stop; onStopped: (cancelled: number) => void }) {
+function StopEverything({ stop }: { stop: Stop }) {
   const [asking, setAsking] = useState(false)
   const [cancel, setCancel] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const act = async () => {
     setError(null)
     try {
-      const res = await post<{ cancelled: number }>("/api/stop-all", { cancel })
+      await post("/api/stop-all", { cancel })
       setAsking(false)
-      onStopped(res.cancelled ?? 0)
       await stop.reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -199,7 +210,7 @@ function StopEverything({ stop, onStopped }: { stop: Stop; onStopped: (cancelled
 }
 
 // The stopped state at the top of every page, with Start again (which asks first: it restarts everything at once).
-function StoppedBanner({ stop, cancelled }: { stop: Stop; cancelled: number | null }) {
+function StoppedBanner({ stop }: { stop: Stop }) {
   const [asking, setAsking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   if (!stop.stopped) return null
@@ -213,11 +224,11 @@ function StoppedBanner({ stop, cancelled }: { stop: Stop; cancelled: number | nu
       setError(e instanceof Error ? e.message : String(e))
     }
   }
-  const note = cancelled === null ? "" : cancelled ? ` The stop cancelled ${cancelled} running agent${cancelled > 1 ? "s" : ""}.` : " No running agent was cancelled."
+  const note = stopNote(stop)
   return (
     <div className="mb-6 grid gap-2">
       <Banner tone="waiting" title="Stopped" action={<Button variant="secondary" size="sm" onClick={() => setAsking(true)}>Start again</Button>}>
-        No new agents, automations or merges until you start again.{note}
+        No new agents, automations or merges until you start again.{note && ` ${note}`}
       </Banner>
       <ErrorNote error={error} />
       <Dialog open={asking} onClose={() => setAsking(false)} title="Start again">

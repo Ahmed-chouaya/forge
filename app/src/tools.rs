@@ -312,12 +312,13 @@ pub async fn current_value(jobs: &SharedJobs, resolved: &str, kind: &str) -> Res
     Ok(if kind == "team" { value["team"].clone() } else { value })
 }
 
-/// Open proposals in a chat view (`orchestrator::view`): `current` holds the patched keys' values now, and `stale` is
-/// set as soon as they differ from what the proposal was made from, so the owner sees it before pressing Apply.
+/// Open and stale proposals in a chat view (`orchestrator::view`): `current` holds the patched keys' values now, so
+/// the owner sees what changed; an open one is marked `stale` as soon as they differ from what it was made from,
+/// before anyone presses Apply.
 pub async fn mark_open_proposals(jobs: &SharedJobs, v: &mut Value) {
     let Some(messages) = v["messages"].as_array_mut() else { return };
     for card in messages.iter_mut().flat_map(|m| m["cards"].as_array_mut().into_iter().flatten()) {
-        if card["kind"] != "proposal" || card["state"] != "open" {
+        if card["kind"] != "proposal" || (card["state"] != "open" && card["state"] != "stale") {
             continue;
         }
         let Some(resolved) = card["path"].as_str().and_then(|p| resolve_path(p).ok()) else { continue };
@@ -325,7 +326,9 @@ pub async fn mark_open_proposals(jobs: &SharedJobs, v: &mut Value) {
         let keys: Vec<String> = card["patch"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
         let Ok(current) = current_value(jobs, &resolved, kind).await else { continue };
         card["current"] = Value::Object(keys.iter().map(|k| (k.clone(), current.get(k).cloned().unwrap_or(Value::Null))).collect());
-        card["stale"] = json!(card["base_hash"].as_str() != Some(base_hash(&current, &keys).as_str()));
+        if card["state"] == "open" {
+            card["stale"] = json!(card["base_hash"].as_str() != Some(base_hash(&current, &keys).as_str()));
+        }
     }
 }
 
@@ -750,6 +753,14 @@ mod tests {
         let card = shown().await;
         assert_eq!(card["stale"], true, "the owner changed the checks in Settings: {card}");
         assert_eq!(card["current"]["checks"][0]["name"], "tests", "the card shows the value now: {card}");
+        // Once Apply refused it, the card is stored stale and still shows what changed.
+        orchestrator::with_thread(&thread, |t| {
+            t.messages[0].cards[0].state = Some("stale".into());
+            Ok(())
+        })
+        .unwrap();
+        let card = shown().await;
+        assert_eq!(card["current"]["checks"][0]["name"], "tests", "a stored-stale card shows the value now too: {card}");
     }
 
     #[tokio::test]

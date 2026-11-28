@@ -5,6 +5,7 @@
   { "mcp": { "tool": "propose", "args": { "path": "/api/repos/REPO/config", "patch": { "checks": [{ "name": "types", "command": "true", "format": "exit" }] }, "why": "Type errors should block a merge." } } },
   { "mcp": { "tool": "propose", "args": { "path": "/api/repos/REPO/config", "patch": { "verifiers": [{ "name": "format", "kind": "command", "command": "true" }] }, "why": "Formatting should be checked." } } },
   { "mcp": { "tool": "propose", "args": { "path": "/api/repos/REPO/method", "patch": { "ratchet": false }, "why": "The ratchet slows the first week down." } } },
+  { "mcp": { "tool": "propose", "args": { "path": "/api/repos/REPO/config", "patch": { "checks": [{ "name": "lint", "command": "npm run lint", "format": "exit" }] }, "why": "Lint with the project's own script." } } },
   { "mcp": { "tool": "delegate", "args": { "repo": "REPO", "task": "Read the README.", "title": "README", "model": "fake:child-1s" } } },
-  { "result": "I messaged the lead, proposed five changes for you to decide, and asked a helper to read the README." }
+  { "result": "I messaged the lead, proposed six changes for you to decide, and asked a helper to read the README." }
 ] }

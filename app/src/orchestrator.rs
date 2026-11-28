@@ -366,12 +366,6 @@ pub fn add_card(thread: &str, card: Card) {
     });
 }
 
-/// The chat whose orchestrator messaged `repo`'s lead at about `at` (the lead chat links back to it).
-pub fn chat_that_messaged(repo: &str, at: i64) -> Option<(String, String)> {
-    let path = format!("/api/repos/{}/team/chat", repo_name(repo));
-    threads().into_iter().find(|t| t.messages.iter().flat_map(|m| m.cards.iter()).chain(t.pending_cards.iter()).any(|c| c.kind == "action" && c.path.as_deref() == Some(path.as_str()) && c.at.is_some_and(|x| (x - at).abs() <= 5))).map(|t| (t.id, t.title))
-}
-
 /// The thread holding a card, and the card.
 pub fn find_card(id: &str) -> Option<(String, Card)> {
     threads().into_iter().find_map(|t| t.messages.iter().flat_map(|m| m.cards.iter()).find(|c| c.id == id).map(|c| (t.id.clone(), c.clone())))

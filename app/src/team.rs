@@ -183,6 +183,9 @@ pub struct Said {
     /// Files the owner attached (screenshots, PDFs, notes).
     #[serde(default)]
     pub files: Vec<Attachment>,
+    /// The orchestrator chat a line came from (its thread id), when the orchestrator wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -373,7 +376,7 @@ pub fn owner_reply(team: &mut Team, did: &str, text: &str, ask: bool, files: Vec
     let lower = text.to_lowercase();
     let question = ask || text.ends_with('?') || ["what ", "what's", "is ", "are ", "should ", "how ", "why ", "can ", "could ", "would ", "which "].iter().any(|w| lower.starts_with(w));
     let d = team.decisions.iter_mut().find(|d| d.id == did).ok_or_else(|| anyhow::anyhow!("unknown decision {did}"))?;
-    d.thread.push(Said { by: "owner".into(), text: text.into(), at: now_secs(), files });
+    d.thread.push(Said { by: "owner".into(), text: text.into(), at: now_secs(), files, thread: None });
     if question {
         // A question is answered on its own, right away (see `start_replies`); it does not re-plan the board.
         d.answer = None;
@@ -1014,7 +1017,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
     for r in plan["replies"].as_array().into_iter().flatten() {
         let (Some(did), Some(text)) = (r["decision"].as_str(), r["text"].as_str().filter(|t| !t.trim().is_empty())) else { continue };
         if let Some(d) = team.decisions.iter_mut().find(|d| d.id == did) {
-            d.thread.push(Said { by: "lead".into(), text: text.into(), at: now_secs(), files: vec![] });
+            d.thread.push(Said { by: "lead".into(), text: text.into(), at: now_secs(), files: vec![], thread: None });
             let options = strs(&r["options"]);
             if !options.is_empty() {
                 d.options = options;
@@ -1034,7 +1037,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
             // A re-ask ("D2: How should users sign in?") goes into D2's thread instead of becoming D10.
             let named = question.split_once(':').map(|(id, _)| id.trim()).filter(|id| id.starts_with('D') && id[1..].chars().all(|c| c.is_ascii_digit()) && id.len() > 1);
             if let Some(d) = named.and_then(|id| team.decisions.iter_mut().find(|d| d.id == id)) {
-                d.thread.push(Said { by: "lead".into(), text: format!("{}\n{}", question.split_once(':').unwrap().1.trim(), q["why"].as_str().unwrap_or("")), at: now_secs(), files: vec![] });
+                d.thread.push(Said { by: "lead".into(), text: format!("{}\n{}", question.split_once(':').unwrap().1.trim(), q["why"].as_str().unwrap_or("")), at: now_secs(), files: vec![], thread: None });
                 let options = strs(&q["options"]);
                 if !options.is_empty() {
                     d.options = options;
@@ -1167,7 +1170,7 @@ fn start_replies(jobs: &SharedJobs, team: &mut Team) {
             }
             Err(e) => {
                 let d = team.decisions.iter_mut().find(|x| x.id == did).unwrap();
-                d.thread.push(Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs(), files: vec![] });
+                d.thread.push(Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs(), files: vec![], thread: None });
             }
         }
     }
@@ -1181,7 +1184,7 @@ fn collect_replies(jobs: &SharedJobs, team: &mut Team) {
         }
         d.reply_job = None;
         let text = Jobs::summary_of(&job).filter(|t| !t.trim().is_empty() && job.status == Status::Ok);
-        d.thread.push(Said { by: "lead".into(), text: text.unwrap_or_else(|| format!("(I could not answer this time: {}. Ask again, or switch the lead's model.)", runtime_error(&job).unwrap_or_else(|| "the run failed".into()))), at: now_secs(), files: vec![] });
+        d.thread.push(Said { by: "lead".into(), text: text.unwrap_or_else(|| format!("(I could not answer this time: {}. Ask again, or switch the lead's model.)", runtime_error(&job).unwrap_or_else(|| "the run failed".into()))), at: now_secs(), files: vec![], thread: None });
     }
 }
 
@@ -1202,11 +1205,12 @@ pub fn owner_key(team: &mut Team, name: &str, value: &str) -> Result<String> {
 }
 
 /// The orchestrator writes to the lead: shown as the orchestrator's, never as the owner's.
-pub fn orchestrator_chat(team: &mut Team, text: &str) -> Result<()> {
+/// `thread`: the orchestrator chat it came from, so the lead chat links back to it.
+pub fn orchestrator_chat(team: &mut Team, text: &str, thread: Option<&str>) -> Result<()> {
     if text.trim().is_empty() {
         bail!("write something to the lead");
     }
-    push_chat(team, Said { by: "orchestrator".into(), text: text.trim().into(), at: now_secs(), files: vec![] });
+    push_chat(team, Said { by: "orchestrator".into(), text: text.trim().into(), at: now_secs(), files: vec![], thread: thread.map(String::from) });
     Ok(())
 }
 
@@ -1214,7 +1218,7 @@ pub fn owner_chat(team: &mut Team, text: &str, files: Vec<Attachment>) -> Result
     if text.trim().is_empty() && files.is_empty() {
         bail!("write something to the lead");
     }
-    push_chat(team, Said { by: "owner".into(), text: text.trim().into(), at: now_secs(), files });
+    push_chat(team, Said { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, thread: None });
     Ok(())
 }
 
@@ -1290,7 +1294,7 @@ fn helpers_due(jobs: &Jobs, team: &Team) -> bool {
 fn report_helpers(jobs: &SharedJobs, team: &mut Team) {
     let done: Vec<Job> = team.chat_delegates.iter().filter(|d| !team.chat_reported.contains(d)).filter_map(|d| jobs.job(d)).filter(|j| j.status != Status::Running).collect();
     for job in done {
-        push_chat(team, Said { by: "delegate".into(), text: crate::orchestrator::delegate_text(&job), at: now_secs(), files: vec![] });
+        push_chat(team, Said { by: "delegate".into(), text: crate::orchestrator::delegate_text(&job), at: now_secs(), files: vec![], thread: None });
         team.chat_reported.push(job.id.clone());
         if job.worktree.is_some() {
             let _ = jobs.discard(&job.id);
@@ -1311,7 +1315,7 @@ fn start_chat(jobs: &SharedJobs, team: &mut Team) {
         Err(e) => {
             // Mark it answered first, so a start failure does not retry every pass.
             team.chat_answered = Some(team.chat_total);
-            push_chat(team, Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs(), files: vec![] });
+            push_chat(team, Said { by: "lead".into(), text: format!("(I could not start to answer: {e:#})"), at: now_secs(), files: vec![], thread: None });
         }
     }
 }
@@ -1342,7 +1346,7 @@ fn collect_chat(jobs: &SharedJobs, team: &mut Team) {
     team.chat_answered = Some(team.chat_turn);
     if job.status != Status::Ok {
         let why = runtime_error(&job).unwrap_or_else(|| "the run failed".into());
-        push_chat(team, Said { by: "lead".into(), text: format!("(I could not answer this time: {why}. Write again, or switch the lead's model in Team settings.)"), at: now_secs(), files: vec![] });
+        push_chat(team, Said { by: "lead".into(), text: format!("(I could not answer this time: {why}. Write again, or switch the lead's model in Team settings.)"), at: now_secs(), files: vec![], thread: None });
         return;
     }
     let full = Jobs::summary_of(&job).unwrap_or_default();
@@ -1392,7 +1396,7 @@ fn collect_chat(jobs: &SharedJobs, team: &mut Team) {
     if text.is_empty() {
         text = "(done)".into();
     }
-    push_chat(team, Said { by: "lead".into(), text, at: now_secs(), files: vec![] });
+    push_chat(team, Said { by: "lead".into(), text, at: now_secs(), files: vec![], thread: None });
 }
 
 /// Removes worktrees and branches that only finished or cancelled tasks used (replaced and cancelled work, leftovers
@@ -2397,7 +2401,7 @@ mod tests {
     #[test]
     fn lead_chat_answers_lines_written_during_a_reply() {
         let mut t = review_team();
-        let said = |by: &str| Said { by: by.into(), text: "x".into(), at: 0, files: vec![] };
+        let said = |by: &str| Said { by: by.into(), text: "x".into(), at: 0, files: vec![], thread: None };
         assert!(!chat_due(&t));
         owner_chat(&mut t, "first", vec![]).unwrap();
         assert!(chat_due(&t));
@@ -2420,7 +2424,7 @@ mod tests {
     #[test]
     fn only_the_owners_lines_make_a_lead_reply_an_owner_turn() {
         let mut t = review_team();
-        let said = |by: &str| Said { by: by.into(), text: "x".into(), at: 0, files: vec![] };
+        let said = |by: &str| Said { by: by.into(), text: "x".into(), at: 0, files: vec![], thread: None };
         let jobs = Jobs::default();
         // Trimmed history, so line numbers do not start at 1.
         for _ in 0..250 {
@@ -2461,7 +2465,7 @@ mod tests {
         write_json(&file_for("/r"), &old).unwrap();
         let mut t = load("/r").unwrap();
         t.chat_answered = Some(t.chat_turn); // the running reply ends
-        push_chat(&mut t, Said { by: "lead".into(), text: "done".into(), at: 1, files: vec![] });
+        push_chat(&mut t, Said { by: "lead".into(), text: "done".into(), at: 1, files: vec![], thread: None });
         assert!(!chat_due(&t), "the owner's line was answered by the reply that was running");
     }
 

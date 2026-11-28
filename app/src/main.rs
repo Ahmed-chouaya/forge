@@ -261,8 +261,10 @@ mod file_tests {
         .unwrap();
         team::create(&root, "a brief that is long enough to be accepted", team::Models::default(), false).unwrap();
         let t = team::with_team(&root, |t| {
-            t.chat.push(team::Said { by: "orchestrator".into(), text: "Plan the hello file.".into(), at, files: vec![] });
-            t.chat.push(team::Said { by: "delegate".into(), text: "Helper: README (done):\n\nIt says hi.".into(), at, files: vec![] });
+            t.chat.push(team::Said { by: "orchestrator".into(), text: "Plan the hello file.".into(), at, files: vec![], thread: Some(thread.id.clone()) });
+            t.chat.push(team::Said { by: "delegate".into(), text: "Helper: README (done):\n\nIt says hi.".into(), at, files: vec![], thread: None });
+            // Written before lines stored their chat, at the very second of the card: no guessed link.
+            t.chat.push(team::Said { by: "orchestrator".into(), text: "An old line.".into(), at, files: vec![], thread: None });
             t.chat_delegates = vec!["h1".into(), "h2".into()];
             t.chat_reported = vec!["h1".into()];
             Ok(t.clone())
@@ -273,6 +275,7 @@ mod file_tests {
         assert_eq!(v["chat"][0]["fromChat"]["id"], thread.id.as_str(), "{v}");
         assert_eq!((v["chat"][1]["job"]["id"].clone(), v["chat"][1]["job"]["state"].clone()), (json!("h1"), json!("ok")), "{}", v["chat"]);
         assert_eq!(v["helpers"].as_array().unwrap().iter().map(|h| h["id"].clone()).collect::<Vec<_>>(), [json!("h2")]);
+        assert!(v["chat"][2].get("fromChat").is_none(), "{}", v["chat"]);
     }
 
     #[tokio::test]
@@ -338,6 +341,20 @@ mod file_tests {
         assert_eq!(state(&b), "applied", "its change is in the file");
         assert_eq!(state(&a), "open", "nothing was written: the owner decides again");
         assert_eq!(read_json(&proj.join("forge.json")).unwrap(), written, "settling writes nothing");
+    }
+
+    #[tokio::test]
+    async fn the_stopped_state_keeps_what_the_stop_did_until_start_again() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, _proj) = home_with_project();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        jobs.put(serde_json::from_value(json!({ "id": "w1", "repo": "/r", "kind": "task", "title": "T1", "status": "running", "started": 0, "ended": null, "agent": true })).unwrap());
+        assert!(stop_all(State(jobs.clone()), Some(Json(StopAll { cancel: false }))).await.is_ok());
+        let Json(state) = stop_state().await.ok().unwrap();
+        assert_eq!((state["stopped"].clone(), state["cancelled"].clone(), state["leftRunning"].clone()), (json!(true), json!(0), json!(1)), "{state}");
+        assert!(start_all().await.is_ok());
+        let Json(state) = stop_state().await.ok().unwrap();
+        assert_eq!((state["stopped"].clone(), state["cancelled"].clone()), (json!(false), Value::Null), "Start again clears it: {state}");
     }
 
     #[tokio::test]
@@ -940,8 +957,9 @@ fn lead_chat_links(jobs: &SharedJobs, t: &team::Team, v: &mut Value) {
                 }
             }
             "orchestrator" => {
-                if let Some((id, title)) = orchestrator::chat_that_messaged(&t.repo, said.at) {
-                    v["chat"][i]["fromChat"] = json!({ "id": id, "title": title });
+                // Lines written before the thread was stored have none: they get no link rather than a guessed one.
+                if let Some(chat) = said.thread.as_deref().and_then(orchestrator::load_thread) {
+                    v["chat"][i]["fromChat"] = json!({ "id": chat.id, "title": chat.title });
                 }
             }
             _ => {}
@@ -1082,7 +1100,7 @@ async fn team_chat(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body):
         if team::load(&root).is_none() {
             return Err(ApiError(StatusCode::NOT_FOUND, "this project has no team yet".into()));
         }
-        team::with_team(&root, |t| team::orchestrator_chat(t, &body.text))?;
+        team::with_team(&root, |t| team::orchestrator_chat(t, &body.text, caller.as_ref().filter(|c| c.lead_repo.is_none()).and_then(|c| c.thread.as_deref())))?;
         return Ok(Json(json!({ "ok": true })));
     }
     let mut files = vec![];
@@ -1212,18 +1230,28 @@ struct StopAll {
 /// work). With `cancel`, running agents are stopped too, except the owner's own chat turns.
 async fn stop_all(State(jobs): State<SharedJobs>, body: Option<Json<StopAll>>) -> ApiResult {
     jobs::set_stopped(true)?;
+    let running = jobs.running_agents_except_owner_turns();
     let cancelled = if body.is_some_and(|b| b.cancel) {
-        let ids = jobs.running_agents_except_owner_turns();
-        team::spare_cancelled(&ids);
-        ids.iter().filter(|id| jobs.cancel(id).is_ok()).count()
+        team::spare_cancelled(&running);
+        running.iter().filter(|id| jobs.cancel(id).is_ok()).count()
     } else {
         0
     };
-    Ok(Json(json!({ "stopped": true, "cancelled": cancelled })))
+    // Kept with the stopped state, so every tab's banner says what the stop did until Start again clears it.
+    let state = json!({ "at": now_secs(), "cancelled": cancelled, "leftRunning": running.len() - cancelled });
+    write_json(&stopped_json(), &state)?;
+    Ok(Json(json!({ "stopped": true, "cancelled": cancelled, "leftRunning": running.len() - cancelled })))
+}
+
+// The file jobs::set_stopped writes; its presence is what "stopped" means.
+fn stopped_json() -> PathBuf {
+    forge_home().join("app").join("stopped.json")
 }
 
 async fn stop_state() -> ApiResult {
-    Ok(Json(json!({ "stopped": jobs::stopped() })))
+    let stopped = jobs::stopped();
+    let state = if stopped { read_json(&stopped_json()).unwrap_or(json!({})) } else { json!({}) };
+    Ok(Json(json!({ "stopped": stopped, "cancelled": state.get("cancelled"), "leftRunning": state.get("leftRunning") })))
 }
 
 async fn start_all() -> ApiResult {

@@ -8,7 +8,7 @@ import { useAttachments } from "../hooks/useAttachments"
 import { PendingChips, SentChips } from "../ui/AttachmentChips"
 import { ModelPicker } from "../ui/ModelPicker"
 import { Markdown } from "../ui/Markdown"
-import { callTitle, changeLines, helperBody, looserLines, proposalTitle, refusalText } from "../ui/cardTitles"
+import { callTitle, changeLines, groupRefusals, helperBody, looserLines, proposalTitle, refusalText } from "../ui/cardTitles"
 import { ago } from "../ui/format"
 
 export const ORCHESTRATOR = "Orchestrator"
@@ -89,11 +89,12 @@ function Proposal({ card, reload }: { card: ChatCard; reload: () => Promise<void
       <ul className="grid gap-1">{lines.map((l, i) => <li key={i}><Plain text={l} /></li>)}</ul>
       {state === "stale" && (
         <div className="grid gap-1 text-muted">
-          <p>These settings changed after it was proposed, so Apply would refuse it. Ask again if you still want it.</p>
+          <p>{card.state === "stale" ? "Apply refused it: these settings changed after it was proposed." : "These settings changed after it was proposed, so Apply would refuse it."} Ask again if you still want it.</p>
           {since.map((l, i) => <p key={i}>Since then: <Plain text={l} /></p>)}
         </div>
       )}
-      <ErrorNote error={error} />
+      {/* A refused Apply turns the card stale, which says it in plain words. */}
+      {state !== "stale" && <ErrorNote error={error} />}
       <Collapsible summary="Show the exact change">
         {card.path && <span className="text-label text-muted [overflow-wrap:anywhere]">{card.path}</span>}
         {keys.map((key) => (
@@ -137,7 +138,7 @@ export function HelperCard({ id, title, repoName, repoId, state, last }: { id?: 
   )
 }
 
-function Card({ card, act, reload }: { card: ChatCard; act: (card: ChatCard, action: string) => void; reload: () => Promise<void> }) {
+function Card({ card, act, reload, times = 1 }: { card: ChatCard; act: (card: ChatCard, action: string) => void; reload: () => Promise<void>; times?: number }) {
   if (card.kind === "proposal") return <Proposal card={card} reload={reload} />
   if (card.kind === "delegate") return <HelperCard id={card.id} title={card.title} repoName={card.repoName} repoId={card.repoId} state={card.state ?? ""} />
   if (card.kind === "refused" || card.kind === "action") {
@@ -146,7 +147,7 @@ function Card({ card, act, reload }: { card: ChatCard; act: (card: ChatCard, act
     const call = plain !== raw && <span className="text-label text-muted [overflow-wrap:anywhere]">{raw}</span>
     if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={plain} tag="Done" tagTone="success">{call}</ActionCard>
     return (
-      <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title={plain} tag="Refused" tagTone="danger">
+      <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title={plain} tag={times > 1 ? `Refused ${times} times` : "Refused"} tagTone="danger">
         <p>{refusalText(card.note)}</p>
         <span className="text-label text-muted [overflow-wrap:anywhere]">Forge said: {card.note}</span>
         {call}
@@ -220,7 +221,7 @@ function Thread({ id }: { id: string }) {
   const helpers = c?.helpers ?? []
   if (chat.error && !c) return <ErrorNote error={chat.error} />
   return (
-    <div className="mx-auto flex h-[calc(100vh-7rem)] max-w-180 flex-col gap-4 md:h-[calc(100vh-4rem)]">
+    <div className="mx-auto flex min-h-0 w-full max-w-180 flex-1 flex-col gap-4">
       <h1 className="truncate font-bold">{c?.title ?? "…"}</h1>
       <div ref={box} className="min-h-0 flex-1 overflow-y-auto pr-1">
         <ChatThread label={`Chat with the ${ORCHESTRATOR}`}>
@@ -239,7 +240,7 @@ function Thread({ id }: { id: string }) {
               // Refusals come first, so the reply's words cannot hide them.
               <ChatMessage key={i} from="agent" author={`${m.by === "delegate" ? "Helper (read-only)" : ORCHESTRATOR}, ${ago(m.at)}`} glyph={m.by === "delegate" && m.cards[0]?.state !== "ok" ? "stuck" : "done"}>
                 {m.helperTurn && <p className="text-label text-muted">Started when the helpers finished: it can read but not act.</p>}
-                {m.cards.filter((card) => card.kind === "refused").map((card, j) => <Card key={`r${j}`} card={card} act={act} reload={reload} />)}
+                {groupRefusals(m.cards.filter((card) => card.kind === "refused")).map(({ card, times }, j) => <Card key={`r${j}`} card={card} times={times} act={act} reload={reload} />)}
                 <Markdown text={m.by === "delegate" ? helperBody(m.text) : m.text} />
                 {m.cards.filter((card) => card.kind !== "refused").map((card, j) => <Card key={j} card={card} act={act} reload={reload} />)}
               </ChatMessage>

@@ -27,8 +27,9 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, what: s
 }
 
 // One project with a team, a lead chat holding an orchestrator message and a helper result, and an orchestrator chat
-// holding an action card, a helper card and message, proposals in every state (applied, stale, declined, open, and an
-// open one that loosens the rules), and the reply of the turn the helper's result started (its calls refused).
+// holding an action card, a helper card and message, proposals in every state (applied, stale after Apply refused it,
+// declined, open, an open one that loosens the rules, and an open one already stale when the page loads), and the reply
+// of the turn the helper's result started (its calls refused, identical refusals collapsed).
 let made: Promise<{ chat: string; repo: number }> | undefined;
 function arrange(request: Request, base: string) {
   made ??= (async () => {
@@ -49,15 +50,15 @@ function arrange(request: Request, base: string) {
     expect(started.status).toBe(200);
     const chat = ((await started.json()) as { id: string }).id;
     const read = async () => (await (await request.get(`${base}/api/chats/${encodeURIComponent(chat)}`)).json()) as Chat;
-    // After the helper, a second turn the owner did not start runs the same script: wait for it, then use the first five proposals.
+    // After the helper, a second turn the owner did not start runs the same script: wait for it, then use the first six proposals.
     const c = await until(read, (t) => !t.busy && t.messages.filter((m) => m.by === 'orchestrator').length >= 2, 'the turn after the helper');
-    const proposals = c.messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 5);
-    expect(proposals.length).toBe(5);
+    const proposals = c.messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 6);
+    expect(proposals.length).toBe(6);
     const decide = (card: Card | undefined, decision: string) => request.post(`${base}/api/proposals/${encodeURIComponent(card!.id!)}`, { json: { decision }, headers });
     expect((await decide(proposals[0], 'apply')).status).toBe(200);
     expect((await decide(proposals[1], 'apply')).status).toBe(409);
     expect((await decide(proposals[2], 'decline')).status).toBe(200);
-    expect((await read()).messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 5).map((k) => k.state ?? 'open')).toEqual(['applied', 'stale', 'declined', 'open', 'open']);
+    expect((await read()).messages.flatMap((m) => m.cards).filter((k) => k.kind === 'proposal').slice(0, 6).map((k) => k.state ?? 'open')).toEqual(['applied', 'stale', 'declined', 'open', 'open', 'open']);
     await until(team, (t) => t.some((m) => m.by === 'orchestrator') && t.at(-1)?.by === 'lead', 'the lead to answer the orchestrator');
     for (const who of ['orch', 'lead']) rmSync(new URL(`fake/tmp-${who}-${name}.json`, import.meta.url));
     return { chat, repo };
@@ -147,17 +148,20 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       await app.startRecording({ name: `new-ui-${width}` });
 
       await app.open(`/#/c/${encodeURIComponent(chat)}`);
-      await expect(screen.getByText('Stale')).toBeVisible({ timeout: 30_000 });
+      await expect(screen.getByText('Stale').first()).toBeVisible({ timeout: 30_000 });
       await check('chat-action-card', { sel: 'section', has: ['The orchestrator did'] });
       await check('proposal-open', { sel: 'section', has: ['Proposed change', 'Waiting for you'] });
       await check('proposal-applied', { sel: 'section', has: ['Proposed change', 'Applied'] });
       await check('proposal-declined', { sel: 'section', has: ['Proposed change', 'Declined'] });
-      await check('proposal-stale', { sel: 'section', has: ['Proposed change', 'Stale'] });
+      // Stored stale (Apply refused it) and stale when the page loaded (Apply not pressed): both say what changed since.
+      await check('proposal-stale', { sel: 'section', has: ['Proposed change', 'Apply refused it', 'Since then'] });
+      await check('proposal-stale-on-load', { sel: 'section', has: ['Proposed change', 'so Apply would refuse it', 'Since then: Add a check named lint'] });
+      await expect(screen.getByText(/would refuse it/)).toHaveCount(1);
       // Only an open proposal keeps the spark edge on its "+" box.
       const sparkEdges = await browser.evaluate(() => [...document.querySelectorAll('section')].filter((s) => s.textContent?.includes('Proposed change') && /Applied|Declined|Stale/.test(s.textContent)).map((s) => s.querySelectorAll('pre[class*="border-spark"]').length));
-      expect(sparkEdges).toEqual([0, 0, 0]);
+      expect(sparkEdges).toEqual([0, 0, 0, 0]);
       // A decided proposal (here one Apply found stale) offers no buttons.
-      await expect(screen.getByRole('region', { name: /, Stale, / }).getByRole('button', { name: /^Decline:/ })).toHaveCount(0);
+      await expect(screen.getByRole('region', { name: /, Stale, Add a check named tests/ }).getByRole('button', { name: /^Decline:/ })).toHaveCount(0);
       await check('helper-card', { sel: 'section', has: ['Read-only helper in'] });
       await check('helper-message', { sel: 'span', has: ['Helper (read-only)'], up: 1 });
       // The helper's message does not repeat the heading its card shows.
@@ -175,6 +179,8 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       expect(order.refused > 0 && order.refused < order.words).toBe(true);
       await expect(screen.getByText('Not done: the orchestrator can only act in a reply to your own message. Ask it again.').first()).toBeVisible();
       await expect(screen.getByRole('region', { name: /Start a read-only helper in forge-e2e-ui-/ }).first()).toBeVisible();
+      // The six refused proposals of that turn (same call, same reason) are one card with a count.
+      await expect(screen.getByRole('region', { name: /Propose a change to the config of forge-e2e-ui-.*Refused 5 times/ })).toHaveCount(1);
       // Apply on a proposal that turns a rule off asks first.
       await screen.getByRole('button', { name: /^Apply: Change the ratchet of/ }).click();
       await expect(screen.getByRole('dialog').getByText('Turn off the ratchet')).toBeVisible();
@@ -209,8 +215,25 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       // The stopped state is a Banner at the top of every page (menu closed on a phone) with Start again as its action,
       // and it says how many agents the stop cancelled.
       await expect(screen.getByRole('status').filter({ hasText: 'Stopped' }).getByRole('button', { name: 'Start again' })).toBeVisible({ timeout: 10_000 });
-      await expect(screen.getByRole('status').filter({ hasText: /cancelled \d+ running agent|No running agent was cancelled/ })).toBeVisible();
+      await expect(screen.getByRole('status').filter({ hasText: /The stop cancelled \d+ agents?\.|No agent was running\./ })).toBeVisible();
       await check('stopped', { sel: '[role=status]', has: ['Stopped'], up: 1 });
+      // A chat thread fits under the banner: the composer is whole in the viewport and the page itself never scrolls.
+      await app.open(`/#/c/${encodeURIComponent(chat)}`);
+      await expect(screen.getByRole('status').filter({ hasText: 'Stopped' })).toBeVisible({ timeout: 10_000 });
+      await expect(screen.getByText('Stale').first()).toBeVisible({ timeout: 30_000 });
+      const fit = await browser.evaluate(() => {
+        let composer = document.querySelector('textarea')!.parentElement!;
+        while (![...composer.querySelectorAll('button')].some((x) => x.textContent?.trim() === 'Send')) composer = composer.parentElement!;
+        const box = composer.getBoundingClientRect();
+        const page = document.scrollingElement!;
+        // On a wide screen the thread sits right of the sidebar, never under or beside it in the wrong column.
+        const sidebar = document.getElementById('pyre-sidebar')!.getBoundingClientRect();
+        const besideSidebar = innerWidth < 768 || box.left >= sidebar.right;
+        return { top: Math.round(box.top), bottom: Math.round(box.bottom), viewport: innerHeight, pageScrolls: page.scrollHeight > page.clientHeight + 1, besideSidebar };
+      });
+      expect(fit.top >= 0 && fit.bottom <= fit.viewport && !fit.pageScrolls && fit.besideSidebar ? 'fits' : JSON.stringify(fit)).toBe('fits');
+      await check('stopped-chat', { sel: '[role=status]', has: ['Stopped'], up: 1 });
+      expect(await browser.evaluate(sendFits)).toEqual([]);
       await app.open(`/#/r/${repo}/team`);
       await expect(screen.getByRole('status').filter({ hasText: 'Stopped' })).toBeVisible({ timeout: 10_000 });
       await expect(screen.getByText('Workers wait: everything is stopped.')).toBeVisible();

@@ -4,22 +4,24 @@ import { Badge, type BadgeTone } from "./badge"
 import { FireMark } from "./fire-mark"
 import { cn } from "../cn"
 
-export function AppShell({ brand = "Forge", sidebar, children, footer }: { brand?: string; sidebar: ReactNode; children: ReactNode; footer?: ReactNode }) {
+// `fill`: the page is exactly one viewport tall and the main area is a flex column, so a screen that scrolls inside
+// itself (a chat thread: `flex-1 min-h-0`) fits under any banner without a viewport calc.
+export function AppShell({ brand = "Forge", sidebar, children, footer, fill }: { brand?: string; sidebar: ReactNode; children: ReactNode; footer?: ReactNode; fill?: boolean }) {
   const [open, setOpen] = useState(false)
   return (
-    <div className="grid min-h-screen grid-cols-1 content-start md:grid-cols-[248px_minmax(0,1fr)]">
+    <div className={cn("grid grid-cols-1 content-start md:grid-cols-[248px_minmax(0,1fr)]", fill ? "h-dvh grid-rows-[auto_auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]" : "min-h-screen")}>
       <header className="flex h-12 items-center justify-between border-b border-line px-4 md:hidden">
         <span className="flex items-center gap-2 font-display uppercase"><FireMark size={16} />{brand}</span>
         <button type="button" aria-expanded={open} aria-controls="pyre-sidebar" onClick={() => setOpen((o) => !o)} className="h-8 border border-line-strong bg-surface-2 px-3 font-display text-label uppercase focus-visible:outline-2 focus-visible:outline-flame">
           {open ? "Close" : "Menu"}
         </button>
       </header>
-      <aside id="pyre-sidebar" onClick={(e) => { if ((e.target as HTMLElement).closest("a,button")) setOpen(false) }} className={cn("flex-col gap-6 border-b border-line px-3 py-5 md:sticky md:top-0 md:flex md:h-screen md:border-r md:border-b-0", open ? "flex" : "hidden")}>
+      <aside id="pyre-sidebar" onClick={(e) => { if ((e.target as HTMLElement).closest("a,button")) setOpen(false) }} className={cn("flex-col gap-6 border-b border-line px-3 py-5 md:sticky md:top-0 md:flex md:h-screen md:border-r md:border-b-0", open ? "flex" : "hidden", fill && "max-md:max-h-[calc(100dvh-3rem)] max-md:overflow-y-auto")}>
         <a href="#/" className="hidden items-center gap-2 px-3 font-display text-title uppercase focus-visible:outline-2 focus-visible:outline-flame md:flex"><FireMark size={18} />{brand}</a>
         {sidebar}
       </aside>
-      <div className="flex min-w-0 flex-col">
-        <main className="min-w-0 flex-1 px-4 py-6 md:px-8 md:py-8">{children}</main>
+      <div className={cn("flex min-w-0 flex-col", fill && "row-start-3 min-h-0 md:col-start-2 md:row-start-1")}>
+        <main className={cn("min-w-0 flex-1 px-4 py-6 md:px-8 md:py-8", fill && "flex min-h-0 flex-col")}>{children}</main>
         {footer}
       </div>
     </div>

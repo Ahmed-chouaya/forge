@@ -1,115 +1,39 @@
 {
   "chat-action-card": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "proposal-open": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "proposal-applied": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "proposal-declined": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "proposal-stale": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
+  },
+  "proposal-stale-on-load": {
+    "problems": [],
+    "violations": []
   },
   "helper-card": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "helper-message": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          ".grid:nth-child(4) > .\\[overflow-wrap\\:anywhere\\].grid > section:nth-child(3)"
-        ],
-        "inNew": false
-      }
-    ]
+    "violations": []
   },
   "helper-turn": {
     "problems": [],
-    "violations": [
-      {
-        "id": "landmark-unique",
-        "impact": "moderate",
-        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
-        "nodes": [
-          "div[data-ui-check=\"\"] > section:nth-child(3)"
-        ],
-        "inNew": true
-      }
-    ]
+    "violations": []
   },
   "proposal-loosen-dialog": {
     "problems": [],
@@ -132,6 +56,10 @@
     "violations": []
   },
   "stopped": {
+    "problems": [],
+    "violations": []
+  },
+  "stopped-chat": {
     "problems": [],
     "violations": []
   },
