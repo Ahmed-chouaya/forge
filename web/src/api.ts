@@ -202,7 +202,7 @@ export async function uploadFile(file: File): Promise<Attachment> {
 
 export const uploadUrl = (a: Attachment) => `/api/uploads/${a.id}/${encodeURIComponent(a.name)}`
 export type ChatCard = {
-  kind: "idea" | "research" | "researched" | "plan" | "lead" | "team" | "action" | "proposal" | "delegate"
+  kind: "idea" | "research" | "researched" | "plan" | "lead" | "team" | "action" | "proposal" | "delegate" | "refused"
   id?: string
   repo: string
   repoName: string

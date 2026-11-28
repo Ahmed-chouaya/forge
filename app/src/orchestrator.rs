@@ -53,6 +53,10 @@ impl Card {
         Card { id: crate::auth::random_hex(6), kind: "action".into(), title: title.into(), method: Some(method.into()), path: Some(path.into()), code: Some(status), ..Default::default() }
     }
 
+    pub fn refused(title: &str, why: &str) -> Card {
+        Card { id: crate::auth::random_hex(6), kind: "refused".into(), title: title.into(), note: why.into(), ..Default::default() }
+    }
+
     pub fn proposal(path: &str, patch: Value, before: Value, base_hash: String, why: &str) -> Card {
         Card { id: format!("P{}", crate::auth::random_hex(6)), kind: "proposal".into(), title: format!("Change {path}"), note: why.into(), path: Some(path.into()), patch: Some(patch), before: Some(before), base_hash: Some(base_hash), state: Some("open".into()), ..Default::default() }
     }
@@ -496,7 +500,7 @@ fn collect_reply(jobs: &SharedJobs, t: &mut Thread) {
     let cards = std::mem::take(&mut t.pending_cards);
     let mut text = Jobs::summary_of(&job).unwrap_or_default();
     if text.is_empty() {
-        text = "Done.".into();
+        text = if cards.iter().any(|c| c.kind == "refused") { "Some of what I tried was refused:" } else { "Done." }.into();
     }
     t.messages.push(Message { by: "orchestrator".into(), text, at: now_secs(), files: vec![], cards });
 }
@@ -623,6 +627,21 @@ mod tests {
         // Threads from before the field existed count as answered.
         t.answered_upto = None;
         assert!(!t.due());
+    }
+
+    #[test]
+    fn a_silent_turn_with_a_refused_call_never_says_done() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        jobs.put(serde_json::from_value(json!({ "id": "1-orchestrator", "repo": "/r", "kind": "orchestrator", "title": "t", "status": "ok", "started": 0, "ended": 1, "result": "" })).unwrap());
+        let mut t: Thread = serde_json::from_value(json!({ "id": "c1", "title": "t", "created": 0, "job": "1-orchestrator", "messages": [{ "by": "owner", "text": "hi", "at": 0 }] })).unwrap();
+        t.pending_cards.push(Card::refused("Refused: PUT /api/settings", "403: owner-only"));
+        collect_reply(&jobs, &mut t);
+        let last = t.messages.last().unwrap();
+        assert_ne!(last.text, "Done.");
+        assert_eq!(last.cards[0].kind, "refused");
     }
 
     #[test]

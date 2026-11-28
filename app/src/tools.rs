@@ -182,13 +182,22 @@ async fn forge_api(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<V
     let body = args.get("body").filter(|b| !b.is_null());
     let (status, mut value) = call_api(jobs, Some(caller.clone()), &method, &resolved, body).await;
     name_repos(&mut value, &list_repos());
-    if method != "GET" && (200..300).contains(&status) {
+    if !(200..300).contains(&status) {
+        let why = value["error"].as_str().map(String::from).unwrap_or_else(|| value.to_string());
+        return Err(format!("{status}: {why}"));
+    }
+    if method != "GET" {
         if let Some(thread) = &caller.thread {
-            let what = body.and_then(|b| b["action"].as_str().or(b["kind"].as_str())).map(|a| format!(" {a}")).unwrap_or_default();
-            orchestrator::add_card(thread, Card::action(&method, path, status, &format!("{method} {path}{what}")));
+            orchestrator::add_card(thread, Card::action(&method, path, status, &call_title(args)));
         }
     }
     Ok(json!({ "status": status, "body": value }))
+}
+
+/// How a forge_api call reads on its card: `POST /api/repos/x/team/tasks/T1 retry`.
+fn call_title(args: &Value) -> String {
+    let what = args["body"]["action"].as_str().or(args["body"]["kind"].as_str()).map(|a| format!(" {a}")).unwrap_or_default();
+    format!("{} {}{what}", args["method"].as_str().unwrap_or("GET").to_uppercase(), args["path"].as_str().unwrap_or(""))
 }
 
 /// The JSON values of `keys` in `current`, hashed: a proposal is applied only if they did not change since.
@@ -352,7 +361,15 @@ pub async fn mcp(axum::extract::State(jobs): axum::extract::State<SharedJobs>, h
             };
             let (text, error) = match out {
                 Ok(v) => (v.to_string(), false),
-                Err(e) => (e, true),
+                Err(e) => {
+                    // Forge shows every refusal itself, whatever the model says about it afterwards.
+                    if let Some(thread) = &caller.thread {
+                        let name = rpc["params"]["name"].as_str().unwrap_or("");
+                        let what = if name == "forge_api" { call_title(args) } else { name.to_string() };
+                        orchestrator::add_card(thread, Card::refused(&format!("Refused: {what}"), &e));
+                    }
+                    (e, true)
+                }
             };
             reply(json!({ "content": [{ "type": "text", "text": text }], "isError": error }))
         }
@@ -360,9 +377,30 @@ pub async fn mcp(axum::extract::State(jobs): axum::extract::State<SharedJobs>, h
     }
 }
 
-/// The tool listener: only `POST /mcp`, on a port the system picks.
+/// The port forge's tool server used last (saved in `file`), so agents that outlive a forge restart keep reaching it;
+/// a new one when something else took it. True when it moved.
+fn bind_stable(file: &std::path::Path) -> std::io::Result<(std::net::TcpListener, bool)> {
+    let last = std::fs::read_to_string(file).ok().and_then(|s| s.trim().parse::<u16>().ok()).filter(|p| *p > 0);
+    if let Some(Ok(l)) = last.map(|p| std::net::TcpListener::bind(("127.0.0.1", p))) {
+        return Ok((l, false));
+    }
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, l.local_addr()?.port().to_string())?;
+    Ok((l, last.is_some()))
+}
+
+/// The tool listener: only `POST /mcp`, on the same port as before a restart when it is still free.
 pub async fn serve(jobs: SharedJobs) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let (listener, moved) = bind_stable(&crate::store::forge_home().join("app/tool-port"))?;
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    if moved {
+        // Their MCP config and their fence's forwarded port name the old port: they could not reach forge any more.
+        jobs.stop_tool_jobs("forge restarted and its tool server moved to another port; start this again");
+    }
     let _ = TOOL_PORT.set(listener.local_addr()?.port());
     let app = axum::Router::new().route("/mcp", axum::routing::post(mcp)).with_state(jobs);
     tokio::spawn(async move {
@@ -393,6 +431,24 @@ pub fn check_request(caller: &Caller, method: &str, matched: Option<&str>, body:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tool_port_survives_a_restart_unless_it_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tool-port");
+        let (first, moved) = bind_stable(&file).unwrap();
+        let port = first.local_addr().unwrap().port();
+        assert!(!moved, "a first start has nothing to move");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), port.to_string());
+        drop(first);
+        let (again, moved) = bind_stable(&file).unwrap();
+        assert_eq!((again.local_addr().unwrap().port(), moved), (port, false), "a restart binds the same port");
+        // Something else holds it now: a new port, saved, and reported as moved.
+        let (other, moved) = bind_stable(&file).unwrap();
+        let new = other.local_addr().unwrap().port();
+        assert!(moved && new != port);
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), new.to_string());
+    }
 
     #[test]
     fn owner_only_routes_stay_owner_only() {
