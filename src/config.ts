@@ -146,7 +146,8 @@ export function withOwnerSettings(config: ForgeConfig, root: string, ownerRoot: 
   if (!existsSync(file)) return config;
   const owner = upgradeConfig(readJson<Record<string, unknown>>(file));
   if (taskKind === "setup" && !owner.checks.length) return config;
-  return { ...config, checks: owner.checks, verifiers: owner.verifiers, method: owner.method };
+  // What forge's own verification runs and types (dev server, sign-in variables, feature tracing) is the owner's too.
+  return { ...config, checks: owner.checks, verifiers: owner.verifiers, method: owner.method, dev: owner.dev, browser: owner.browser, features: owner.features, retries: owner.retries };
 }
 
 export function withPortOverride(config: ForgeConfig, port: string | undefined): ForgeConfig {
