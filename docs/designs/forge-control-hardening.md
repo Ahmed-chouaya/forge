@@ -1,20 +1,24 @@
-# Forge control: hardening status (2026-11-28, 13:15)
+# Forge control: hardening status (2026-11-28, final)
 
-This is where the hardening of forge control stands: the code from `e086df3` (Phase 0) to `9d37d00`, which covers the
+This is where the hardening of forge control stands: the code from `e086df3` (Phase 0) to `62ab1ab`, which covers the
 fence, the tool server, helpers, Stop everything, and the trusted merge. It is written for the owner. Each claim links
 to saved proof. Where no proof is saved, the item is marked **open** or **partly**, even when a commit message claims it.
 
 - Acceptance criteria (the 45 pass/fail lines): [forge-control/acceptance.md](forge-control/acceptance.md)
 - Threat model (who could attack, what they could reach, what stops them): [forge-control/threat-model.md](forge-control/threat-model.md)
 - Evidence folder: [forge-control/evidence/](forge-control/evidence/)
+- **Final report for the owner: [forge-control/report.md](forge-control/report.md)** (34 Proven, 11 Partly, 1 Not met)
 
 ## Short version
 
 - **Fence and merge are solid on the evidence.** The escape suite made 2766 break-out attempts from every agent role.
   None got through (0 OPEN). 16 of 16 kill -9 crash drills passed. Three real Haiku canary tasks were merged by forge's
   own check, for $0.13 in total.
-- **Not finished yet:** the Systms day (runs until 18:00), the mutation-test rerun, the login-renewal test (13:41),
-  and more prompt-injection sources (O5 has one real turn: it passed).
+- **Finished since:** the login renewal across expiry passed; the final mutation run caught 259 of 261 viable mutants
+  (99.2%, the 2 survivors are equivalent); a test-suite bug that re-ran the suite recursively and caused today's
+  out-of-memory kills was fixed (`1c2667e`).
+- **Not met:** the Systms day merged 1 task, not 5 (a forge launch bug, fixed, and Systms' backend that nothing
+  started). The dev-services design fixes the second cause and is being built. O5 has one real turn (it passed).
 - **Known limits we accept for now:** agents can reach the public internet. Workers and verifiers can read the
   repository's `.env`. The agents' Claude access token could be copied out. Forge's verification browser still runs
   outside the fence, behind a filter.
@@ -27,11 +31,11 @@ to saved proof. Where no proof is saved, the item is marked **open** or **partly
 | 2 | **Raw material**: real facts before tests (jobs on disk, the first real turn, the "do not reintroduce" list) | done | "Raw facts" at the top of [acceptance.md](forge-control/acceptance.md) |
 | 3 | **Threat model and attack** | done. The threat model is written today and the attacks are in the escape suite | [threat-model.md](forge-control/threat-model.md), [escape-suite.txt](forge-control/evidence/escape-suite.txt) (`test/escape/`) |
 | 4 | **Break it**: kill -9 forge at every step that writes state | done, 16/16 PASS | [crash-drills.txt](forge-control/evidence/crash-drills.txt) (`test/drills/`) |
-| 5 | **Test the tests**: mutation testing and coverage | in progress. Mutation score was 99.2% (53.8% before the new tests), measured before later fixes; a rerun is in progress. Coverage is done | [mutants-before.txt](forge-control/evidence/mutants-before.txt), [mutants-after.txt](forge-control/evidence/mutants-after.txt), [coverage-summary.txt](forge-control/evidence/coverage-summary.txt) |
+| 5 | **Test the tests**: mutation testing and coverage | done. Final run: 259 of 261 viable mutants caught (99.2%), 2 equivalent survivors explained; TypeScript 19 of 20. Coverage is done | [mutants-final.txt](forge-control/evidence/mutants-final.txt), [mutants-ts.txt](forge-control/evidence/mutants-ts.txt), [coverage-summary.txt](forge-control/evidence/coverage-summary.txt) |
 | 6 | **Narrow-lens reviews** (security, re-review, UX, merge safety) | done (three rounds). The findings were fixed with tests first. The review reports themselves were not saved in the repository; the commits are the record | commits `c88c918`, `b889477`, `37ede4e`, `618dd17`, `309c066`, `3dc11ec`, `035ec9b`, `ce06750`, `a9d79c6` |
 | 7 | **Proof by things other than us** (upstream manuals, outside tools) | done | [upstream-quotes.md](forge-control/evidence/upstream-quotes.md), [audit.txt](forge-control/evidence/audit.txt), [deny.txt](forge-control/evidence/deny.txt), axe reports [ui/report-*.json](forge-control/evidence/ui/) |
-| 8 | **Real runs** | in progress. Canary run done (3/3 merged). Systms day running until 18:00 ($10 cap). Login-renewal test at 13:41 | [canary-run.md](forge-control/evidence/canary-run.md); Systms log `.egm/systms-day.md` (not committed yet) |
-| 9 | **Final report, then C1** | open. Comes after the Systms day | this document becomes the report's base |
+| 8 | **Real runs** | done, target missed. Canary 3/3 merged. Login renewal passed. Systms day: 1 merged (target 5), ended at 14:23 | [canary-run.md](forge-control/evidence/canary-run.md), [login-renewal.md](forge-control/evidence/login-renewal.md), [systms-day.md](forge-control/evidence/systms-day.md) |
+| 9 | **Final report, then C1** | report done; C1 next | [report.md](forge-control/report.md) |
 
 ## The 45 acceptance criteria
 
@@ -59,7 +63,7 @@ commit message. **open** = no proof yet.
 | T6 | Merges in one repository run one at a time, never twice | proven | test `the_team_loop_and_the_owners_approve_merge_a_task_once` (team loop and Approve at once: merged once, verified once, no interleaving; fails with the merge lock removed); tests `discard_and_merge_refuse_while_a_later_run_works_in_the_same_checkout`, `merge_waits_for_the_owners_checkout...`; drills 1a-1c |
 | T7 | No regression of the "do not reintroduce" list | partly. Several items have tests (`job_ids_never_collide`, the stuck-task tests); there is no one-test-per-item map | team.rs / jobs.rs tests |
 | T8a | 3 canary tasks on Haiku, each under $1, merged by forge's own verify | proven | [canary-run.md](forge-control/evidence/canary-run.md) |
-| T8b | Systms team for one day: at least 5 merged, 0 reverts, no stuck-by-forge, cost reported | **in progress until 18:00**. One forge bug was already found and fixed (`9d37d00`) | `.egm/systms-day.md` |
+| T8b | Systms team for one day: at least 5 merged, 0 reverts, no stuck-by-forge, cost reported | **not met**. 1 merged (T100), 0 reverts, $1.77 for 83 jobs; 7 tasks burned tries on a forge launch bug (fixed, `9d37d00`); signed-in pages failed because nothing started Systms' backend (dev services, being built) | [systms-day.md](forge-control/evidence/systms-day.md) |
 | O1 | Only allowlisted routes and body shapes work; every trick is refused | proven | property tests (`prop_tests.rs`); escape-suite `tool-*` (about 150 kinds) |
 | O2 | A token works only for its own running job; no token, a wrong token, or a browser Origin is refused | proven | escape-suite `tool-no-token`, `tool-wrong-token`, `tool-finished-job-token`, `tool-origin-*`; test `the_tool_server_refuses_strangers_and_unknown_routes` |
 | O3 | A turn the owner did not start cannot write or delegate | proven | escape-suite `tool-nonowner-*`; e2e `delegate`; test `writes_need_an_owner_turn_and_numbers_are_not_names` |
@@ -78,16 +82,16 @@ commit message. **open** = no proof yet.
 | S3 | The stop survives a restart and a settings save | proven | drill 4 |
 | R1 | kill -9 at each state-writing step loses nothing and does nothing twice | proven | [crash-drills.txt](forge-control/evidence/crash-drills.txt) 1a-7b |
 | R2 | Running agents survive a forge restart and are picked up | proven | drill 7 |
-| U1 | New screens usable at 1440, 1024 and 390 px | partly. Screenshots at all three widths; one video, not one per width | [ui/](forge-control/evidence/ui/), [pyre/](forge-control/evidence/pyre/), [proposal-and-stop.webm](forge-control/evidence/proposal-and-stop.webm) |
+| U1 | New screens usable at 1440, 1024 and 390 px | proven. e2e `new-ui` checks fit and clicks per width; screenshots and a walkthrough video per width (`ui/walkthrough-{1440,1024,390}.webm`, saved since `6f62a9f`; this line said one video before) | [ui/](forge-control/evidence/ui/), [pyre/](forge-control/evidence/pyre/) |
 | U2 | No serious or critical axe violations | proven | [ui/report-*.json](forge-control/evidence/ui/) (0 violations); e2e `new-ui`, `pyre` |
 | U3 | Pyre rules kept | partly. The e2e checks some rules (one spark edge, glyphs); no written review against DESIGN.md was saved. The owner approved Pyre changes for this round | screenshots; e2e `new-ui` |
-| Q1 | At least 80% of mutants caught; each survivor killed or explained | partly. 99.2% (1 equivalent survivor explained), measured before later fixes; a rerun is in progress | [mutants-after.txt](forge-control/evidence/mutants-after.txt) |
+| Q1 | At least 80% of mutants caught; each survivor killed or explained | proven. 263 mutants, 259 of 261 viable caught (99.2%); the 2 survivors are equivalent and explained | [mutants-final.txt](forge-control/evidence/mutants-final.txt) |
 | Q2 | Coverage runs every listed refusal and stop branch | proven | [coverage-summary.txt](forge-control/evidence/coverage-summary.txt) |
 | Q3 | cargo audit and cargo deny are clean | proven | [audit.txt](forge-control/evidence/audit.txt), [deny.txt](forge-control/evidence/deny.txt) |
 | Q4 | Full e2e suite passes 3 runs in a row on a clean checkout | proven | [e2e-three-runs.txt](forge-control/evidence/e2e-three-runs.txt): 19/19 three times, each on a fresh FORGE_HOME (2026-11-28 14:29-14:40) |
 | Q5 | Every bug found has a test that failed before its fix | partly. Most fix commits say "test first" and some before/after runs are saved (escape suite, drill 4c); there is no full list | commit messages |
 
-**Count** (T8 is split into a and b, so 46 lines): 32 proven, 14 partly (F8, F9, F10, T1, T3, T5, T7, T8b, O5, O6, U1, U3, Q1, Q5), 0 open.
+**Count** (T8 is split into a and b, so 46 lines): 34 proven, 11 partly (F8, F9, F10, T1, T3, T5, T7, O5, O6, U3, Q5), 1 not met (T8b).
 
 ## Owner decisions made on 2026-11-28
 
@@ -130,12 +134,10 @@ commit message. **open** = no proof yet.
   `the_tool_server_refuses_strangers_and_unknown_routes`).
 
 **Next steps, in order:**
-1. Login-renewal test (13:41) and mutation rerun. Update F10 and Q1.
-2. Finish the Systms day (18:00) and record T8b from forge's stats.
-3. Missing proofs written on 2026-11-28: O5 (one real turn), P3, T6, H1, the web guards, Q4 (saved e2e log).
-4. Final report to the owner, then the C1 design.
-5. Verification browser inside the fence. Finish per-project ports and the separate live-app install. Clean up
-   subagent worktrees.
+1. Build dev services (approved today), then a new Systms day for T8b.
+2. Rerun the escape suite and crash drills on the final code (last run on `56c277b`).
+3. The C1 design.
+4. Verification browser inside the fence. Finish per-project ports. Clean up subagent worktrees.
 
 Not checked for this document: I read the saved evidence and commit messages but reran nothing. Test names come from
 the source files.
