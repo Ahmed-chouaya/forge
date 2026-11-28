@@ -506,7 +506,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), port.to_string());
         drop(first);
         let (again, moved) = bind_stable(&file).unwrap();
-        assert_eq!((again.local_addr().unwrap().port(), moved), (port, false), "a restart binds the same port");
+        // Another test may take the freed port in between; then the move is reported and saved, which is also correct.
+        if moved {
+            assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), again.local_addr().unwrap().port().to_string());
+        } else {
+            assert_eq!(again.local_addr().unwrap().port(), port, "a restart binds the same port");
+        }
+        let port = again.local_addr().unwrap().port();
         // Something else holds it now: a new port, saved, and reported as moved.
         let (other, moved) = bind_stable(&file).unwrap();
         let new = other.local_addr().unwrap().port();
