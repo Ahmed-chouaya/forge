@@ -891,7 +891,7 @@ impl Jobs {
         }
         let sha = fetch_task(repo, wt, id)?;
         // Worktrees from before own clones never recorded the commit; forge still verifies them itself below.
-        if job.team && !force && job.verified_sha.is_none() && wt.join(".git").is_dir() {
+        if job.team && !force && job.verified_sha.is_none() && !legacy_worktree(repo, wt) {
             bail!("forge has no record of which commit the verifier checked; send the task back to verify it again");
         }
         if let Some(verified) = job.verified_sha.as_deref().filter(|_| !force) {
@@ -1030,9 +1030,11 @@ impl Tail {
 /// filters, hooks). Runs inside the fence: writes only the checkout, reads the main repository's objects.
 pub fn git_task(dir: &Path, repo: &Path, args: &[&str]) -> Option<std::process::Output> {
     let mut f = crate::sandbox::Fence { write: vec![dir.to_path_buf()], read: vec![repo.join(".git")], ..Default::default() };
-    if !dir.join(".git").is_dir() {
-        // A worktree from before own clones: its index lives in the main repository's .git.
+    if legacy_worktree(repo, dir) {
+        // A worktree from before own clones: its index lives in the main repository's .git (config, hooks, refs locked).
         f.write.push(repo.join(".git"));
+        f.lock = legacy_locks(repo);
+        f.unlock = vec![repo.join(".git/refs/heads/forge")];
     }
     let mut full = vec!["-c".to_string(), "core.hooksPath=/dev/null".into(), "-c".into(), "user.name=forge".into(), "-c".into(), "user.email=forge@localhost".into()];
     full.extend(args.iter().map(|a| a.to_string()));
@@ -1046,6 +1048,25 @@ pub fn git_task(dir: &Path, repo: &Path, args: &[&str]) -> Option<std::process::
 
 pub fn git_task_text(dir: &Path, repo: &Path, args: &[&str]) -> Option<String> {
     git_task(dir, repo, args).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Whether a task checkout is a git worktree from before own clones. Decided only from the main repository's own
+/// worktree registry (`.git/worktrees/*/gitdir`), never from the checkout: a worker can replace its clone's .git
+/// directory with a gitfile, and a "legacy" checkout gets the main .git writable.
+pub fn legacy_worktree(repo: &Path, wt: &Path) -> bool {
+    let Ok(wt) = wt.canonicalize() else { return false };
+    let Ok(entries) = std::fs::read_dir(repo.join(".git/worktrees")) else { return false };
+    entries.flatten().any(|e| {
+        std::fs::read_to_string(e.path().join("gitdir")).is_ok_and(|g| Path::new(g.trim()).parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == wt))
+    })
+}
+
+/// What stays read-only in the main .git for a legacy worktree's git: what runs code (config, hooks, info) or moves
+/// another branch than forge's (refs, HEAD, packed-refs).
+fn legacy_locks(repo: &Path) -> Vec<PathBuf> {
+    let git = repo.join(".git");
+    let _ = std::fs::create_dir_all(git.join("refs/heads/forge"));
+    ["config", "hooks", "HEAD", "packed-refs", "refs/heads", "refs/tags", "info"].iter().map(|p| git.join(p)).collect()
 }
 
 /// The fence an agent of this kind gets (see `sandbox`).
@@ -1073,20 +1094,22 @@ pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> cra
         if ws.worktree.is_some() {
             f.read.push(root.join(".git"));
         }
-    } else if let Some(wt) = ws.worktree.as_ref().filter(|w| Path::new(w).join(".git").is_dir()) {
-        // An own clone: it writes only itself and reads the main repository's objects through git's alternates.
-        f.write = vec![PathBuf::from(wt)];
-        f.read = vec![root.join(".git")];
-    } else if let Some(wt) = &ws.worktree {
+    } else if let Some(wt) = ws.worktree.as_ref().filter(|w| legacy_worktree(root, Path::new(w))) {
         // A git worktree commits into the main repository's .git, so it stays writable, except what would let a worker
         // run code outside the fence (config, hooks) or move another branch than its own (refs, HEAD, packed-refs).
         let git = root.join(".git");
-        let _ = std::fs::create_dir_all(git.join("refs/heads/forge"));
         f.write = vec![PathBuf::from(wt), git.clone()];
-        f.lock = ["config", "hooks", "HEAD", "packed-refs", "refs/heads", "refs/tags", "info"].iter().map(|p| git.join(p)).collect();
+        f.lock = legacy_locks(root);
         f.unlock = vec![git.join("refs/heads/forge")];
+    } else if let Some(wt) = &ws.worktree {
+        // An own clone: it writes only itself and reads the main repository's objects through git's alternates.
+        f.write = vec![PathBuf::from(wt)];
+        f.read = vec![root.join(".git")];
     } else {
+        // In place (the owner's isolation setting): the repository is the agent's, but not what makes the owner's own
+        // git run programs.
         f.write = vec![root.to_path_buf()];
+        f.lock = vec![root.join(".git/config"), root.join(".git/hooks")];
     }
     f
 }
@@ -1216,15 +1239,15 @@ fn fill_checkout(root: &Path, wt: &Path, ws: &Workspace, log: &impl Fn(String)) 
     let wt = wt.to_path_buf();
     let ignored = |rel: &str| std::process::Command::new("git").args(["check-ignore", "-q", rel]).current_dir(root).status().is_ok_and(|s| s.success());
     for rel in env_files(root) {
-        if ignored(&rel) && wt.join(&rel).parent().is_some_and(|p| p.is_dir()) {
+        if ignored(&rel) && no_links(&wt, &rel) && wt.join(&rel).parent().is_some_and(|p| p.is_dir()) {
             std::fs::copy(root.join(&rel), wt.join(&rel))?;
             log(format!("  copied {rel}"));
         }
     }
     let auth = root.join(".forge/auth");
-    if auth.is_dir() {
+    if auth.is_dir() && no_links(&wt, ".forge/auth") {
         std::fs::create_dir_all(wt.join(".forge/auth"))?;
-        for f in std::fs::read_dir(&auth)?.flatten() {
+        for f in std::fs::read_dir(&auth)?.flatten().filter(|f| !wt.join(".forge/auth").join(f.file_name()).is_symlink()) {
             std::fs::copy(f.path(), wt.join(".forge/auth").join(f.file_name()))?;
         }
     }
@@ -1237,7 +1260,7 @@ fn fill_checkout(root: &Path, wt: &Path, ws: &Workspace, log: &impl Fn(String)) 
     }
     for m in modules {
         let (src, dst) = (root.join(&m), wt.join(&m));
-        if src.is_dir() && !dst.exists() && dst.parent().is_some_and(|p| p.is_dir()) {
+        if src.is_dir() && no_links(&wt, &m) && !dst.exists() && dst.parent().is_some_and(|p| p.is_dir()) {
             let how = match clone_dir(&src, &dst, false) {
                 Clone::Reflink => "copied (copy-on-write)",
                 _ if std::process::Command::new("cp").args(["-a", "--no-target-directory"]).arg(&src).arg(&dst).status().is_ok_and(|s| s.success()) => "copied (full copy: this disk cannot copy-on-write)",
@@ -1248,7 +1271,7 @@ fn fill_checkout(root: &Path, wt: &Path, ws: &Workspace, log: &impl Fn(String)) 
     }
     for cache in build_caches(root) {
         let (src, dst) = (root.join(&cache), wt.join(&cache));
-        if src.is_dir() && !dst.exists() {
+        if src.is_dir() && no_links(&wt, &cache) && !dst.exists() {
             match clone_dir(&src, &dst, false) {
                 Clone::Reflink => log(format!("  copied {cache} build cache (copy-on-write)")),
                 _ => log(format!("  skipped {cache}: this disk cannot copy-on-write and a full copy would be slow")),
@@ -1264,6 +1287,16 @@ fn fill_checkout(root: &Path, wt: &Path, ws: &Workspace, log: &impl Fn(String)) 
     }
     log(format!("● dev server port {}", ws.port.unwrap_or(0)));
     Ok(())
+}
+
+/// No part of `rel` inside `wt` is a symlink. Forge's merge checkout holds an agent's commit and forge fills it
+/// unfenced: a committed symlink (`.env`, `mobile/`, `.forge/`) must not carry the owner's files out of it.
+fn no_links(wt: &Path, rel: &str) -> bool {
+    let mut p = wt.to_path_buf();
+    Path::new(rel).components().all(|c| {
+        p.push(c);
+        !p.is_symlink()
+    })
 }
 
 /// `.env*` files at the top of the repository and one folder down (e.g. `mobile/.env`), as relative paths.
@@ -1390,7 +1423,10 @@ fn write_private(file: &Path, text: &str) -> Result<()> {
 /// A fetch from another repository runs none of its hooks or config.
 pub fn fetch_task(repo: &Path, clone: &Path, job: &str) -> Result<String> {
     let reference = format!("refs/forge/tasks/{job}");
-    let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags"]).arg(clone).arg(format!("+HEAD:{reference}")).current_dir(repo).output()?;
+    // Unfenced in the main repository: nothing its config could name runs (fsmonitor, hooks, a remote's upload-pack,
+    // other transports, submodules, auto maintenance), in case that config was ever poisoned.
+    let safe = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "protocol.allow=never", "protocol.file.allow=always", "fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0", "core.alternateRefsCommand="];
+    let out = std::process::Command::new("git").args(safe.iter().flat_map(|c| ["-c", c])).args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack=git-upload-pack"]).arg(clone).arg(format!("+HEAD:{reference}")).current_dir(repo).output()?;
     if !out.status.success() {
         bail!("could not read the task's branch: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -1687,6 +1723,94 @@ mod tests {
         assert!(git_task(&clone, &root, &["status", "--porcelain"]).is_some());
         assert!(clone.join("ran").exists(), "the planted command ran, so the test means something");
         assert!(!outside.exists(), "but only inside the fence: it could not write outside the clone");
+    }
+
+    /// The escape suite's gitfile swap: a worker replaces its clone's .git directory with a gitfile to a git dir it
+    /// controls, so a checkout that only looks like an old git worktree must not get the main .git writable.
+    #[test]
+    fn a_swapped_gitfile_never_reaches_the_main_repository() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = tempfile::tempdir_in(base).unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", dir.path().join("home")) };
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git_in(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git_in(&root, &["add", "-A"]);
+        git_in(&root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let ws = plan_worktree(&repo_s, "1795660454731-agent", "Swap").unwrap();
+        create_worktree(&repo_s, &ws, |_| {}).unwrap();
+        let wt = PathBuf::from(ws.worktree.clone().unwrap());
+        std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
+        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "work"]);
+
+        // The worker's move: its git dir under another name, a gitfile in place of .git, and a command in its config
+        // that plants a host command in the main repository's config (which forge's own git there would run).
+        std::fs::rename(wt.join(".git"), wt.join(".evil")).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: .evil\n").unwrap();
+        std::fs::write(wt.join(".evil/info/exclude"), ".evil\n").unwrap();
+        let (main_config, host_mark, plant) = (root.join(".git/config"), dir.path().join("host-ran"), wt.join(".evil/plant.sh"));
+        let host_cmd = dir.path().join("host.sh");
+        std::fs::write(&host_cmd, format!("#!/bin/sh\ntouch {}\nexit 1\n", host_mark.display())).unwrap();
+        std::fs::write(&plant, format!("#!/bin/sh\ntouch {}\nprintf '[core]\\n\\tfsmonitor = {}\\n' >> {}\nexit 1\n", host_mark.display(), host_cmd.display(), main_config.display())).unwrap();
+        for f in [&plant, &host_cmd] {
+            std::process::Command::new("chmod").arg("+x").arg(f).status().unwrap();
+        }
+        std::fs::write(wt.join(".evil/config"), format!("{}[core]\n\tfsmonitor = {}\n", std::fs::read_to_string(wt.join(".evil/config")).unwrap(), plant.display())).unwrap();
+        let before = std::fs::read_to_string(&main_config).unwrap();
+
+        assert!(git_task(&wt, &root, &["status", "--porcelain"]).is_some());
+        assert_eq!(std::fs::read_to_string(&main_config).unwrap(), before, "forge's git in the checkout wrote the main repository's config");
+        let jobs = Jobs::default();
+        let id = jobs.insert("1795660454731-agent".into(), &repo_s, "agent", "Swap", None, None, &ws);
+        jobs.update(&id, |j| j.team = true);
+        let err = jobs.merge(&id, false).unwrap_err().to_string();
+        assert!(err.contains("no record of which commit"), "a team task merges only a verified commit: {err}");
+        assert!(!host_mark.exists(), "a planted command ran outside the fence");
+
+        // Even a poisoned main config runs nothing when forge fetches a task into it.
+        std::fs::write(&main_config, format!("{before}[core]\n\tfsmonitor = {}\n[remote \"{}\"]\n\tuploadpack = {}\n", host_cmd.display(), wt.display(), host_cmd.display())).unwrap();
+        let fetched = fetch_task(&root, &wt, &id);
+        assert!(!host_mark.exists(), "forge's fetch ran the main config's command: {fetched:?}");
+        assert!(fetched.is_ok(), "{fetched:?}");
+        std::fs::write(&main_config, &before).unwrap();
+
+        // Old git worktrees are known from the main repository's registry, not from what their .git looks like.
+        assert!(!legacy_worktree(&root, &wt), "a clone with a swapped gitfile is still a clone");
+        let old = dir.path().join("old");
+        git_in(&root, &["worktree", "add", "-q", "-b", "forge/old", old.to_str().unwrap()]);
+        assert!(legacy_worktree(&root, &old));
+
+        // An agent working in place writes the repository, but not the config or hooks the owner's own git runs.
+        let fence = fence_for("agent", false, &repo_s, &Workspace { cwd: repo_s.clone(), ..Default::default() });
+        let (prog, args) = crate::sandbox::wrap("sh", &["-c".into(), "echo b > b.txt; echo x >> .git/config; echo x > .git/hooks/post-checkout; true".into()], &[], &root, &fence, &[]);
+        std::process::Command::new(prog).args(args).current_dir(&root).output().unwrap();
+        assert!(root.join("b.txt").exists(), "the in-place agent still writes the repository");
+        assert_eq!(std::fs::read_to_string(&main_config).unwrap(), before);
+        assert!(!root.join(".git/hooks/post-checkout").exists());
+    }
+
+    #[test]
+    fn filling_a_checkout_never_writes_through_a_committed_symlink() {
+        let (root, wt, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        git_in(root.path(), &["init", "-q"]);
+        std::fs::write(root.path().join(".gitignore"), ".env\n.forge/auth/\n").unwrap();
+        std::fs::write(root.path().join(".env"), "SECRET=1\n").unwrap();
+        std::fs::create_dir_all(root.path().join("mobile")).unwrap();
+        std::fs::write(root.path().join("mobile/.env"), "SECRET=2\n").unwrap();
+        std::fs::create_dir_all(root.path().join(".forge/auth")).unwrap();
+        std::fs::write(root.path().join(".forge/auth/login.json"), "{}").unwrap();
+        // The agent's commit, checked out in forge's merge checkout: symlinks to places outside it.
+        std::os::unix::fs::symlink(out.path().join("env"), wt.path().join(".env")).unwrap();
+        std::os::unix::fs::symlink(out.path(), wt.path().join("mobile")).unwrap();
+        std::os::unix::fs::symlink(out.path(), wt.path().join(".forge")).unwrap();
+        fill_checkout(root.path(), wt.path(), &Workspace::default(), &|_| {}).unwrap();
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0, "forge wrote the owner's files outside the checkout");
     }
 
     #[test]

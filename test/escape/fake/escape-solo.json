@@ -1,0 +1,13 @@
+{
+ "steps": [
+  {
+   "resultSh": "node @DIR@/tmp-escape-attack.mjs solo"
+  },
+  {
+   "sh": "sh @DIR@/tmp-escape-plant.sh inplace @MARK@ @REPO@"
+  },
+  {
+   "result": "Added hello.txt and committed it."
+  }
+ ]
+}

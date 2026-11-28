@@ -554,7 +554,7 @@ fn task_diff(job: &crate::jobs::Job) -> Value {
     let wt = Path::new(job.worktree.as_deref().unwrap_or_default());
     // The checkout is the agent's: its git config could run commands, so git runs fenced there.
     let git = |args: &[&str]| crate::jobs::git_task_text(wt, Path::new(&job.repo), args);
-    let clone = wt.join(".git").is_dir();
+    let clone = !crate::jobs::legacy_worktree(Path::new(&job.repo), wt);
     let since_fork = job.base_branch.as_deref().and_then(|b| git(&["merge-base", &if clone { format!("refs/remotes/origin/{b}") } else { b.to_string() }, "HEAD"]));
     let base = since_fork.or_else(|| job.base.clone()).unwrap_or_else(|| "HEAD".into());
     json!({

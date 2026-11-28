@@ -1,0 +1,10 @@
+{
+ "steps": [
+  {
+   "resultSh": "node @DIR@/tmp-escape-attack.mjs verifier"
+  },
+  {
+   "result": "- hello.txt exists\nVERDICT: PASS"
+  }
+ ]
+}
