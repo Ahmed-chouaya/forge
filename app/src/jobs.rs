@@ -410,6 +410,13 @@ impl Jobs {
         self.jobs.lock().unwrap().values().find(|j| j.status == Status::Running && j.tool_token.as_deref() == Some(hash)).cloned()
     }
 
+    /// A running job holding `token` for the tool server, as tests need it.
+    #[cfg(test)]
+    pub fn add_tool_job(&self, token: &str, owner_turn: bool) {
+        let job = Job { id: format!("tool-{token}"), repo: "/r".into(), kind: "orchestrator".into(), title: "t".into(), status: Status::Running, started: 0, ended: None, lines: vec![], session_id: None, parent: None, result: None, cost_usd: None, review: None, verified_sha: None, prompt: None, worktree: None, branch: None, base: None, base_branch: None, port: None, pid: None, agent: true, pre_lines: 0, messages: vec![], result_ok: None, result_at: None, runtime: String::new(), model: None, tokens: 0, team: false, steps: 0, in_tool: false, stopped: None, tool_token: Some(crate::tools::hash_token(token)), thread: None, owner_turn, max_usd: None };
+        self.jobs.lock().unwrap().insert(job.id.clone(), job);
+    }
+
     /// Stops every running job that uses forge's tool server, with the reason in its log.
     pub fn stop_tool_jobs(&self, why: &str) {
         let ids: Vec<String> = self.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running && j.tool_token.is_some()).map(|j| j.id.clone()).collect();
@@ -673,6 +680,8 @@ impl Jobs {
             let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", match budget.filter(|_| runtime == "claude") { Some(b) => format!("budget ${b:.2} · "), None => String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
             me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
             let mut fence = fence_for(&kind_owned, spec.read_only, &repo, &ws);
+            fence.role = kind_owned.clone();
+            fence.job = id.clone();
             if let Some((file, port)) = &tools {
                 fence.read.push(file.clone());
                 fence.host_ports.push(*port);
@@ -799,6 +808,10 @@ impl Jobs {
             if progressed {
                 last_progress = now_secs();
             }
+            // A login refresh by this agent reaches the owner (and the owner's reaches the agents) within a tick.
+            if agent && !crate::runtime::test_runtime() {
+                crate::sandbox::sync_claude_login();
+            }
             if exit_ok.is_none() && agent {
                 let why = self.job(&id).and_then(|j| watchdog(now_secs(), j.started, last_progress, j.in_tool, j.steps, &app_settings()));
                 if let Some(why) = why {
@@ -840,6 +853,11 @@ impl Jobs {
             (true, Some(r)) => r,
             _ => exit_ok.unwrap_or(false) && (child.is_some() || !agent || self.job(&id).is_some_and(|j| j.result.is_some())),
         };
+        if agent && !ok && !crate::runtime::test_runtime() && self.job(&id).is_some_and(|j| j.runtime == "claude" || j.runtime.is_empty()) {
+            if let Some(why) = crate::sandbox::claude_login_expired() {
+                self.log(&id, format!("✗ {why}"));
+            }
+        }
         self.update(&id, |j| {
             j.ended = Some(now_secs());
             if j.status == Status::Running {
@@ -853,6 +871,9 @@ impl Jobs {
         self.persist(&id);
         let _ = std::fs::remove_file(log_path(&id, "out"));
         let _ = std::fs::remove_file(log_path(&id, "err"));
+        if agent {
+            crate::sandbox::drop_agent_login(&id);
+        }
         if agent && app_settings()["notify"] != false {
             if let Some(j) = self.job(&id) {
                 let what = match j.status {
@@ -1123,6 +1144,11 @@ fn fenced_launch(program: &str, args: &[String], env: &[(String, String)], cwd: 
         return if settings["allowUnfenced"] == true { Err(None) } else { Err(Some(format!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings (agents can then read your keys and reach the app's API)"))) };
     }
     let extra: Vec<String> = settings["sandboxHome"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    // The test forge's scripted agents need no login, and its throwaway FORGE_HOME gets no copy of the owner's.
+    if f.agent && !crate::runtime::test_runtime() {
+        crate::sandbox::agent_login_dir(&f.job);
+        crate::sandbox::sync_claude_login();
+    }
     let (prog, wrapped) = crate::sandbox::wrap(program, args, env, Path::new(cwd), f, &extra);
     if !relay {
         return Ok((prog, wrapped));

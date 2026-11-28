@@ -219,6 +219,9 @@ pub fn proposal_target(path: &str) -> Result<&'static str, String> {
 }
 
 async fn propose(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Value, String> {
+    if !caller.owner_turn {
+        return Err("proposing needs a turn the owner started".into());
+    }
     if caller.lead_repo.is_some() {
         return Err("a lead asks the owner through a decision in its forge-plan block, not through proposals".into());
     }
@@ -338,8 +341,16 @@ pub async fn mcp(axum::extract::State(jobs): axum::extract::State<SharedJobs>, h
     let Some(caller) = caller_for(&jobs, token) else {
         return (StatusCode::UNAUTHORIZED, "unknown or finished job").into_response();
     };
+    // Missing means an older client (the spec says assume 2025-03-26); a version forge does not speak gets 400.
+    if headers.get("mcp-protocol-version").is_some_and(|v| !["2025-06-18", "2025-03-26"].contains(&v.to_str().unwrap_or(""))) {
+        return (StatusCode::BAD_REQUEST, "unsupported MCP-Protocol-Version").into_response();
+    }
     let id = rpc["id"].clone();
     let reply = |result: Value| Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response();
+    let error = |code: i32, message: String| Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })).into_response();
+    if rpc.get("method").is_none() && (rpc.get("result").is_some() || rpc.get("error").is_some()) {
+        return StatusCode::ACCEPTED.into_response(); // a JSON-RPC response from the client
+    }
     match rpc["method"].as_str().unwrap_or("") {
         "initialize" => reply(json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "forge", "version": "1" } })),
         m if m.starts_with("notifications/") => StatusCode::ACCEPTED.into_response(),
@@ -352,7 +363,11 @@ pub async fn mcp(axum::extract::State(jobs): axum::extract::State<SharedJobs>, h
         }
         "tools/call" => {
             let args = &rpc["params"]["arguments"];
-            let out = match rpc["params"]["name"].as_str().unwrap_or("") {
+            let name = rpc["params"]["name"].as_str().unwrap_or("");
+            if !tool_list().as_array().unwrap().iter().any(|t| t["name"] == name) {
+                return error(-32602, format!("unknown tool {name}"));
+            }
+            let out = match name {
                 "forge_api" => forge_api(&jobs, &caller, args).await,
                 "propose" => propose(&jobs, &caller, args).await,
                 "delegate" => delegate(&jobs, &caller, args).await,
@@ -374,7 +389,7 @@ pub async fn mcp(axum::extract::State(jobs): axum::extract::State<SharedJobs>, h
             };
             reply(json!({ "content": [{ "type": "text", "text": text }], "isError": error }))
         }
-        other => Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("unknown method {other}") } })).into_response(),
+        other => error(-32601, format!("unknown method {other}")),
     }
 }
 
@@ -417,7 +432,7 @@ pub fn mcp_config(port: u16, token: &str) -> Value {
 }
 
 pub fn opencode_config(port: u16, token: &str) -> Value {
-    json!({ "mcp": { "forge": { "type": "remote", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": { "Authorization": format!("Bearer {token}") }, "enabled": true } } })
+    json!({ "mcp": { "forge": { "type": "remote", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": { "Authorization": format!("Bearer {token}") }, "oauth": false, "enabled": true } } })
 }
 
 /// A request the owner's browser could not have made for an agent. Used by `guard`.
@@ -534,6 +549,50 @@ mod tests {
         assert!(own_delegate(&lead, "1-research").is_err(), "a job that is not its helper");
         let not_owner = Caller { thread: None, owner_turn: false, lead_repo: None };
         assert!(refused(delegate(&jobs, &not_owner, &json!({ "repo": "x", "task": "y" })).await).contains("owner started"));
+    }
+
+    /// MCP 2025-06-18, basic/transports and server/tools.
+    #[tokio::test]
+    async fn the_tool_server_follows_the_mcp_transport_rules() {
+        let jobs: SharedJobs = std::sync::Arc::new(crate::jobs::Jobs::default());
+        jobs.add_tool_job("t0k", true);
+        let app = axum::Router::new().route("/mcp", axum::routing::post(mcp)).with_state(jobs.clone());
+        let call = |version: Option<&str>, body: Value| {
+            let mut req = Request::builder().method("POST").uri("/mcp").header("content-type", "application/json").header("authorization", "Bearer t0k");
+            if let Some(v) = version {
+                req = req.header("mcp-protocol-version", v);
+            }
+            app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap())
+        };
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        assert_eq!(call(None, list.clone()).await.unwrap().status(), StatusCode::OK, "no header: assume an older version");
+        assert_eq!(call(Some("2025-06-18"), list.clone()).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(call(Some("1999-01-01"), list.clone()).await.unwrap().status(), StatusCode::BAD_REQUEST, "an unsupported version gets 400");
+        // A response from the client (forge sends no requests, but the rule is the rule) and a notification: 202.
+        assert_eq!(call(None, json!({ "jsonrpc": "2.0", "id": 7, "result": {} })).await.unwrap().status(), StatusCode::ACCEPTED);
+        assert_eq!(call(None, json!({ "jsonrpc": "2.0", "id": 8, "error": { "code": -1, "message": "x" } })).await.unwrap().status(), StatusCode::ACCEPTED);
+        assert_eq!(call(None, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.unwrap().status(), StatusCode::ACCEPTED);
+        // An unknown tool is a protocol error, not a tool result.
+        let res = call(None, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "nope", "arguments": {} } })).await.unwrap();
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], -32602, "{body}");
+        assert!(body.get("result").is_none(), "{body}");
+    }
+
+    /// A turn the owner did not start (the follow-up after helper results can carry injected text) proposes nothing.
+    #[tokio::test]
+    async fn proposing_needs_an_owner_turn() {
+        let jobs: SharedJobs = std::sync::Arc::new(crate::jobs::Jobs::default());
+        let not_owner = Caller { thread: None, owner_turn: false, lead_repo: None };
+        let err = propose(&jobs, &not_owner, &json!({ "path": "/api/repos/x/config", "patch": { "a": 1 }, "why": "y" })).await.unwrap_err();
+        assert_eq!(err, "proposing needs a turn the owner started");
+    }
+
+    #[test]
+    fn the_opencode_entry_never_starts_oauth() {
+        let c = opencode_config(1234, "tok");
+        assert_eq!(c["mcp"]["forge"]["oauth"], false, "{c}");
+        assert_eq!(c["mcp"]["forge"]["headers"]["Authorization"], "Bearer tok");
     }
 
     #[test]

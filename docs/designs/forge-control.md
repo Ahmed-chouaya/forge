@@ -358,8 +358,9 @@ hook `forge gate --injected` runs inside the agent's own fence.
   - the environment is rebuilt from a short allowlist: `PATH`, `HOME`, `LANG`, `TERM`, `USER` and forge's own
     variables.
 
-  Agent profiles also get the runtime's auth variables (`ANTHROPIC_*`, `OPENAI_*`, `OPENCODE_*`) and its
-  credentials file; `command` gets neither. Tokens such as `GH_TOKEN` and `SSH_AUTH_SOCK` are therefore gone.
+  Agent profiles also get a short list of login variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`) and the owner's Claude Code
+  access token (below); `command` gets neither. Tokens such as `GH_TOKEN` and `SSH_AUTH_SOCK` are therefore gone.
 - **Secrets in env files:** the `orchestrator` profile does not see the repositories' git-ignored `.env*` files.
   Each is covered with an empty file, found the same way `keys.rs` finds them. Verifiers and workers keep them,
   because they run the app.
@@ -370,15 +371,19 @@ hook `forge gate --injected` runs inside the agent's own fence.
     `~/.config/t3code-v2` and browser profiles.
   - Only the profile's own folders (clone, evidence folder, orchestrator `work` folder) are bound back from under
     `~/.forge`.
-- **The runtime's own files:** the files the owner's own Claude Code and OpenCode read at startup stay read-only.
-  That covers `~/.claude/settings.json`, hooks, plugins and `CLAUDE.md`, the `mcpServers` in `~/.claude.json`, and
-  `~/.config/opencode`.
-  - Only two things are writable: the session folder for this job's working directory, and the credentials file.
-    Claude Code rewrites the credentials file when it refreshes its login, and a read-only or copied file would log
-    the owner out.
-  - If Claude Code cannot run with `~/.claude.json` read-only, the spike looks for another way and reports it before
-    the build.
-  - A test checks that a fenced agent cannot change any of the startup files.
+- **The runtime's own files (changed 2026-11-28, owner's decision):** nothing of the owner's `~/.claude` is visible.
+  An agent's `~/.claude` is an empty throwaway folder plus its own session folder (kept under `~/.forge`; read-only
+  roles get a folder per role, so they never write a session a worker resumes); `~/.claude.json` is a read-only copy
+  of four allowed keys (`hasCompletedOnboarding`, `lastOnboardingVersion`, `oauthAccount`, `userID`), `{}` when the
+  owner's cannot be read, never the owner's file; `~/.codex` is not bound; OpenCode keeps
+  `~/.config/opencode` read-only and `~/.local/share/opencode` writable.
+  - Claude Code login: agents use the owner's login, one way only. Forge copies the owner's `claudeAiOauth` without
+    its refresh token (no `mcpOAuth`) into a folder per job under `~/.forge/app/agent-claude/login`, which the agent
+    sees as `CLAUDE_SECURESTORAGE_CONFIG_DIR`, before it starts and on every follow tick; the folder goes when the job
+    ends. Nothing an agent writes there is ever read or copied back; a changed copy (by metadata, change time
+    included) is replaced. Agents cannot renew the token: the owner's own Claude Code does (it refreshes within
+    5 minutes of expiry), and forge passes the new token on. When it has expired, a failed agent's log says so.
+  - A test checks that a fenced agent cannot change the owner's files and that a login it writes never reaches them.
 - **Network:** `pasta --config-net --no-map-gw`, with no host loopback.
   - Agents with tools also get `-T <tool port>`.
   - A dev server started for the browser verifier gets `-t <its port>`, so the CLI's browser outside the fence can
@@ -846,7 +851,8 @@ phase counts as verified only on a run whose output shows them executed.
   only owner-allowed ports (`sandboxPorts`) plus the tool port are forwarded with `-T`.
 - DNS: the host's resolver is a loopback stub, so the fence binds a `resolv.conf` naming `169.254.1.1` and passes
   `--dns-forward 169.254.1.1`.
-- Claude Code runs with `~/.claude.json` and `~/.claude/` read-only, its session folder and credentials writable.
+- Claude Code runs with an empty throwaway `~/.claude`, its session folder, and the owner's access token only (see
+  "The runtime's own files").
 - pasta loses its child's output when a socket is in its stdio chain (Node's child pipes), so fenced agents run
   behind `forge-app relay`, and `forge-app wrap` relays too.
 - The owner's repositories need local services: sponsypal-forge uses Postgres on 5433 and runs `docker exec` in its
