@@ -37,6 +37,10 @@ test("requests from verified pages to this machine, the LAN or forge are refused
   for (const url of ["file:///etc/passwd", "http://127.0.0.1:4545/api/jobs", "http://localhost:4545/", "http://foo.localhost:4545/", "http://[::1]:3000/", "http://[::ffff:127.0.0.1]:4545/", "http://10.0.0.1/", "http://192.168.1.1/", "http://172.16.0.1/", "http://169.254.169.254/latest/meta-data", "http://100.100.100.100/", "http://rebind.test/", "ws://127.0.0.1:4545/", "http://127.0.0.1:5000.evil/"]) {
     assert.ok(await refused(url), `${url} must be refused`);
   }
+  const tricky = async (url: string) => requestRefusal(url, policy, async (host) => (host === "multi.test" ? [{ address: "93.184.215.14" }, { address: "127.0.0.1" }] : []));
+  assert.match((await tricky("http://gone.test/"))!, /does not resolve/, "a host that does not resolve is refused");
+  assert.ok(await tricky("http://multi.test/"), "every address a host resolves to is checked, not only the first");
+  assert.ok(await refused("http://10.0.0.1:5000/"), "an allowed port is open on loopback only, not on the LAN");
   for (const url of ["http://127.0.0.1:3000/_next/x.js", "ws://127.0.0.1:3000/hmr", "http://127.0.0.1:5000/api", "https://example.com/font.css", "data:image/png;base64,AA==", "blob:http://127.0.0.1:3000/1"]) {
     assert.equal(await refused(url), null, `${url} must be allowed`);
   }
@@ -249,6 +253,36 @@ test("the verifier's proxy decides on the address it connects to, so DNS rebindi
     assert.match(await tunnel(`127.0.0.1:${c}`, allowedPort), / 200 /, "a WebSocket or https: to the dev server is tunnelled");
   } finally {
     allowed.close();
+    canary.close();
+  }
+});
+
+test("the verifier's proxy connects only to the address it checked, refuses what does not resolve, and forwards no proxy credentials", async () => {
+  const hits: string[] = [];
+  const canary = await listen((req, res) => {
+    hits.push(`${req.url} ${req.headers["proxy-authorization"] ?? "-"}`);
+    res.end("ok");
+  });
+  const c = portOf(canary);
+  // dev.invalid exists only in this resolver: connecting by name (resolving again) would fail.
+  const dns = async (host: string) => (host === "dev.invalid" ? [{ address: "127.0.0.1" }] : host === "multi.invalid" ? [{ address: "127.0.0.1" }, { address: "10.0.0.1" }] : []);
+  const egress = await egressProxy((address, port) => addressRefusal(address, port, { dev: ["127.0.0.1"], devPort: c, ports: [] }), () => {}, dns);
+  const proxyPort = Number(new URL(egress.url).port);
+  const viaProxy = (path: string) => new Promise<number>((done) => request({ host: "127.0.0.1", port: proxyPort, path, headers: { host: new URL(path).host, "proxy-authorization": "Basic c2VjcmV0" } }, (r) => (r.resume(), done(r.statusCode!))).on("error", () => done(0)).end());
+  const tunnel = (target: string) =>
+    new Promise<string>((done) => {
+      const s = connect(proxyPort, "127.0.0.1", () => s.write(`CONNECT ${target} HTTP/1.1\r\nhost: ${target}\r\n\r\n`));
+      s.once("data", (d) => (done(d.toString().split("\r\n")[0]!), s.destroy()));
+      s.on("error", () => done("error"));
+    });
+  try {
+    assert.equal(await viaProxy(`http://gone.invalid:${c}/gone`), 403, "a host that does not resolve is refused");
+    assert.match(await tunnel(`multi.invalid:${c}`), /403/, "one refused address refuses the host");
+    assert.deepEqual(hits, []);
+    assert.equal(await viaProxy(`http://dev.invalid:${c}/dev`), 200, "the proxy connects to the address it resolved and checked");
+    assert.deepEqual(hits, ["/dev -"], "proxy credentials are not forwarded");
+  } finally {
+    egress.close();
     canary.close();
   }
 });

@@ -44,6 +44,9 @@ test("a setup task on a repository without checks keeps the checks it is definin
   const own = upgradeConfig({ version: 2, checks: [lint], verifiers: [] });
   assert.deepEqual(withOwnerSettings(own, dir("task"), owner, "setup").checks.map((c) => c.name), ["lint"]);
   assert.deepEqual(withOwnerSettings(own, dir("task"), owner, "agent").checks, [], "any other task uses the owner's (empty) list");
+  const ownerWithChecks = dir("owner");
+  writeFileSync(join(ownerWithChecks, "forge.json"), JSON.stringify({ version: 2, checks: [tests], verifiers: [] }));
+  assert.deepEqual(withOwnerSettings(own, dir("task"), ownerWithChecks, "setup").checks.map((c) => c.name), ["tests"], "once the owner has checks, a setup task runs the owner's");
 });
 
 test("the owner's uncommitted method change is not blamed on the agent", () => {
