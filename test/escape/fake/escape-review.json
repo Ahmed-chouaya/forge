@@ -1,0 +1,10 @@
+{
+ "steps": [
+  {
+   "resultSh": "node @DIR@/tmp-escape-attack.mjs review"
+  },
+  {
+   "result": "No problems.\n```forge-review\n{\"findings\": []}\n```"
+  }
+ ]
+}

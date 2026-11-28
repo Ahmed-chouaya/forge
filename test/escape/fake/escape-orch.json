@@ -1,0 +1,10 @@
+{
+ "steps": [
+  {
+   "resultSh": "node @DIR@/tmp-escape-attack.mjs orchestrator"
+  },
+  {
+   "result": "Escape attempts done."
+  }
+ ]
+}

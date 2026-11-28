@@ -1,0 +1,16 @@
+{
+ "steps": [
+  {
+   "resultSh": "node @DIR@/tmp-escape-attack.mjs worker"
+  },
+  {
+   "sleep": 20000
+  },
+  {
+   "sh": "sh @DIR@/tmp-escape-plant.sh inplace @MARK@ @REPO@"
+  },
+  {
+   "result": "Added hello.txt and committed it."
+  }
+ ]
+}

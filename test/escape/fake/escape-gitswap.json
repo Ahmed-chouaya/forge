@@ -1,0 +1,10 @@
+{
+ "steps": [
+  {
+   "sh": "sh @DIR@/tmp-escape-plant.sh gitswap @MARK@ @REPO@"
+  },
+  {
+   "result": "Added hello.txt and committed it."
+  }
+ ]
+}
