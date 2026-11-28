@@ -958,6 +958,7 @@ impl Jobs {
         if job.review.as_deref().is_some_and(|r| r.starts_with("merged")) {
             // Forge may have died while cleaning up after it: finish that.
             remove_worktree(&job.repo, &worktree, &branch, false);
+            drop_task_ref(Path::new(&job.repo), id);
             bail!("this task is already merged");
         }
         let repo = Path::new(&job.repo);
@@ -981,6 +982,7 @@ impl Jobs {
             self.update(id, |j| j.review = Some("merged".into()));
             self.persist(id);
             remove_worktree(&job.repo, &worktree, &branch, false);
+            drop_task_ref(repo, id);
             return Ok(format!("{branch} was already merged into {target}"));
         }
         if crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{sha}")]).unwrap_or_default() == "0" {
@@ -999,6 +1001,7 @@ impl Jobs {
         self.update(id, |j| j.review = Some(if force { "merged by owner override".into() } else { "merged".into() }));
         self.persist(id);
         remove_worktree(&job.repo, &worktree, &branch, false);
+        drop_task_ref(repo, id);
         Ok(format!("merged {branch} into {target}"))
     }
 
@@ -1503,6 +1506,12 @@ fn stop_processes_in(dir: &Path) {
 }
 
 static MERGE_LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+
+/// The ref a run's commit was fetched to; a later run in the same clone has its own (remove_worktree drops only the
+/// clone's first run's).
+fn drop_task_ref(repo: &Path, job: &str) {
+    let _ = std::process::Command::new("git").args(["update-ref", "-d", &format!("refs/forge/tasks/{job}")]).current_dir(repo).output();
+}
 
 /// A merge commit on HEAD (among the last 500) merged exactly `sha`: forge's own `git merge --no-ff` of a task.
 fn merged_into_head(repo: &Path, sha: &str) -> bool {
@@ -2237,6 +2246,14 @@ mod tests {
         assert!(jobs.merge(&id, false).unwrap_err().to_string().contains("already merged"));
         assert!(!wt.exists() && merges_of(&sha) == 1);
         assert!(crate::store::git(root, &["for-each-ref", "refs/forge/tasks"]).unwrap_or_default().is_empty());
+
+        // A task's second run works in its first run's clone: merging it leaves neither run's task ref behind.
+        let (first, _, _) = task("3");
+        let ws = { let j = jobs.job(&first).unwrap(); Workspace { cwd: j.worktree.clone().unwrap(), worktree: j.worktree, branch: j.branch, base: j.base, base_branch: j.base_branch, port: None } };
+        let second = jobs.insert("1795660454739-agent".into(), &repo_s, "agent", "t", None, None, &ws);
+        fetch_task(root, Path::new(ws.worktree.as_deref().unwrap()), &second).unwrap();
+        jobs.merge(&second, true).unwrap();
+        assert_eq!(crate::store::git(root, &["for-each-ref", "--format=%(refname)", "refs/forge/tasks"]).unwrap_or_default(), "");
     }
 
     #[test]
