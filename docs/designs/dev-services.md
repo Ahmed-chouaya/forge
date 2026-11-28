@@ -211,7 +211,7 @@ Decisions for the owner (plain words; each has a recommendation, used in the pla
     several active projects, checks queue and tasks take longer (roughly 5–15 tasks per hour machine-wide; see
     Performance). The gain: two Metro-plus-Chromium checks (about 5–6 GiB together) never run at once on 15.2 GiB.
 5.  **One memory limit around all of forge?** Recommended: yes, `MemoryMax` = total − 4 GiB on the `forge-app`
-    service. The gain: when forge runs out, the kernel kills inside forge (normally the largest process, a check's
+    service (**Amended 2026-11-28:** half the machine instead; with total − 4 GiB forge peaked at 8.7 GiB while the browser, T3 and Docker needed the rest, and the kernel killed T3.). The gain: when forge runs out, the kernel kills inside forge (normally the largest process, a check's
     Metro or Chromium), never T3. The costs: forge cannot tell which check caused it, so the check that dies fails
     and spends a try as any failed check does today; and if memory pressure in the whole session triggers
     systemd-oomd, it may kill the whole `forge-app` service (every agent with it), which then restarts.

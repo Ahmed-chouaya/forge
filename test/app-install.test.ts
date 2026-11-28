@@ -18,9 +18,9 @@ test("app install: copies the built binary outside the build folder, executable,
   assert.deepEqual(readdirSync(join(home, ".local/share/forge/bin")), ["forge-app"], "no temp file left");
 });
 
-test("app install: the unit puts one memory limit (total - 4 GiB) around forge and keeps running after an OOM kill", () => {
+test("app install: the unit puts one memory limit (half the machine) around forge and keeps running after an OOM kill", () => {
   const unit = serviceUnit({ bin: "/b/forge-app", port: "4545", host: "0.0.0.0", path: "/usr/bin", totalBytes: 16 * 1024 ** 3 });
-  for (const line of ["MemoryMax=12884901888", "MemorySwapMax=0", "OOMPolicy=continue", "Restart=on-failure", "KillMode=process", "ExecStart=/b/forge-app --port 4545 --host 0.0.0.0"]) assert.ok(unit.includes(line), line);
+  for (const line of ["MemoryMax=8589934592", "MemorySwapMax=0", "OOMPolicy=continue", "Restart=on-failure", "KillMode=process", "ExecStart=/b/forge-app --port 4545 --host 0.0.0.0"]) assert.ok(unit.includes(line), line);
   assert.ok(!unit.includes("MemoryHigh"));
-  assert.ok(serviceUnit({ bin: "b", port: "1", path: "p", totalBytes: 3 * 1024 ** 3 }).includes(`MemoryMax=${1.5 * 1024 ** 3}\n`), "a machine under 4 GiB gets half of it, never a negative limit");
+  assert.ok(serviceUnit({ bin: "b", port: "1", path: "p", totalBytes: 3 * 1024 ** 3 }).includes(`MemoryMax=${1.5 * 1024 ** 3}\n`), "a small machine gets half of it too");
 });
