@@ -1579,6 +1579,8 @@ async fn main() -> anyhow::Result<()> {
         let _ = std::process::Command::new("xdg-open").arg(format!("http://{host}:{port}")).spawn();
     }
     let jobs = Jobs::load();
+    orchestrator::adopt(&jobs);
+    team::adopt(&jobs);
     recover_proposals(&jobs).await;
     tools::serve(jobs.clone()).await?;
     sched::spawn_loop(jobs.clone());

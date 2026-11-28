@@ -443,6 +443,13 @@ impl Jobs {
         self.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running && (j.agent || j.pid.is_none()) && !(j.owner_turn && ["orchestrator", "lead-reply"].contains(&j.kind.as_str()))).map(|j| j.id.clone()).collect()
     }
 
+    /// Every job started for a chat (`lead:<repo>` for a lead's), oldest first.
+    pub fn of_thread(&self, thread: &str) -> Vec<Job> {
+        let mut list: Vec<Job> = self.jobs.lock().unwrap().values().filter(|j| j.thread.as_deref() == Some(thread)).cloned().collect();
+        list.sort_by(|a, b| a.started.cmp(&b.started).then(a.id.cmp(&b.id)));
+        list
+    }
+
     pub fn set_thread(&self, id: &str, thread: &str) {
         self.update(id, |j| j.thread = Some(thread.to_string()));
         self.persist(id);

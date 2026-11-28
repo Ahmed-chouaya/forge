@@ -557,6 +557,24 @@ fn report_delegates(jobs: &SharedJobs, t: &mut Thread) {
     }
 }
 
+/// At startup: jobs started for a chat that forge died before recording there (helpers, a running turn) are recorded
+/// now, so a helper's result is reported and no second turn starts beside a running one.
+pub fn adopt(jobs: &Jobs) {
+    for t in threads() {
+        let _ = with_thread(&t.id, |t| {
+            for j in jobs.of_thread(&t.id) {
+                if j.kind == "research" && !t.delegates.contains(&j.id) {
+                    t.delegates.push(j.id);
+                } else if j.kind == "orchestrator" && j.status == Status::Running && t.job.is_none() {
+                    t.job = Some(j.id);
+                    t.turn_upto = t.messages.len();
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 pub fn spawn_loop(jobs: SharedJobs) {
     tokio::spawn(async move {
         loop {
@@ -642,6 +660,24 @@ mod tests {
         let last = t.messages.last().unwrap();
         assert_ne!(last.text, "Done.");
         assert_eq!(last.cards[0].kind, "refused");
+    }
+
+    #[test]
+    fn jobs_a_crash_kept_out_of_their_chat_are_taken_back_at_startup() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let t = create_thread("hi", "", vec![]).unwrap();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        // Started, then forge died before the chat recorded them: a helper that already finished and a running turn.
+        jobs.put(serde_json::from_value(json!({ "id": "1-research", "repo": "/r", "kind": "research", "title": "t", "status": "ok", "started": 0, "ended": 1, "result": "found it", "thread": t.id })).unwrap());
+        jobs.put(serde_json::from_value(json!({ "id": "2-orchestrator", "repo": "/r", "kind": "orchestrator", "title": "t", "status": "running", "started": 0, "thread": t.id })).unwrap());
+        adopt(&jobs);
+        adopt(&jobs);
+        let t = load_thread(&t.id).unwrap();
+        assert_eq!(t.delegates, vec!["1-research"], "the helper's result will be reported, once");
+        assert_eq!(t.job.as_deref(), Some("2-orchestrator"), "the running turn is followed, so no second turn starts beside it");
+        assert_eq!(t.turn_upto, 1);
     }
 
     #[test]
