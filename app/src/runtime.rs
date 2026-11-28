@@ -1,5 +1,6 @@
-//! Agent runtimes: Claude Code and OpenCode. A model is chosen as "runtime:model", e.g.
-//! "claude:claude-sonnet-5-5" or "opencode:opencode/deepseek-v4.1-flash-free"; "claude:" means Claude Code's default.
+//! Agent runtimes: Claude Code (and the e2e fake agent). A model is chosen as "runtime:model", e.g.
+//! "claude:claude-sonnet-5-5"; "claude:" means Claude Code's default. OpenCode models are listed and named, but start_agent
+//! refuses them for now.
 use crate::jobs::{app_settings, forge_cli};
 use serde_json::{Value, json};
 use std::sync::Mutex;

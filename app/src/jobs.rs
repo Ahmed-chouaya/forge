@@ -853,7 +853,7 @@ impl Jobs {
             if progressed {
                 last_progress = now_secs();
             }
-            // A login refresh by this agent reaches the owner (and the owner's reaches the agents) within a tick.
+            // The owner's login refresh reaches the agents within a tick (one way: nothing an agent writes reaches the owner).
             if agent && !crate::runtime::test_runtime() {
                 crate::sandbox::sync_claude_login();
             }
