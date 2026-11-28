@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { checkServices, fillPorts } from "../src/config.ts";
-import { freePort, verify } from "../src/verify.ts";
+import { freePort, freePortAvoiding, verify } from "../src/verify.ts";
 
 test("fillPorts fills {port:<name>} and nothing else", () => {
   assert.equal(fillPorts("serve --port {port:dev} --api http://127.0.0.1:{port:api}/", { dev: 3000, api: 4100 }), "serve --port 3000 --api http://127.0.0.1:4100/");
@@ -15,10 +15,16 @@ test("fillPorts fills {port:<name>} and nothing else", () => {
   assert.equal(fillPorts("echo {port} ${HOME} {x}", {}), "echo {port} ${HOME} {x}");
 });
 
+test("a re-picked port is never one already given to a service", async () => {
+  const seq = [4100, 4200, 4300];
+  assert.equal(await freePortAvoiding([4100, 4200, undefined], async () => seq.shift()!), 4300);
+});
+
 test("checkServices accepts a valid list and refuses names, placeholders and shapes it cannot use", () => {
   const dev = (services: unknown, command = "next dev --port {port:dev}") => ({ command, url: "http://127.0.0.1:3000", services }) as never;
   checkServices(dev([{ name: "api", command: "node api.mjs {port:api}" }, { name: "worker-2", command: "w --port {port:worker-2} --api {port:api}" }], "next dev -p {port:dev} --api {port:api}"));
   checkServices(dev(undefined));
+  assert.throws(() => checkServices(dev(undefined, "next dev --api {port:api}")), /forge\.json dev\.services: \{port:api\} names no service/, "a placeholder without services is a forge.json error too");
   const refused: [unknown, RegExp, string?][] = [
     [[{ name: "API", command: "x {port:API}" }], /"API" is not a service name/],
     [[{ name: "dev", command: "x {port:dev}" }], /"dev" is not a service name/],

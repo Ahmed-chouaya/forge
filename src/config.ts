@@ -55,11 +55,11 @@ export type DevService = { name: string; command: string };
 
 /** The rules for `dev.services` that every check enforces (forge.json is saved through a shape check only). */
 export function checkServices(dev: ForgeConfig["dev"]): void {
-  if (!dev || dev.services === undefined) return;
+  if (!dev) return;
   const bad = (why: string) => new Error(`forge.json dev.services: ${why}`);
-  if (!Array.isArray(dev.services)) throw bad("must be a list of { name, command }");
+  if (dev.services !== undefined && !Array.isArray(dev.services)) throw bad("must be a list of { name, command }");
   const names = new Set<string>();
-  for (const s of dev.services as unknown[]) {
+  for (const s of (dev.services ?? []) as unknown[]) {
     if (!s || typeof s !== "object" || typeof (s as DevService).name !== "string" || typeof (s as DevService).command !== "string") throw bad("every entry needs a string name and command");
     const { name, command } = s as DevService;
     if (!/^[a-z][a-z0-9-]*$/.test(name) || name === "dev") throw bad(`"${name}" is not a service name (lowercase letters, digits and -, starting with a letter, not "dev")`);
@@ -67,7 +67,7 @@ export function checkServices(dev: ForgeConfig["dev"]): void {
     names.add(name);
     if (!command.includes(`{port:${name}}`)) throw bad(`forge gives every service its own free port so parallel checks never collide: put {port:${name}} where the command of "${name}" sets its port`);
   }
-  for (const command of [dev.command, ...dev.services.map((s) => s.command)]) {
+  for (const command of [dev.command, ...(dev.services ?? []).map((s) => s.command)]) {
     for (const [, name] of command.matchAll(/\{port:([^}]*)\}/g)) {
       if (name !== "dev" && !names.has(name!)) throw bad(`{port:${name}} names no service (known: dev${[...names].map((n) => `, ${n}`).join("")})`);
     }

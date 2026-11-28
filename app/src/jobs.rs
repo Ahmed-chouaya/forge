@@ -1117,9 +1117,11 @@ impl Jobs {
             let (prog, cli) = forge_cli();
             let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output();
             let verify = run(&["verify", "--changed"])?;
-            // 75: an agent took the browser-check lock between the try above and the CLI's own.
+            // 75: no room for the browser part after all (an agent took the lock meanwhile, or memory ran short); the
+            // CLI's last line says which.
             if verify.status.code() == Some(75) {
-                bail!("{MERGE_WAIT}: the browser-check lock was taken meanwhile");
+                let why = String::from_utf8_lossy(&verify.stdout).lines().rev().find(|l| !l.trim().is_empty()).map(String::from).unwrap_or_else(|| "no room for the browser part".into());
+                bail!("{MERGE_WAIT}: {why}");
             }
             if !verify.status.success() {
                 // A thrown error (a dev server or service that never answered) is on stderr.
@@ -1633,18 +1635,41 @@ fn build_caches(root: &Path) -> Vec<String> {
     config["worktree"]["copy"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(String::from)).filter(|p| !p.contains("..") && !p.starts_with('/')).collect()).unwrap_or_default()
 }
 
-/// Stops every process whose working directory is inside the worktree (dev servers, test runners an agent left behind).
+/// A working folder that was removed reads as "<path> (deleted)"; it still counts as inside its old folder.
+fn cwd_in(pid: u32, dir: &Path) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|cwd| {
+        let text = cwd.to_string_lossy();
+        Path::new(text.strip_suffix(" (deleted)").unwrap_or(&text)).starts_with(dir)
+    })
+}
+
+/// Stops every process whose working directory is inside the worktree (dev servers, services, test runners an agent
+/// left behind): TERM, then KILL after 5 s to the same processes (pid and start time) that ignored it.
 fn stop_processes_in(dir: &Path) {
-    let Ok(dir) = dir.canonicalize() else { return };
-    let me = std::process::id().to_string();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.chars().all(|c| c.is_ascii_digit()) || name == me {
-            continue;
-        }
-        if std::fs::read_link(entry.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(&dir)) {
-            let _ = std::process::Command::new("kill").args(["-TERM", &name]).status();
-        }
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let me = std::process::id();
+    let targets: Vec<(u32, u64)> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&pid| pid != me && cwd_in(pid, &dir))
+        .filter_map(|pid| Some((pid, start_time(pid)?)))
+        .collect();
+    let signal = |sig: &str, pid: u32| {
+        let _ = std::process::Command::new("kill").args([sig, &pid.to_string()]).stderr(std::process::Stdio::null()).status();
+    };
+    // The same process, still running (a zombie only waits for its parent to collect it).
+    let alive = |&(pid, start): &(u32, u64)| start_time(pid) == Some(start) && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')));
+    for &(pid, _) in &targets {
+        signal("-TERM", pid);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline && targets.iter().any(alive) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for t in targets.iter().filter(|t| alive(t)) {
+        signal("-KILL", t.0);
     }
 }
 
@@ -1982,7 +2007,8 @@ impl Jobs {
                 let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_default();
                 let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).map(|b| String::from_utf8_lossy(&b).replace('\0', " ").trim().to_string()).unwrap_or_default();
                 // Gone, or a zombie (no command line).
-                if cwd.starts_with(&merge) || cmd.is_empty() {
+                // A removed checkout ("… (deleted)") has no next check to stop it: listed.
+                if (cwd.starts_with(&merge) && !cwd.to_string_lossy().ends_with(" (deleted)")) || cmd.is_empty() {
                     return None;
                 }
                 Some(Leftover { pid, start: start_time(pid)?, cwd: cwd.to_string_lossy().into_owned(), cmd, rss: proc_status(pid, "VmRSS").unwrap_or(0) * 1024 })
@@ -2170,9 +2196,18 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let mut a = std::process::Command::new("sleep").arg("30").current_dir(inside.path()).spawn().unwrap();
         let mut b = std::process::Command::new("sleep").arg("30").current_dir(outside.path()).spawn().unwrap();
+        // One ignores TERM (a service that does not shut down), one works in a folder that was removed since.
+        let stubborn = std::process::Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).current_dir(inside.path()).spawn().unwrap();
+        let gone = inside.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let mut orphan = std::process::Command::new("sleep").arg("30").current_dir(&gone).spawn().unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let mut stubborn = stubborn;
         stop_processes_in(inside.path());
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(a.try_wait().unwrap().is_some(), "the process in the worktree is stopped");
+        assert!(stubborn.try_wait().unwrap().is_some(), "one that ignores TERM is killed after the grace");
+        assert!(orphan.try_wait().unwrap().is_some(), "one whose folder was removed is stopped too");
         assert!(b.try_wait().unwrap().is_none(), "other processes are left alone");
         let _ = b.kill();
     }
@@ -3146,7 +3181,7 @@ mod tests {
         let checkout = merge_dir(Path::new(&repo_s), &id);
         let log = home.path().join("cli.log");
         let cli = home.path().join("forge-cli.sh");
-        std::fs::write(&cli, format!("#!/bin/sh\necho \"$1 WAIT=$FORGE_CHECK_WAIT_MINUTES LOCK=$FORGE_CHECK_LOCK\" >> {}\n[ \"$1\" = verify ] && exit 75\nexit 0\n", log.display())).unwrap();
+        std::fs::write(&cli, format!("#!/bin/sh\necho \"$1 WAIT=$FORGE_CHECK_WAIT_MINUTES LOCK=$FORGE_CHECK_LOCK\" >> {}\n[ \"$1\" = verify ] && {{ echo 'forge could not start the browser part within 0 minutes: the browser-check lock is busy; run it again later'; exit 75; }}\nexit 0\n", log.display())).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&cli).status().unwrap();
         unsafe { std::env::set_var("FORGE_CLI", &cli) };
 
@@ -3166,7 +3201,7 @@ mod tests {
         std::fs::remove_dir_all(lock_dir()).unwrap();
         let err = jobs.merge(&id, false, true).unwrap_err().to_string();
         unsafe { std::env::remove_var("FORGE_CLI") };
-        assert!(err.starts_with(MERGE_WAIT) && err.contains("taken meanwhile"), "{err}");
+        assert!(err.starts_with(MERGE_WAIT) && err.contains("the browser-check lock is busy; run it again later"), "the CLI's own reason: {err}");
         assert!(lock_dir().join("browser-check").is_file(), "a deleted lock file is made again");
         assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("verify WAIT=0 LOCK={}\n", lock_dir().join("browser-check").display()), "forge's own CLI never waits for the lock");
         assert!(!checkout.exists());

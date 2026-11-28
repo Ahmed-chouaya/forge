@@ -30,8 +30,10 @@ export async function takeCheckLock(log: (line: string) => void = console.log, e
   // forge starts (agents, CLI jobs, its pre-merge check) gets FORGE_CHECK_LOCK.
   if (!file) return () => {};
   if (!existsSync(file)) throw new Error(`forge's lock file ${file} is missing: restart forge-app (it creates it)`);
-  const minutes = Number(env.FORGE_CHECK_WAIT_MINUTES ?? 15);
-  const needGb = Number(env.FORGE_MEMORY_FREE_GB ?? 2);
+  const number = (v: string | undefined, fallback: number) => (v !== undefined && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : fallback);
+  const minutes = number(env.FORGE_CHECK_WAIT_MINUTES, 15);
+  const needGb = number(env.FORGE_MEMORY_FREE_GB, 2);
+  let reason = "the browser-check lock is busy";
   const deadline = Date.now() + minutes * 60_000;
   let toldMemory = false;
   let toldLock = false;
@@ -41,6 +43,7 @@ export async function takeCheckLock(log: (line: string) => void = console.log, e
       free = memAvailable(readFileSync("/proc/meminfo", "utf8"));
     } catch {}
     if (free !== null && free < needGb) {
+      reason = `only ${free.toFixed(1)} GiB of memory free (forge opens pages from ${needGb} GiB)`;
       if (!toldMemory) log(`waiting for free memory: only ${free.toFixed(1)} GiB free (forge opens pages from ${needGb} GiB)`);
       toldMemory = true;
       if (Date.now() >= deadline) break;
@@ -49,10 +52,11 @@ export async function takeCheckLock(log: (line: string) => void = console.log, e
     }
     const release = await tryFlock(file);
     if (release) return release;
+    reason = "the browser-check lock is busy";
     if (!toldLock) log("waiting for the browser-check lock: another check is opening pages on this machine (one at a time)");
     toldLock = true;
     if (Date.now() >= deadline) break;
     await sleep(Math.min(2000, deadline - Date.now()));
   }
-  throw new NoRoom(`forge could not start the browser part: no lock or not enough memory for ${minutes} minutes; run it again later`);
+  throw new NoRoom(`forge could not start the browser part within ${minutes} minutes: ${reason}; run it again later`);
 }

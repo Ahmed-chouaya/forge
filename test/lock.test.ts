@@ -52,15 +52,26 @@ test("a missing lock file fails at once; a blocked taker and low memory end with
   const file = lockFile();
   const release = await takeCheckLock(() => {}, env(file));
   const t = Date.now();
-  await assert.rejects(takeCheckLock(() => {}, env(file, { FORGE_CHECK_WAIT_MINUTES: "0.05" })), (e: Error) => e instanceof NoRoom && /no lock or not enough memory for 0.05 minutes/.test(e.message));
+  await assert.rejects(takeCheckLock(() => {}, env(file, { FORGE_CHECK_WAIT_MINUTES: "0.05" })), (e: Error) => e instanceof NoRoom && e.message === "forge could not start the browser part within 0.05 minutes: the browser-check lock is busy; run it again later");
   assert.ok(Date.now() - t >= 2500, "it waited until the deadline");
   await assert.rejects(takeCheckLock(() => {}, env(file, { FORGE_CHECK_WAIT_MINUTES: "0" })), NoRoom, "0 minutes: one try, no wait (forge's pre-merge check)");
   release();
   const lines: string[] = [];
   const tooMuch = String(Math.ceil(totalmem() / 1024 ** 3) + 1);
-  await assert.rejects(takeCheckLock((l) => lines.push(l), env(file, { FORGE_MEMORY_FREE_GB: tooMuch, FORGE_CHECK_WAIT_MINUTES: "0.02" })), NoRoom);
+  await assert.rejects(takeCheckLock((l) => lines.push(l), env(file, { FORGE_MEMORY_FREE_GB: tooMuch, FORGE_CHECK_WAIT_MINUTES: "0.02" })), (e: Error) => e instanceof NoRoom && /within 0.02 minutes: only [\d.]+ GiB of memory free/.test(e.message), "the real reason, not the lock");
   assert.match(lines.join("\n"), /^waiting for free memory: only [\d.]+ GiB free/, "it said why, with the lock still free");
   (await takeCheckLock(() => {}, env(file)))();
+});
+
+test("a broken FORGE_CHECK_WAIT_MINUTES falls back to the default instead of never waiting", async () => {
+  const file = lockFile();
+  const release = await takeCheckLock(() => {}, env(file));
+  let settled = false;
+  const waiting = takeCheckLock(() => {}, env(file, { FORGE_CHECK_WAIT_MINUTES: "soon" })).then((r) => ((settled = true), r));
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal(settled, false, "it waits (15 minutes), it does not give up at once");
+  release();
+  (await waiting)();
 });
 
 test("a hand-run forge verify (no FORGE_CHECK_LOCK) takes no lock", async () => {

@@ -13,10 +13,13 @@ export function installAppBin(src: string, dest = installedAppBin()) {
   return dest;
 }
 
-/** The systemd user unit: one memory limit around forge and everything it starts (total - 4 GiB), so the kernel kills inside forge, never T3. */
+/** The systemd user unit: one memory limit around forge and everything it starts (total - 4 GiB), so the kernel kills
+ *  inside forge, never T3. No swap for forge: swapped memory is not counted in MemoryMax, and a runaway check would
+ *  swap (starving the machine) instead of being killed. */
 export function serviceUnit({ bin, port, host, path, totalBytes }: { bin: string; port: string; host?: string; path: string; totalBytes: number }) {
-  const max = totalBytes - 4 * 1024 ** 3;
-  return `[Unit]\nDescription=Forge app (http://127.0.0.1:${port})\n\n[Service]\nExecStart=${bin} --port ${port}${host ? ` --host ${host}` : ""}\nEnvironment=PATH=${path}\nRestart=on-failure\nKillMode=process\nMemoryMax=${max}\nOOMPolicy=continue\n\n[Install]\nWantedBy=default.target\n`;
+  // Never below half the machine (a small machine would get nothing, or a negative limit).
+  const max = Math.max(totalBytes - 4 * 1024 ** 3, Math.floor(totalBytes / 2));
+  return `[Unit]\nDescription=Forge app (http://127.0.0.1:${port})\n\n[Service]\nExecStart=${bin} --port ${port}${host ? ` --host ${host}` : ""}\nEnvironment=PATH=${path}\nRestart=on-failure\nKillMode=process\nMemoryMax=${max}\nMemorySwapMax=0\nOOMPolicy=continue\n\n[Install]\nWantedBy=default.target\n`;
 }
 
 if (import.meta.main) console.log(`installed ${installAppBin(new URL("../app/target/release/forge-app", import.meta.url).pathname)}`);

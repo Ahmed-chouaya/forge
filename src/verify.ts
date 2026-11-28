@@ -58,6 +58,13 @@ async function reachable(url: string): Promise<boolean> {
   }
 }
 
+/** A free port that is none of `avoid` (ports this run gave out but does not hold yet). */
+export async function freePortAvoiding(avoid: (number | undefined)[], pick: () => Promise<number> = freePort): Promise<number> {
+  let port = await pick();
+  while (avoid.includes(port)) port = await pick();
+  return port;
+}
+
 export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = createServer();
@@ -82,11 +89,7 @@ function allowedPorts(): number[] {
 async function servicePorts(config: ForgeConfig): Promise<Record<string, number>> {
   const ports: Record<string, number> = {};
   const taken = [...allowedPorts(), ...forgePorts(), portOf(config.dev?.url)];
-  for (const s of config.dev?.services ?? []) {
-    let port = await freePort();
-    while (taken.includes(port) || Object.values(ports).includes(port)) port = await freePort();
-    ports[s.name] = port;
-  }
+  for (const s of config.dev?.services ?? []) ports[s.name] = await freePortAvoiding([...taken, ...Object.values(ports)]);
   return ports;
 }
 
@@ -140,7 +143,9 @@ export async function ensureServer(root: string, config: ForgeConfig, ports: Rec
   const answering = await reachable(config.dev.url);
   if (answering && !inAgentWorktree && !hasServices) return { server: null, config };
   const strangerOnTaskPort = answering && (inAgentWorktree || hasServices);
-  let current = strangerOnTaskPort ? withPortOverride(config, String(await freePort())) : config;
+  // The service ports are given out but not bound yet: a new dev port must not be one of them.
+  const newPort = async () => String(await freePortAvoiding(Object.values(ports)));
+  let current = strangerOnTaskPort ? withPortOverride(config, await newPort()) : config;
   for (let attempt = 1; attempt <= 3; attempt++) {
     const server = await startOn(root, current.dev!, ports);
     if (server) return { server, config: current };
@@ -151,7 +156,7 @@ export async function ensureServer(root: string, config: ForgeConfig, ports: Rec
       await new Promise((r) => setTimeout(r, 1500));
     }
     console.log(`dev server exited early (port ${new URL(current.dev!.url).port} taken?), retrying on a new port`);
-    current = withPortOverride(config, String(await freePort()));
+    current = withPortOverride(config, await newPort());
   }
   throw new Error("dev server exited early three times: run its command by hand to see why");
 }
