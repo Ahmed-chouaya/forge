@@ -251,8 +251,8 @@ pub fn owner_says(id: &str, text: &str, files: Vec<Attachment>) -> Result<()> {
     })
 }
 
-/// A registered repository by name (folder name) or full path.
-fn repo_name(repo: &str) -> String {
+/// A registered repository's folder name (its full path when it has none).
+pub fn repo_name(repo: &str) -> String {
     Path::new(repo).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| repo.into())
 }
 

@@ -3,7 +3,7 @@
 //! changes become proposal cards the owner applies.
 
 use crate::jobs::SharedJobs;
-use crate::orchestrator::{self, Card};
+use crate::orchestrator::{self, repo_name, Card};
 use crate::store::list_repos;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
@@ -86,11 +86,7 @@ pub fn allowed(method: &str, matched: &str, body: &Value) -> Result<(), String> 
 }
 
 pub fn hash_token(token: &str) -> String {
-    hex(&Sha256::digest(token.as_bytes()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
 fn caller_for(jobs: &SharedJobs, token: &str) -> Option<Caller> {
@@ -107,26 +103,18 @@ pub fn resolve_path(path: &str) -> Result<String, String> {
     if name.parse::<usize>().is_ok() {
         return Err(format!("name the repository by its folder name, not the number {name}"));
     }
-    let repos = list_repos();
-    let hits: Vec<usize> = repos.iter().enumerate().filter(|(_, r)| repo_name(r) == name).map(|(i, _)| i).collect();
-    match hits.as_slice() {
-        [i] => Ok(format!("/api/repos/{i}{}", if tail.is_empty() { String::new() } else { format!("/{tail}") })),
-        [] => Err(format!("no registered repository is called {name}")),
-        _ => Err(format!("more than one registered repository is called {name}")),
-    }
+    let (i, _) = repo_by_name(name)?;
+    Ok(format!("/api/repos/{i}{}", if tail.is_empty() { String::new() } else { format!("/{tail}") }))
 }
 
-fn repo_by_name(name: &str) -> Result<String, String> {
-    let hits: Vec<String> = list_repos().into_iter().filter(|r| repo_name(r) == name).collect();
-    match hits.as_slice() {
-        [r] => Ok(r.clone()),
-        [] => Err(format!("no registered repository is called {name}")),
+/// The one registered repository with this folder name (its id and path), or why not.
+fn repo_by_name(name: &str) -> Result<(usize, String), String> {
+    let mut hits = list_repos().into_iter().enumerate().filter(|(_, r)| repo_name(r) == name);
+    match (hits.next(), hits.next()) {
+        (Some(hit), None) => Ok(hit),
+        (None, _) => Err(format!("no registered repository is called {name}")),
         _ => Err(format!("more than one registered repository is called {name}")),
     }
-}
-
-fn repo_name(repo: &str) -> String {
-    std::path::Path::new(repo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Adds `repoName` next to fields that hold a repository id, so the agent can name it in its next call.
@@ -204,7 +192,7 @@ fn call_title(args: &Value) -> String {
 /// The JSON values of `keys` in `current`, hashed: a proposal is applied only if they did not change since.
 pub fn base_hash(current: &Value, keys: &[String]) -> String {
     let picked: Vec<Value> = keys.iter().map(|k| current.get(k).cloned().unwrap_or(Value::Null)).collect();
-    hex(&Sha256::digest(Value::Array(picked).to_string().as_bytes()))
+    format!("{:x}", Sha256::digest(Value::Array(picked).to_string().as_bytes()))
 }
 
 /// What a proposal changes: a project's config, method or features file, or its team (brief and models).
@@ -265,7 +253,7 @@ async fn delegate(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Va
     if !caller.owner_turn {
         return Err("delegating needs a turn the owner started".into());
     }
-    let repo = repo_by_name(args["repo"].as_str().unwrap_or(""))?;
+    let (_, repo) = repo_by_name(args["repo"].as_str().unwrap_or(""))?;
     if caller.lead_repo.as_ref().is_some_and(|own| own != &repo) {
         return Err("a lead's helpers work in its own project only".into());
     }
@@ -395,16 +383,13 @@ pub async fn mcp(axum::extract::State(jobs): axum::extract::State<SharedJobs>, h
         "tools/call" => {
             let args = &rpc["params"]["arguments"];
             let name = rpc["params"]["name"].as_str().unwrap_or("");
-            if !tool_list().as_array().unwrap().iter().any(|t| t["name"] == name) {
-                return error(-32602, format!("unknown tool {name}"));
-            }
             let out = match name {
                 "forge_api" => forge_api(&jobs, &caller, args).await,
                 "propose" => propose(&jobs, &caller, args).await,
                 "delegate" => delegate(&jobs, &caller, args).await,
                 "task_status" => task_status(&jobs, &caller, args),
                 "task_cancel" => task_cancel(&jobs, &caller, args),
-                other => Err(format!("unknown tool {other}")),
+                _ => return error(-32602, format!("unknown tool {name}")),
             };
             let (text, error) = match out {
                 Ok(v) => (v.to_string(), false),
