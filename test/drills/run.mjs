@@ -137,6 +137,38 @@ class Scene {
   }
 }
 
+/// A throwaway forge started as a transient systemd user service, like the real `forge-app` unit (Restart=on-failure,
+/// KillMode=process, OOMPolicy=continue) with a small MemoryMax, so the drill can fill forge's memory limit on purpose.
+class ServiceScene extends Scene {
+  get unit() { return `forge-drill-${TAG}`; }
+  systemctl(...a) { try { return execFileSync('systemctl', ['--user', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { return String(e.stdout ?? '').trim(); } }
+  mainPid() { return Number(this.systemctl('show', '-p', 'MainPID', '--value', this.unit)); }
+  cgroup() { return this.systemctl('show', '-p', 'ControlGroup', '--value', this.unit); }
+  async start() {
+    this.port ??= await freePort();
+    if (!this.started) {
+      // MemorySwapMax=0: with swap, a full limit pages out instead of killing, and the drill would only measure swap.
+      execFileSync('systemd-run', ['--user', `--unit=${this.unit}`, '-E', `FORGE_HOME=${this.home}`, '-E', 'FORGE_TEST_RUNTIME=1', '-E', `PATH=${process.env.PATH}`, '-p', 'MemoryMax=1500M', '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=continue', '-p', 'Restart=on-failure', '-p', 'KillMode=process', BIN, '--port', String(this.port)], { stdio: 'ignore' });
+      this.started = true;
+    }
+    if (!(await this.until('forge to start', async () => (await fetch(`http://127.0.0.1:${this.port}/api/health`)).ok, 60))) throw new Error(`forge did not start: ${this.journal().slice(-800)}`);
+    this.proc = { pid: this.mainPid() };
+    if (this.rid === undefined) this.rid = (await this.api('POST', '/api/repos', { path: this.repo })).body.id;
+  }
+  journal() { try { return execFileSync('journalctl', ['--user', '-u', this.unit, '--no-pager', '-o', 'cat'], { encoding: 'utf8' }); } catch { return ''; } }
+  async kill9() {
+    log(this.name, 'kill -9 forge-app', this.proc.pid);
+    process.kill(this.proc.pid, 'SIGKILL');
+  }
+  async close() {
+    try { for (const j of await this.jobs()) if (j.status === 'running') await this.api('POST', `/api/jobs/${j.id}/cancel`, {}); await sleep(1500); } catch {}
+    this.systemctl('stop', this.unit);
+    this.systemctl('reset-failed', this.unit);
+    for (const s of this.strays()) { try { process.kill(Number(s.split(':')[0]), 'SIGKILL'); } catch {} }
+    writeFileSync(join(this.scr, 'forge.log'), this.journal());
+  }
+}
+
 // ---------- results ----------
 const results = [];
 function record(step, checks, observed) {
@@ -407,6 +439,85 @@ const drills = {
       'the chat says the turn stopped': msgs.some((m) => m.by === 'forge'),
       'no stray process': s.strays().length === 0,
     }, `old port ${port} taken -> forge on ${now}; job ${job.status}; reason ${JSON.stringify(reason)}; connections to the squatter ${reached}; chat: ${msgs.map((m) => `${m.by}: ${m.text.slice(0, 80)}`).join(' | ')}; token files [${s.tokenFiles()}]`);
+    return s;
+  },
+
+  // ---------- 8. one memory limit around forge (dev-services Phase 1) ----------
+  async 'group-cap'() {
+    writeScript('hog', { steps: [{ sh: "python3 -c \"b = b'x' * (2 * 1024 ** 3); import time; time.sleep(30)\"; echo exit=$?" }, { result: 'The hog ended.' }] });
+    const s = new ServiceScene('group-cap', { checks: [{ name: 'slow', command: 'sleep 15', format: 'exit' }] });
+    await s.start();
+    const unitPid = s.proc.pid;
+    const inUnit = (pid) => readProc(pid, 'cgroup').trim().endsWith(`/${s.unit}.service`);
+    const memEvent = (key) => Number((readFileSync(`/sys/fs/cgroup${s.cgroup()}/memory.events`, 'utf8').match(new RegExp(`^${key} (\\d+)`, 'm')) ?? [])[1] ?? 0);
+
+    // (a) a worker and forge's pre-merge CLI live in the service's cgroup.
+    await s.api('POST', `/api/repos/${s.rid}/team`, { brief: 'Add a hello file to this repository, nothing else.', models: { lead: 'fake:lead-one-task', worker: model('worker-slow'), verifier: 'fake:verifier-pass', reviewer: 'fake:verifier-pass' }, start: true });
+    const w = await s.until('the worker to run', async () => (await s.jobs()).find((j) => j.kind === 'agent' && j.status === 'running' && s.jobFile(j.id).pid), 120);
+    const workerPid = w ? s.jobFile(w.id).pid : 0;
+    const workerInUnit = Boolean(workerPid) && inUnit(workerPid);
+    const merging = await s.until('forge\'s pre-merge CLI', async () => { const p = procs().filter((x) => cwdOf(x).startsWith(join(s.home, 'merge'))); return p.length && p; }, 180);
+    const mergeInUnit = Boolean(merging) && merging.every((p) => !existsSync(`/proc/${p}`) || inUnit(p));
+    await s.until('the team to go idle', async () => (await s.jobs()).every((j) => j.status !== 'running'), 120);
+
+    // (b) an agent fills forge's limit: the kernel kills inside forge only; forge-app and the other agent live on.
+    const slowChat = (await s.api('POST', '/api/chats', { text: 'Take your time.', model: model('reply-slow') })).body.id;
+    const slow = await s.until('the slow turn to run', async () => { const j = (await s.jobs()).find((x) => x.kind === 'orchestrator' && x.status === 'running'); return j && s.jobFile(j.id).pid && j; }, 30);
+    const slowPid = slow ? s.jobFile(slow.id).pid : 0;
+    const killsBefore = memEvent('oom_kill');
+    const hogChat = (await s.api('POST', '/api/chats', { text: 'Use a lot of memory.', model: model('hog') })).body.id;
+    const hog = await s.until('the hog to end', async () => { const m = (await s.chat(hogChat)).messages.find((x) => x.by === 'orchestrator'); return m && m; }, 90);
+    const hogJob = (await s.jobs()).find((j) => j.kind === 'orchestrator' && j.thread === hogChat) ?? {};
+    const hogLines = hogJob.id ? (await s.job(hogJob.id)).lines.join(' | ') : '';
+    const kills = memEvent('oom_kill') - killsBefore;
+    const activeAfterOom = s.systemctl('is-active', s.unit);
+    const samePid = s.mainPid() === unitPid;
+    const slowAlive = Boolean(slowPid) && existsSync(`/proc/${slowPid}`);
+
+    // (c) forge-app itself is the victim: systemd starts it again and the running agent is adopted.
+    const slow2Chat = (await s.api('POST', '/api/chats', { text: 'Take your time again.', model: model('reply-slow') })).body.id;
+    const slow2 = await s.until('another slow turn to run', async () => { const j = (await s.jobs()).find((x) => x.kind === 'orchestrator' && x.thread === slow2Chat && x.status === 'running'); return j && s.jobFile(j.id).pid && j; }, 30);
+    const slow2Pid = slow2 ? s.jobFile(slow2.id).pid : 0;
+    await s.kill9();
+    const t0 = Date.now();
+    const back = await s.until('systemd to restart forge-app', async () => { const p = s.mainPid(); return p && p !== unitPid && (await fetch(`http://127.0.0.1:${s.port}/api/health`)).ok && p; }, 20);
+    const restartSecs = (Date.now() - t0) / 1000;
+    s.proc = { pid: s.mainPid() };
+    const slow2AliveAfter = Boolean(slow2Pid) && existsSync(`/proc/${slow2Pid}`);
+    const adopted = await s.until('the adopted turn to finish ok', async () => (await s.job(slow2.id)).status === 'ok', 40);
+
+    // (d) a leftover in forge's cgroup is listed, and stopped only on the owner's request.
+    let leftoverChecks = {};
+    let leftoverNote = 'skipped: this drill does not run under the user manager (user@uid.service), so it cannot move a process into the unit';
+    if (readFileSync('/proc/self/cgroup', 'utf8').includes(`/user@${process.getuid()}.service/`)) {
+      // Not a process group leader, so setsid runs sleep in place (same pid) in a session of its own.
+      const pid = spawn('setsid', ['sleep', '600'], { stdio: 'ignore' }).pid;
+      await sleep(300);
+      let moved = true;
+      try { writeFileSync(`/sys/fs/cgroup${s.cgroup()}/cgroup.procs`, String(pid)); } catch (e) { moved = false; leftoverNote = `could not move it: ${e.message}`; }
+      if (moved) {
+        const listed = await s.until('the leftover to be listed', async () => (await s.api('GET', '/api/leftovers')).body.find((l) => l.pid === pid), 10);
+        await sleep(2000);
+        const stillThere = existsSync(`/proc/${pid}`);
+        const stop = await s.api('POST', '/api/leftovers/stop', [{ pid, start: listed?.start }]);
+        const gone = await s.until('the leftover to end', async () => !existsSync(`/proc/${pid}`) || readProc(pid, 'stat').includes(') Z '), 10);
+        leftoverChecks = { 'a leftover is listed': Boolean(listed), 'nothing stops it before the owner asks': stillThere, 'Stop ends it': stop.status === 200 && Boolean(gone) };
+        leftoverNote = `leftover pid ${pid} listed=${Boolean(listed)} (${listed?.cmd}); stop HTTP ${stop.status} ${JSON.stringify(stop.body)}; gone=${Boolean(gone)}`;
+      }
+      try { process.kill(pid, 'SIGKILL'); } catch {}
+    }
+    record('8 group-cap: one memory limit around forge (systemd unit, MemoryMax=1500M, OOMPolicy=continue)', {
+      'a worker runs in forge\'s cgroup': workerInUnit,
+      'forge\'s pre-merge CLI runs in forge\'s cgroup': mergeInUnit,
+      'the kernel killed inside forge\'s cgroup': kills >= 1,
+      'the hog did not get its memory': !hogLines.includes('exit=0'),
+      'the service stays active, forge-app unchanged': activeAfterOom === 'active' && samePid,
+      'the other agent lives on': slowAlive,
+      'systemd restarts a killed forge-app within 10 s': Boolean(back) && restartSecs <= 10,
+      'the running agent survives and is adopted': slow2AliveAfter && Boolean(adopted),
+      ...leftoverChecks,
+    }, `worker pid ${workerPid} in unit=${workerInUnit}; merge processes [${merging || []}] in unit=${mergeInUnit}; oom_kill +${kills}; hog: ${hogLines.slice(-200)}; hog answer ${Boolean(hog)}; after OOM is-active=${activeAfterOom} same forge-app pid=${samePid}; other agent ${slowPid} alive=${slowAlive}; restart after kill -9 in ${restartSecs.toFixed(1)} s (pid ${unitPid} -> ${back}); adopted agent ${slow2Pid} alive=${slow2AliveAfter} finished ok=${Boolean(adopted)}; ${leftoverNote}`);
+    void slowChat;
     return s;
   },
 

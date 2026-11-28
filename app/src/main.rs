@@ -1342,6 +1342,35 @@ async fn stop_state() -> ApiResult {
     Ok(Json(json!({ "stopped": stopped, "cancelled": state.get("cancelled"), "leftRunning": state.get("leftRunning") })))
 }
 
+async fn get_leftovers(State(jobs): State<SharedJobs>) -> ApiResult {
+    Ok(Json(json!(jobs.leftover_list())))
+}
+
+#[derive(Deserialize)]
+struct LeftoverRef {
+    pid: u32,
+    start: u64,
+}
+
+/// The owner's Stop for leftover processes: TERM each one still a leftover with the start time the owner saw, KILL
+/// those still there after 5 s. Never anything else, never without this request.
+async fn stop_leftovers(State(jobs): State<SharedJobs>, Json(body): Json<Vec<LeftoverRef>>) -> ApiResult {
+    let asked: Vec<(u32, u64)> = body.iter().map(|p| (p.pid, p.start)).collect();
+    let signal = |sig: &str, pids: &[u32]| {
+        for pid in pids {
+            let _ = std::process::Command::new("kill").args([sig, &pid.to_string()]).status();
+        }
+    };
+    let pids = jobs::leftovers_to_stop(&jobs.leftover_list(), &asked);
+    signal("-TERM", &pids);
+    let later = jobs.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        signal("-KILL", &jobs::leftovers_to_stop(&later.leftover_list(), &asked));
+    });
+    Ok(Json(json!({ "stopped": pids })))
+}
+
 async fn start_all() -> ApiResult {
     jobs::set_stopped(false)?;
     Ok(Json(json!({ "stopped": false })))
@@ -1681,6 +1710,8 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/backlog", get(get_backlog).post(add_idea))
         .route("/api/proposals/{card}", post(decide_proposal))
         .route("/api/stop-all", get(stop_state).post(stop_all))
+        .route("/api/leftovers", get(get_leftovers))
+        .route("/api/leftovers/stop", post(stop_leftovers))
         .route("/api/start-all", post(start_all))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/{id}", get(get_job))
@@ -1723,7 +1754,8 @@ fn wrap_command(args: &[String]) -> anyhow::Result<()> {
     let port = |name: &str| opt(name).and_then(|p| p.parse::<u16>().ok());
     let settings = jobs::app_settings();
     let mut host_ports = sandbox::allowed_ports(&settings);
-    host_ports.extend(port("--to-host"));
+    // Repeatable: a run's dev server and services each reach the others' ports on the host.
+    host_ports.extend(opts.windows(2).filter(|w| w[0] == "--to-host").filter_map(|w| w[1].parse::<u16>().ok()));
     let mut fence = sandbox::Fence { overlay: vec![cwd.clone()], inbound_port: port("--inbound"), host_ports, ..Default::default() };
     if let Some(dir) = opt("--evidence") {
         std::fs::create_dir_all(&dir)?;
@@ -1760,7 +1792,14 @@ async fn main() -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--open") {
         let _ = std::process::Command::new("xdg-open").arg(format!("http://{host}:{port}")).spawn();
     }
+    if let Err(e) = jobs::init_locks() {
+        eprintln!("forge could not create its browser-check lock in {}: {e:#}", jobs::lock_dir().display());
+    }
     let jobs = Jobs::load();
+    let left = jobs.leftover_list();
+    if !left.is_empty() {
+        println!("{} leftover processes from earlier runs (App settings lists them, with a Stop button)", left.len());
+    }
     orchestrator::adopt(&jobs);
     team::adopt(&jobs);
     recover_proposals(&jobs).await;

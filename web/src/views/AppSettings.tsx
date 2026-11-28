@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { Badge, Button, Card, Dialog, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, Textarea, stepIndex, useSaveQueue } from "../pyre"
-import { api, put, type AppSettings as Settings, type Health } from "../api"
+import { api, post, put, type AppSettings as Settings, type Health, type Leftover } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ModelPicker } from "../ui/ModelPicker"
 
@@ -48,6 +48,32 @@ function RemoteAccess() {
           <ErrorNote error={error} />
         </form>
       )}
+    </Card>
+  )
+}
+
+/** Processes left in forge's memory limit by crashed or killed runs. Shown only when there are some; stopped only here. */
+function Leftovers() {
+  const list = usePoll(() => api<Leftover[]>("/api/leftovers"), 10_000, "leftovers")
+  const [error, setError] = useState<string | null>(null)
+  const left = list.data ?? []
+  if (!left.length) return null
+  const mb = Math.round(left.reduce((sum, l) => sum + l.rss, 0) / 1024 / 1024)
+  const stop = async () => {
+    setError(null)
+    try {
+      await post("/api/leftovers/stop", left.map(({ pid, start }) => ({ pid, start })))
+      await new Promise((r) => setTimeout(r, 1000))
+      await list.reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  return (
+    <Card flush title="Leftover processes">
+      <SettingRow name={`${left.length} leftover process${left.length === 1 ? "" : "es"} from earlier runs (${mb} MB)`} help={left.map((l) => `${l.cmd.slice(0, 120)} · ${l.cwd}`).join("; ")} aside={<ErrorNote error={error} />}>
+        <Button variant="secondary" size="sm" onClick={() => void stop()}>Stop them</Button>
+      </SettingRow>
     </Card>
   )
 }
@@ -154,6 +180,7 @@ export function AppSettings() {
           </Dialog>
         </>
       )}
+      <Leftovers />
       <RemoteAccess />
       <Card title="This machine">
         <div className="flex flex-wrap gap-2">

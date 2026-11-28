@@ -147,7 +147,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250, "weeklyShare": 50 });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250, "weeklyShare": 50, "memoryFreeGB": 2.0, "checkWaitMinutes": 15 });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -175,7 +175,7 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
             bail!("the time limit must be 0 (none) or between 5 and 1440 minutes");
         }
     }
-    for (key, min, max) in [("stallMinutes", 1.0, 240.0), ("toolStallMinutes", 1.0, 480.0), ("maxTaskSteps", 10.0, 100_000.0)] {
+    for (key, min, max) in [("stallMinutes", 1.0, 240.0), ("toolStallMinutes", 1.0, 480.0), ("maxTaskSteps", 10.0, 100_000.0), ("memoryFreeGB", 0.5, 64.0), ("checkWaitMinutes", 1.0, 240.0)] {
         if let Some(v) = value.get(key) {
             if !v.as_f64().is_some_and(|n| n >= min && n <= max) {
                 bail!("{key} must be between {min} and {max}");
@@ -230,6 +230,49 @@ pub const WEEKLY_WAIT: &str = "the weekly Claude share";
 pub const STOPPED: &str = "the owner stopped everything";
 /// Starts every merge refusal that waits for the owner's main checkout (the task keeps its try).
 pub const MERGE_WAIT: &str = "forge waits to merge";
+
+/// Starts every refusal to start an agent while free memory is low (the team waits, no try is spent).
+pub const MEMORY_WAIT: &str = "forge waits for free memory";
+
+/// Why forge must not start an agent or a check now: `MemAvailable` (whole machine, also inside a fence) is below the
+/// owner's `memoryFreeGB`. An unreadable meminfo never blocks.
+pub fn memory_wait(meminfo: &str, s: &Value) -> Option<String> {
+    let kb: f64 = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()?;
+    let (free, need) = (kb / 1024.0 / 1024.0, s["memoryFreeGB"].as_f64().unwrap_or(2.0));
+    (free < need).then(|| format!("only {free:.1} GiB of memory free (forge starts agents and checks from {need} GiB)"))
+}
+
+fn meminfo() -> String {
+    std::fs::read_to_string("/proc/meminfo").unwrap_or_default()
+}
+
+/// `<FORGE_HOME>.locks`: beside forge's home, never inside it (fences hide ~/.forge), bound read-only into every fence.
+pub fn lock_dir() -> PathBuf {
+    let mut dir = forge_home().into_os_string();
+    dir.push(".locks");
+    PathBuf::from(dir)
+}
+
+/// Creates the lock folder and the machine-wide browser-check lock file if missing (startup, and before each merge).
+pub fn init_locks() -> Result<PathBuf> {
+    let dir = lock_dir();
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join("browser-check");
+    if !file.exists() {
+        std::fs::write(&file, "")?;
+    }
+    Ok(file)
+}
+
+/// What a forge CLI needs to take the one browser-check lock: the file, how long it may wait, and the memory guard.
+pub fn lock_env(wait_minutes: f64) -> Vec<(String, String)> {
+    let free = app_settings()["memoryFreeGB"].as_f64().unwrap_or(2.0);
+    vec![("FORGE_CHECK_LOCK".into(), lock_dir().join("browser-check").to_string_lossy().into_owned()), ("FORGE_CHECK_WAIT_MINUTES".into(), wait_minutes.to_string()), ("FORGE_MEMORY_FREE_GB".into(), free.to_string())]
+}
+
+fn check_wait_minutes() -> f64 {
+    app_settings()["checkWaitMinutes"].as_f64().unwrap_or(15.0)
+}
 
 /// Its own file, so saving App settings (which rewrites settings.json whole) cannot clear it.
 fn stopped_file() -> PathBuf {
@@ -607,7 +650,7 @@ impl Jobs {
     /// the fence and fences every command the repository defines through `forge-app wrap` (FORGE_WRAP).
     pub fn start(self: &Arc<Self>, repo: &str, kind: &str, title: &str, program: String, args: Vec<String>, agent: bool, parent: Option<String>, prompt: Option<String>, fence: Option<crate::sandbox::Fence>) -> Result<String> {
         let ws = Workspace { cwd: repo.to_string(), ..Default::default() };
-        let env = if agent { vec![] } else { wrap_env()? };
+        let env = if agent { vec![] } else { [wrap_env()?, lock_env(check_wait_minutes())].concat() };
         let id = self.insert(new_id(kind), repo, kind, title, parent, prompt, &ws);
         self.spawn_process(&id, &ws, Launch { program, args, agent, fence }, env)?;
         Ok(id)
@@ -635,6 +678,12 @@ impl Jobs {
         if !["verify-agent", "review-agent"].contains(&kind) && !owner_chat {
             if let Some(why) = weekly_wait(&model) {
                 bail!("{why}");
+            }
+        }
+        // Unlike the weekly share, verifiers and reviewers wait too: they run the heaviest checks.
+        if !owner_chat {
+            if let Some(why) = memory_wait(&meminfo(), &settings) {
+                bail!("{MEMORY_WAIT}: {why}");
             }
         }
         // A Claude subscription that reports its weekly usage is limited by the weekly share, not by dollars.
@@ -1035,6 +1084,15 @@ impl Jobs {
     /// owner's config), dependencies copied from the task's clone, `forge verify --changed` recorded in the repository's
     /// runs, then `forge gate --merge`. Every command the repository defines runs fenced (FORGE_WRAP).
     fn verify_and_gate(&self, job: &Job, sha: &str) -> Result<()> {
+        // The merge path never waits: short memory or a busy browser check means try again on the next pass.
+        if let Some(why) = memory_wait(&meminfo(), &app_settings()) {
+            bail!("{MERGE_WAIT}: {why}");
+        }
+        let lock = std::fs::File::open(init_locks()?)?;
+        if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+            bail!("{MERGE_WAIT}: the browser-check lock is busy");
+        }
+        drop(lock);
         let repo = Path::new(&job.repo);
         let dir = merge_dir(repo, &job.id);
         // A verify from before a forge restart (its CLI outlives forge) must not keep running beside this one.
@@ -1053,10 +1111,16 @@ impl Jobs {
             let mut env = agent_env_for(&job.repo, &ws, &job.kind);
             env.retain(|(k, _)| k != "FORGE_RUNS_ROOT" && k != "FORGE_BASE");
             env.extend([("FORGE_RUNS_ROOT".to_string(), job.repo.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
+            env.retain(|(k, _)| !k.starts_with("FORGE_CHECK_") && k != "FORGE_MEMORY_FREE_GB");
             env.extend(wrap_env()?);
+            env.extend(lock_env(0.0));
             let (prog, cli) = forge_cli();
             let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output();
             let verify = run(&["verify", "--changed"])?;
+            // 75: an agent took the browser-check lock between the try above and the CLI's own.
+            if verify.status.code() == Some(75) {
+                bail!("{MERGE_WAIT}: the browser-check lock was taken meanwhile");
+            }
             if !verify.status.success() {
                 let tail = String::from_utf8_lossy(&verify.stdout).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
                 bail!("forge verified the work itself and it failed:\n{tail}");
@@ -1262,6 +1326,8 @@ pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> cra
         f.write = vec![root.to_path_buf()];
         f.lock = vec![root.join(".git/config"), root.join(".git/hooks")];
     }
+    // Every agent may take the browser-check lock through a read-only descriptor; none can replace the file.
+    f.read.push(lock_dir());
     f
 }
 
@@ -1354,6 +1420,7 @@ pub fn agent_env_for(repo: &str, ws: &Workspace, kind: &str) -> Vec<(String, Str
     if let Some(port) = ws.port {
         env.push(("FORGE_DEV_PORT".into(), port.to_string()));
     }
+    env.extend(lock_env(check_wait_minutes()));
     if let Some(base) = &ws.base {
         env.push(("FORGE_BASE".into(), base.clone()));
     }
@@ -1828,9 +1895,151 @@ pub fn rule_prompt(correction: &str, repo: &str) -> String {
     )
 }
 
+/// A process in forge's cgroup that nothing running started: left by a crashed or killed run. It counts against
+/// forge's memory limit; only the owner stops it (App settings).
+#[derive(Serialize, Clone, Debug)]
+pub struct Leftover {
+    pub pid: u32,
+    pub start: u64,
+    pub cwd: String,
+    pub cmd: String,
+    pub rss: u64,
+}
+
+/// The pids of `procs` (pid → parent pid) whose parent chain reaches neither forge-app (`me`) nor a running job's
+/// process. A chain that ends elsewhere (the user manager, pid 1, a parent outside the map) is a leftover.
+pub fn leftovers(procs: &HashMap<u32, u32>, me: u32, jobs: &[u32]) -> Vec<u32> {
+    let mut out: Vec<u32> = procs
+        .keys()
+        .copied()
+        .filter(|&pid| {
+            let mut p = pid;
+            for _ in 0..=procs.len() {
+                if p == me || jobs.contains(&p) {
+                    return false;
+                }
+                match procs.get(&p) {
+                    Some(&parent) => p = parent,
+                    None => return true,
+                }
+            }
+            true
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// forge's cgroup, only when forge-app runs as its systemd service (or a drill's): in a shared cgroup (started by
+/// hand, e2e) the other processes are not forge's.
+fn forge_cgroup(proc_self_cgroup: &str) -> Option<String> {
+    let path = proc_self_cgroup.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let unit = path.rsplit('/').next()?;
+    let drill = unit.strip_prefix("forge-drill-").and_then(|u| u.strip_suffix(".service")).is_some_and(|tag| !tag.is_empty());
+    (unit == "forge-app.service" || drill).then(|| path.to_string())
+}
+
+fn proc_status(pid: u32, key: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?.split_whitespace().next()?.parse().ok()
+}
+
+/// Field 22 of /proc/<pid>/stat: a pid reused by another process has another start time.
+fn start_time(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn leftover_candidates() -> Vec<u32> {
+    // The test forge is no systemd service: e2e names the processes to treat as forge's.
+    if crate::runtime::test_runtime() {
+        if let Ok(file) = std::env::var("FORGE_TEST_LEFTOVERS") {
+            return read_json(Path::new(&file)).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        }
+    }
+    let Some(cg) = std::fs::read_to_string("/proc/self/cgroup").ok().and_then(|t| forge_cgroup(&t)) else { return vec![] };
+    std::fs::read_to_string(format!("/sys/fs/cgroup{cg}/cgroup.procs")).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect()
+}
+
+/// The pids to stop: only processes the owner saw that are still leftovers with the same start time.
+pub fn leftovers_to_stop(now: &[Leftover], asked: &[(u32, u64)]) -> Vec<u32> {
+    now.iter().filter(|l| asked.contains(&(l.pid, l.start))).map(|l| l.pid).collect()
+}
+
+impl Jobs {
+    pub fn leftover_list(&self) -> Vec<Leftover> {
+        let me = std::process::id();
+        let procs: HashMap<u32, u32> = leftover_candidates().into_iter().filter(|&p| p != me).filter_map(|p| Some((p, proc_status(p, "PPid")? as u32))).collect();
+        let running: Vec<u32> = self.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running).filter_map(|j| j.pid).collect();
+        // A pre-merge CLI orphaned by a forge-app restart is stopped by that task's next check (stop_processes_in).
+        let merge = forge_home().join("merge");
+        leftovers(&procs, me, &running)
+            .into_iter()
+            .filter_map(|pid| {
+                let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_default();
+                let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).map(|b| String::from_utf8_lossy(&b).replace('\0', " ").trim().to_string()).unwrap_or_default();
+                // Gone, or a zombie (no command line).
+                if cwd.starts_with(&merge) || cmd.is_empty() {
+                    return None;
+                }
+                Some(Leftover { pid, start: start_time(pid)?, cwd: cwd.to_string_lossy().into_owned(), cmd, rss: proc_status(pid, "VmRSS").unwrap_or(0) * 1024 })
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftovers_are_processes_nothing_running_started() {
+        let me = 100;
+        // 101 forge-app's child, 102 its grandchild in its own process group (a detached dev server), 200 a running
+        // job adopted after a restart (its parent is the user manager, 1) with its child 201, 300 an orphan whose
+        // chain ends at the user manager, 400 an orphan whose parent is not in forge's cgroup.
+        let procs: HashMap<u32, u32> = [(101, 100), (102, 101), (200, 1), (201, 200), (300, 1), (301, 300), (400, 999)].into_iter().collect();
+        assert_eq!(leftovers(&procs, me, &[200]), vec![300, 301, 400]);
+        assert_eq!(leftovers(&procs, me, &[]), vec![200, 201, 300, 301, 400], "a job that is not running any more is no shelter");
+        let cycle: HashMap<u32, u32> = [(5, 6), (6, 5)].into_iter().collect();
+        assert_eq!(leftovers(&cycle, me, &[]), vec![5, 6], "a broken parent chain ends");
+
+        assert_eq!(forge_cgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/forge-app.service\n").as_deref(), Some("/user.slice/user-1000.slice/user@1000.service/app.slice/forge-app.service"));
+        assert!(forge_cgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/forge-drill-77.service").is_some());
+        for other in ["0::/user.slice/user-1000.slice/session-2.scope", "0::/user.slice/user-1000.slice/user@1000.service/app.slice/forge-drill-.service", "0::/x/not-forge-app.service.d", ""] {
+            assert_eq!(forge_cgroup(other), None, "{other}");
+        }
+
+        let l = |pid, start| Leftover { pid, start, cwd: "/w".into(), cmd: "sleep 600".into(), rss: 0 };
+        assert_eq!(leftovers_to_stop(&[l(7, 50), l(8, 60)], &[(7, 50), (8, 61), (9, 70)]), vec![7], "a pid whose start time changed, or that is no leftover any more, is never stopped");
+    }
+
+    #[test]
+    fn leftover_list_reads_proc_and_skips_merge_checkouts() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let merge = home.path().join("merge/repo-1");
+        std::fs::create_dir_all(&merge).unwrap();
+        // Orphans, as a crashed run leaves them: their shell exits, so this process is not their parent.
+        let orphan = |dir: &Path| -> u32 { String::from_utf8(std::process::Command::new("sh").args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).current_dir(dir).output().unwrap().stdout).unwrap().trim().parse().unwrap() };
+        let (stray, merging) = (orphan(home.path()), orphan(&merge));
+        let list = home.path().join("leftovers.json");
+        write_json(&list, &json!([stray, merging])).unwrap();
+        unsafe {
+            std::env::set_var("FORGE_TEST_RUNTIME", "1");
+            std::env::set_var("FORGE_TEST_LEFTOVERS", &list);
+        }
+        let found = Jobs::default().leftover_list();
+        unsafe {
+            std::env::remove_var("FORGE_TEST_RUNTIME");
+            std::env::remove_var("FORGE_TEST_LEFTOVERS");
+        }
+        let _ = std::process::Command::new("kill").args([stray.to_string(), merging.to_string()]).status();
+        assert_eq!(found.iter().map(|l| l.pid).collect::<Vec<_>>(), vec![stray], "{found:?}");
+        assert_eq!(found[0].cmd, "sleep 30");
+        assert!(found[0].start > 0 && found[0].rss > 0);
+    }
 
     #[test]
     fn live_exe_follows_a_rebuilt_binary() {
@@ -2840,6 +3049,124 @@ mod tests {
         assert!(!newer(Some(u(0.6, 5, 0)), u(0.5, 5, 0)), "a replayed older line does not lower the reading");
         assert_eq!(local_time(0 - crate::sched::local_offset()), "Thu 00:00");
         assert_eq!(parse_agent_line("plain text").lines, vec!["plain text"]);
+    }
+
+    #[test]
+    fn the_memory_guard_reads_mem_available() {
+        let info = "MemTotal:       16000000 kB\nMemFree:          300000 kB\nMemAvailable:    1258291 kB\n";
+        assert_eq!(memory_wait(info, &json!({})).as_deref(), Some("only 1.2 GiB of memory free (forge starts agents and checks from 2 GiB)"));
+        assert_eq!(memory_wait(info, &json!({ "memoryFreeGB": 1.0 })), None, "enough for the owner's lower guard");
+        assert_eq!(memory_wait("MemAvailable:    8388608 kB\n", &json!({})), None);
+        assert_eq!(memory_wait("garbage", &json!({ "memoryFreeGB": 64.0 })), None, "an unreadable meminfo never blocks");
+    }
+
+    #[test]
+    fn low_memory_holds_agents_but_not_the_owners_chat_and_settings_name_the_key() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        write_json(&home.path().join("app/settings.json"), &json!({ "memoryFreeGB": 100000 })).unwrap();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let repo = home.path().to_string_lossy().into_owned();
+        for kind in ["agent", "verify-agent", "review-agent", "lead"] {
+            let err = jobs.start_agent(&repo, kind, "t", None, None, AgentSpec { in_place: true, ..Default::default() }, |_| String::new()).unwrap_err();
+            assert!(err.to_string().starts_with(MEMORY_WAIT), "{kind}: {err}");
+        }
+        unsafe { std::env::set_var("FORGE_TEST_RUNTIME", "1") };
+        let owner = jobs.start_agent(&repo, "orchestrator", "t", None, None, AgentSpec { in_place: true, owner_turn: true, model: "fake:reply-slow".into(), ..Default::default() }, |_| String::new());
+        unsafe { std::env::remove_var("FORGE_TEST_RUNTIME") };
+        assert!(owner.is_ok(), "the owner's own chat turn still starts: {:?}", owner.err());
+        let base = json!({ "permissionMode": "acceptEdits" });
+        for (key, bad) in [("memoryFreeGB", 0.1), ("memoryFreeGB", 65.0), ("checkWaitMinutes", 0.0), ("checkWaitMinutes", 241.0)] {
+            let mut v = base.clone();
+            v[key] = json!(bad);
+            assert!(save_app_settings(&v).unwrap_err().to_string().contains(key), "{key} {bad}");
+        }
+        let mut v = base.clone();
+        v["memoryFreeGB"] = json!(3.5);
+        v["checkWaitMinutes"] = json!(15);
+        save_app_settings(&v).unwrap();
+        assert_eq!(app_settings()["memoryFreeGB"], 3.5);
+    }
+
+    #[test]
+    fn every_fence_reads_the_lock_folder_and_every_forge_cli_gets_the_lock() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let lock = init_locks().unwrap();
+        assert_eq!(lock, PathBuf::from(format!("{}.locks/browser-check", home.path().display())), "beside forge's home, never in it");
+        write_json(&home.path().join("app/settings.json"), &json!({ "checkWaitMinutes": 7, "memoryFreeGB": 0.5 })).unwrap();
+        let repo = home.path().to_string_lossy().into_owned();
+        let ws = Workspace { cwd: repo.clone(), ..Default::default() };
+        for kind in AGENT_KINDS.iter().chain(&["orchestrator"]) {
+            for read_only in [true, false] {
+                assert!(fence_for(kind, read_only, &repo, &ws).read.contains(&lock_dir()), "{kind} {read_only}");
+            }
+        }
+        let env = agent_env_for(&repo, &ws, "agent");
+        for (k, v) in [("FORGE_CHECK_LOCK", lock.to_string_lossy().into_owned()), ("FORGE_CHECK_WAIT_MINUTES", "7".into()), ("FORGE_MEMORY_FREE_GB", "0.5".into())] {
+            assert!(env.contains(&(k.to_string(), v.clone())), "agents get {k}={v}: {env:?}");
+        }
+        // A CLI job (the owner's Verify, automations, the orchestrator's verify) gets the same.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        write_json(&home.path().join("app/settings.json"), &json!({ "checkWaitMinutes": 7, "memoryFreeGB": 0.5, "allowUnfenced": true })).unwrap();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let out = home.path().join("env.txt");
+        jobs.start(&repo, "verify", "Verify", "sh".into(), vec!["-c".into(), format!("env > {}.tmp; mv {0}.tmp {0}", out.display())], false, None, None, None).unwrap();
+        for _ in 0..50 {
+            if out.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let printed = std::fs::read_to_string(&out).unwrap();
+        for line in [format!("FORGE_CHECK_LOCK={}", lock.display()), "FORGE_CHECK_WAIT_MINUTES=7".into(), "FORGE_MEMORY_FREE_GB=0.5".into()] {
+            assert!(printed.lines().any(|l| l == line), "{line} in {printed}");
+        }
+    }
+
+    /// The merge path never waits: low memory, a busy browser-check lock, or the lock taken between forge's try and its
+    /// CLI's each give MERGE_WAIT (the task keeps its try), and no checkout is made for the first two.
+    #[test]
+    fn merges_never_wait_for_memory_or_the_browser_check_lock() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let (_repo, repo_s, _ws, jobs, id) = repo_with_task("1795660777071-agent");
+        let checkout = merge_dir(Path::new(&repo_s), &id);
+        let log = home.path().join("cli.log");
+        let cli = home.path().join("forge-cli.sh");
+        std::fs::write(&cli, format!("#!/bin/sh\necho \"$1 WAIT=$FORGE_CHECK_WAIT_MINUTES LOCK=$FORGE_CHECK_LOCK\" >> {}\n[ \"$1\" = verify ] && exit 75\nexit 0\n", log.display())).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&cli).status().unwrap();
+        unsafe { std::env::set_var("FORGE_CLI", &cli) };
+
+        write_json(&home.path().join("app/settings.json"), &json!({ "memoryFreeGB": 100000 })).unwrap();
+        let err = jobs.merge(&id, false, true).unwrap_err().to_string();
+        assert!(err.starts_with(MERGE_WAIT) && err.contains("of memory free"), "{err}");
+        assert!(!checkout.exists() && !log.exists(), "no checkout, no CLI");
+        std::fs::remove_file(home.path().join("app/settings.json")).unwrap();
+
+        let held = std::fs::File::open(init_locks().unwrap()).unwrap();
+        held.lock().unwrap();
+        let err = jobs.merge(&id, false, true).unwrap_err().to_string();
+        drop(held);
+        assert!(err.starts_with(MERGE_WAIT) && err.contains("lock is busy"), "{err}");
+        assert!(!checkout.exists() && !log.exists(), "no checkout, no CLI");
+
+        std::fs::remove_dir_all(lock_dir()).unwrap();
+        let err = jobs.merge(&id, false, true).unwrap_err().to_string();
+        unsafe { std::env::remove_var("FORGE_CLI") };
+        assert!(err.starts_with(MERGE_WAIT) && err.contains("taken meanwhile"), "{err}");
+        assert!(lock_dir().join("browser-check").is_file(), "a deleted lock file is made again");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("verify WAIT=0 LOCK={}\n", lock_dir().join("browser-check").display()), "forge's own CLI never waits for the lock");
+        assert!(!checkout.exists());
     }
 
     #[test]

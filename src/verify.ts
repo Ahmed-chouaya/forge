@@ -8,6 +8,7 @@ import { lookup } from "node:dns/promises";
 import { forgeHome, loadConfig, loadDotenv, loadFeatures, readJson, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step, type Verifier } from "./config.ts";
 import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
 import { addressRefusal, affectedFiles, devUrl, featureAffected, isLoopbackHost, requestRefusal } from "./features.ts";
+import { takeCheckLock } from "./lock.ts";
 
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
 const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
@@ -348,7 +349,6 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
   const features = selectFeatures(loadFeatures(root), opts.ids, affected, configured);
   if (!features.length && affected) return null;
   if (!features.length) throw new Error("no runnable features selected (check features.json)");
-  type Unit = { feature: Feature; verifier: Verifier; viewport: string };
   const units = features.flatMap((feature): Unit[] => {
     const verifier = verifierFor(feature, configured);
     if (!verifier) throw new Error(`no verifier for feature ${feature.id}: add one to forge.json "verifiers"`);
@@ -356,58 +356,30 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
   });
   const id = newRunId("verify");
   const dir = join(evidenceDir(root), id);
-  const needsServer = units.some((u) => u.verifier.kind === "browser" || (u.verifier.kind === "command" && u.verifier.server));
-  const { server, config } = needsServer ? await ensureServer(root, configured) : { server: null, config: configured };
-  const browser = units.some((u) => u.verifier.kind === "browser") ? await chromium.launch({ args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] }) : null;
   const results: FeatureResult[] = [];
-  const runUnit = (u: Unit, storageState?: string) =>
-    u.verifier.kind === "browser" ? verifyFeature(browser!, u.feature, u.viewport as keyof typeof VIEWPORTS, config, dir, u.feature.auth ? storageState : undefined) : verifyWithCommand(root, u.feature, u.verifier, config, dir);
-  try {
-    const storageState = browser && features.some((f) => f.auth && verifierFor(f, config)?.kind === "browser") ? await authState(root, config, browser) : undefined;
-    const queue = [...units];
-    const order = new Map(queue.map((q, i) => [`${q.feature.id}--${q.viewport}`, i]));
-    const busy = new Set<string>();
-    const takeNext = () => {
-      const i = queue.findIndex((q) => !busy.has(q.feature.id));
-      return i === -1 ? undefined : queue.splice(i, 1)[0];
-    };
-    const worker = async () => {
-      while (queue.length) {
-        const next = takeNext();
-        if (!next) {
-          await new Promise((r) => setTimeout(r, 50));
-          continue;
-        }
-        busy.add(next.feature.id);
-        try {
-          const result = await runUnit(next, storageState);
-          console.log(`${result.ok ? "ok  " : "FAIL"} ${next.feature.id} (${next.viewport}) ${result.problems.join("; ")}`);
-          results.push(result);
-        } finally {
-          busy.delete(next.feature.id);
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(config.concurrency ?? 3, queue.length)) }, worker));
-    for (let i = 0; i < results.length; i++) {
-      const first = results[i]!;
-      if (first.ok || (config.retries ?? 1) < 1) continue;
-      const unit = units.find((u) => u.feature.id === first.id && u.viewport === first.viewport)!;
-      const again = await runUnit(unit, storageState);
-      if (again.ok) {
-        again.flaky = true;
-        again.warnings = [`flaky: failed once (${first.problems.join("; ")}), passed on retry`, ...again.warnings];
-        console.log(`ok   ${first.id} (${first.viewport}) on retry: flaky`);
-      } else {
-        console.log(`FAIL ${first.id} (${first.viewport}) again on retry`);
-      }
-      results[i] = again;
+  const order = new Map(units.map((q, i) => [`${q.feature.id}--${q.viewport}`, i]));
+  // Units that need no dev server run first, with nothing started and no lock: the heavy part stays short.
+  const plain = units.filter((u) => u.verifier.kind === "command" && !u.verifier.server);
+  const served = units.filter((u) => !plain.includes(u));
+  await runUnits(plain, configured, (u) => verifyWithCommand(root, u.feature, u.verifier as Extract<Verifier, { kind: "command" }>, configured, dir), results);
+  if (served.length) {
+    const release = await takeCheckLock();
+    let server: ChildProcess | null = null;
+    let browser: Browser | null = null;
+    try {
+      const started = await ensureServer(root, configured);
+      server = started.server;
+      const config = started.config;
+      browser = served.some((u) => u.verifier.kind === "browser") ? await chromium.launch({ args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] }) : null;
+      const storageState = browser && served.some((u) => u.feature.auth && u.verifier.kind === "browser") ? await authState(root, config, browser) : undefined;
+      await runUnits(served, config, (u) => (u.verifier.kind === "browser" ? verifyFeature(browser!, u.feature, u.viewport as keyof typeof VIEWPORTS, config, dir, u.feature.auth ? storageState : undefined) : verifyWithCommand(root, u.feature, u.verifier, config, dir)), results);
+    } finally {
+      await browser?.close();
+      stopServer(server);
+      release();
     }
-    results.sort((a, b) => (order.get(`${a.id}--${a.viewport}`) ?? 0) - (order.get(`${b.id}--${b.viewport}`) ?? 0));
-  } finally {
-    await browser?.close();
-    stopServer(server);
   }
+  results.sort((a, b) => (order.get(`${a.id}--${a.viewport}`) ?? 0) - (order.get(`${b.id}--${b.viewport}`) ?? 0));
   const run = {
     id,
     kind: "verify" as const,
@@ -424,4 +396,51 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
   writeJson(join(dir, "run.json"), run);
   recordRun(root, run);
   return run;
+}
+
+type Unit = { feature: Feature; verifier: Verifier; viewport: string };
+
+/** Runs `units` a few at a time (never two of one feature at once), then retries each failure once. */
+async function runUnits(units: Unit[], config: ForgeConfig, runUnit: (u: Unit) => Promise<FeatureResult>, results: FeatureResult[]) {
+  if (!units.length) return;
+  const own: FeatureResult[] = [];
+  const queue = [...units];
+  const busy = new Set<string>();
+  const takeNext = () => {
+    const i = queue.findIndex((q) => !busy.has(q.feature.id));
+    return i === -1 ? undefined : queue.splice(i, 1)[0];
+  };
+  const worker = async () => {
+    while (queue.length) {
+      const next = takeNext();
+      if (!next) {
+        await new Promise((r) => setTimeout(r, 50));
+        continue;
+      }
+      busy.add(next.feature.id);
+      try {
+        const result = await runUnit(next);
+        console.log(`${result.ok ? "ok  " : "FAIL"} ${next.feature.id} (${next.viewport}) ${result.problems.join("; ")}`);
+        own.push(result);
+      } finally {
+        busy.delete(next.feature.id);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(config.concurrency ?? 3, queue.length)) }, worker));
+  for (let i = 0; i < own.length; i++) {
+    const first = own[i]!;
+    if (first.ok || (config.retries ?? 1) < 1) continue;
+    const unit = units.find((u) => u.feature.id === first.id && u.viewport === first.viewport)!;
+    const again = await runUnit(unit);
+    if (again.ok) {
+      again.flaky = true;
+      again.warnings = [`flaky: failed once (${first.problems.join("; ")}), passed on retry`, ...again.warnings];
+      console.log(`ok   ${first.id} (${first.viewport}) on retry: flaky`);
+    } else {
+      console.log(`FAIL ${first.id} (${first.viewport}) again on retry`);
+    }
+    own[i] = again;
+  }
+  results.push(...own);
 }

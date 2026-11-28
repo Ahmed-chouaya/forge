@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { reviewTier } from "./review-tier.ts";
-import { installAppBin } from "./app-install.ts";
+import { installAppBin, serviceUnit } from "./app-install.ts";
+import { totalmem } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -8,6 +9,7 @@ import { repoRoot, loadConfig } from "./config.ts";
 import { check, writeBaseline, addRuleToBaseline } from "./check.ts";
 import { init, initAgents, discoverFeatures } from "./init.ts";
 import { verify } from "./verify.ts";
+import { NoRoom } from "./lock.ts";
 import { stats } from "./stats.ts";
 import { serveUi } from "./ui.ts";
 import { gate, readHookInput } from "./gate.ts";
@@ -104,7 +106,13 @@ async function main() {
     case "verify": {
       const root = repoRoot();
       const changedBase = values.changed ? (values.base ?? defaultBase(root)) : undefined;
-      const run = await verify(root, { ids: positionals, changedBase });
+      const run = await verify(root, { ids: positionals, changedBase }).catch((e) => {
+        if (!(e instanceof NoRoom)) throw e;
+        console.log(e.message);
+        process.exitCode = 75;
+        return "no-room" as const;
+      });
+      if (run === "no-room") return;
       if (!run) {
         print(`no features are affected by the changes since ${changedBase}: nothing to verify`, { ok: true, affected: 0 });
         return;
@@ -180,7 +188,7 @@ async function main() {
         const unitDir = `${process.env.HOME}/.config/systemd/user`;
         mkdirSync(unitDir, { recursive: true });
         const path = [dirname(process.execPath), process.env.PATH ?? ""].join(":");
-        writeFileSync(`${unitDir}/forge-app.service`, `[Unit]\nDescription=Forge app (http://127.0.0.1:${values.port})\n\n[Service]\nExecStart=${installAppBin(bin)} --port ${values.port}${values.host ? ` --host ${values.host}` : ""}\nEnvironment=PATH=${path}\nRestart=on-failure\nKillMode=process\n\n[Install]\nWantedBy=default.target\n`);
+        writeFileSync(`${unitDir}/forge-app.service`, serviceUnit({ bin: installAppBin(bin), port: values.port!, host: values.host, path, totalBytes: totalmem() }));
         spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "inherit" });
         const res = spawnSync("systemctl", ["--user", "enable", "--now", "forge-app.service"], { stdio: "inherit" });
         spawnSync("systemctl", ["--user", "restart", "forge-app.service"], { stdio: "inherit" });

@@ -16,8 +16,9 @@ export default {
         executable: 'cargo',
         args: ['run', '--release', '--quiet', '--manifest-path', 'app/Cargo.toml', '--', '--port', '{port}'],
         // FORGE_TEST_RUNTIME enables the scripted test agent (models named fake:<script>, test/e2e/fake/*.json).
+        // FORGE_TEST_LEFTOVERS names the processes leftovers.e2e.ts treats as forge's own (the test forge is no systemd service).
         // FAKE_OWNER_CREDENTIAL stands for a secret in forge's own environment; verify-origin.e2e.ts proves no worker reaches it.
-        env: { FORGE_HOME: new URL('.e2e/forge-home', import.meta.url).pathname, FORGE_TEST_RUNTIME: '1', FAKE_OWNER_CREDENTIAL: 'forge-e2e-canary-41d7' },
+        env: { FORGE_HOME: new URL('.e2e/forge-home', import.meta.url).pathname, FORGE_TEST_RUNTIME: '1', FAKE_OWNER_CREDENTIAL: 'forge-e2e-canary-41d7', FORGE_TEST_LEFTOVERS: new URL('.e2e/leftovers.json', import.meta.url).pathname },
         startupTimeout: 600_000,
         log: '.e2e/logs/app.log',
       },

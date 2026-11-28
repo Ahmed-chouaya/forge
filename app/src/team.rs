@@ -870,16 +870,23 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
     }
 }
 
-/// The weekly Claude share is used: the team keeps running and starts again by itself after the reset (noted once).
-/// Any other start failure pauses it.
+/// The weekly Claude share is used, or free memory is low: the team keeps running and starts again by itself later
+/// (noted once). Any other start failure pauses it.
 fn wait_or_pause(team: &mut Team, why: String, e: &anyhow::Error) {
     let text = format!("{e:#}");
-    if !text.starts_with(crate::jobs::WEEKLY_WAIT) && !text.starts_with(crate::jobs::STOPPED) {
+    if ![crate::jobs::WEEKLY_WAIT, crate::jobs::STOPPED, crate::jobs::MEMORY_WAIT].iter().any(|p| text.starts_with(p)) {
         team.report_requested = false;
         return team.pause(why, None);
     }
-    let note = format!("waiting: {text}");
-    if !team.events.iter().rev().take(20).any(|n| n.text == note) {
+    note_wait(team, format!("waiting: {text}"), "");
+}
+
+/// Notes a wait once. Its numbers change (free memory, a time), so only the text before the first digit and the task
+/// it is about count as the same wait.
+fn note_wait(team: &mut Team, note: String, task: &str) {
+    let key = |t: &str| t[..t.find(|c: char| c.is_ascii_digit()).unwrap_or(t.len())].to_string();
+    let about = if task.is_empty() { String::new() } else { format!("({task})") };
+    if !team.events.iter().rev().take(20).any(|n| key(&n.text) == key(&note) && n.text.ends_with(&about)) {
         team.event(note, None);
     }
 }
@@ -2011,10 +2018,7 @@ fn merge(jobs: &SharedJobs, repo: &str, m: Merge) {
             // Held (stopped, or the owner's checkout is busy): the task stays Merging and keeps its try; the next
             // pass queues it again.
             Err(e) if [crate::jobs::STOPPED, crate::jobs::MERGE_WAIT].iter().any(|p| format!("{e:#}").starts_with(p)) => {
-                let note = format!("waiting: {e:#} ({})", m.task);
-                if !team.events.iter().rev().take(20).any(|n| n.text == note) {
-                    team.event(note, None);
-                }
+                note_wait(team, format!("waiting: {e:#} ({})", m.task), &m.task);
             }
             Err(e) => reject(team, &m.task, "gate", format!("{e:#}"), Some(m.job.clone())),
         }
@@ -2221,6 +2225,15 @@ mod tests {
         wait_or_pause(&mut team, "could not start the lead".into(), &anyhow::anyhow!("{} (50%) is used; new agents wait until Tue 14:00", crate::jobs::WEEKLY_WAIT));
         assert!(team.running && team.paused_reason.is_none(), "waiting for the weekly reset does not pause the team");
         assert_eq!(team.events.iter().filter(|e| e.text.starts_with("waiting:")).count(), 1, "noted once");
+        wait_or_pause(&mut team, "could not start a worker".into(), &anyhow::anyhow!("{}: only 1.2 GiB of memory free (forge starts agents and checks from 2 GiB)", crate::jobs::MEMORY_WAIT));
+        wait_or_pause(&mut team, "could not start a worker".into(), &anyhow::anyhow!("{}: only 1.4 GiB of memory free (forge starts agents and checks from 2 GiB)", crate::jobs::MEMORY_WAIT));
+        assert!(team.running && team.paused_reason.is_none(), "waiting for free memory does not pause the team");
+        assert_eq!(team.events.iter().filter(|e| e.text.contains(crate::jobs::MEMORY_WAIT)).count(), 1, "noted once although the numbers changed");
+        let merge_wait = |free: &str, task: &str| format!("waiting: {}: only {free} GiB of memory free (forge starts agents and checks from 2 GiB) ({task})", crate::jobs::MERGE_WAIT);
+        note_wait(&mut team, merge_wait("1.1", "T7"), "T7");
+        note_wait(&mut team, merge_wait("1.3", "T7"), "T7");
+        note_wait(&mut team, merge_wait("1.3", "T8"), "T8");
+        assert_eq!(team.events.iter().filter(|e| e.text.contains(crate::jobs::MERGE_WAIT)).count(), 2, "one merge wait per task");
         team.report_requested = true;
         wait_or_pause(&mut team, "could not start the lead".into(), &anyhow::anyhow!("unknown model x"));
         assert!(!team.running && !team.report_requested, "any other failure pauses and drops the report request, so it is not retried every tick");

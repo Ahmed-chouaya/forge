@@ -505,12 +505,12 @@ mod tests {
         let owner_only = [
             ("PUT", "/api/settings"), ("PUT", "/api/repos/{id}/config"), ("PUT", "/api/repos/{id}/method"), ("PUT", "/api/repos/{id}/features"), ("PUT", "/api/repos/{id}/gate"),
             ("POST", "/api/repos/{id}/team/decisions/{did}"), ("POST", "/api/repos/{id}/team/keys/{name}"), ("POST", "/api/repos"), ("DELETE", "/api/repos/{id}"), ("PUT", "/api/remote"),
-            ("POST", "/api/repos/{id}/schedules"), ("PUT", "/api/schedules/{sid}"), ("POST", "/api/projects"), ("POST", "/api/uploads"), ("POST", "/api/repos/{id}/preset"),
+            ("POST", "/api/repos/{id}/schedules"), ("PUT", "/api/schedules/{sid}"), ("POST", "/api/projects"), ("POST", "/api/uploads"), ("POST", "/api/repos/{id}/preset"), ("POST", "/api/leftovers/stop"),
         ];
         for (m, p) in owner_only {
             assert!(allowed(m, p, &json!({})).is_err(), "{m} {p} must be owner-only");
         }
-        for p in ["/api/health", "/api/remote", "/api/repos/{id}/evidence/{run}/{feature}/{file}", "/api/uploads/{uid}/{name}", "/api/repos/{id}/files/{*path}"] {
+        for p in ["/api/leftovers", "/api/health", "/api/remote", "/api/repos/{id}/evidence/{run}/{feature}/{file}", "/api/uploads/{uid}/{name}", "/api/repos/{id}/files/{*path}"] {
             assert!(allowed("GET", p, &Value::Null).is_err(), "GET {p} is not for agents");
         }
     }
