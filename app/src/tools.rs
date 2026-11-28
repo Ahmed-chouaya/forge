@@ -742,6 +742,51 @@ mod tests {
         assert_eq!(card["current"]["checks"][0]["name"], "tests", "a stored-stale card shows the value now too: {card}");
     }
 
+    /// H1: six parallel delegate calls in one chat start exactly three helpers, each with the $2 cap on its command.
+    #[tokio::test]
+    async fn at_most_three_helpers_per_chat_each_capped_at_two_dollars() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let repos = two_projects(home.path());
+        let jobs: SharedJobs = std::sync::Arc::new(crate::jobs::Jobs::default());
+        let thread = orchestrator::create_thread("hi", "", vec![]).unwrap().id;
+        // This test's runtime runs on this thread only, so no agent task runs before the cancel below: the jobs log
+        // their command line (with the budget) and stop before any process starts. No model is called.
+        let rt = tokio::runtime::Handle::current();
+        let results: Vec<_> = std::thread::scope(|s| {
+            let calls: Vec<_> = (0..6)
+                .map(|i| {
+                    let (rt, jobs, thread, repo) = (rt.clone(), jobs.clone(), thread.clone(), repos[0].clone());
+                    s.spawn(move || {
+                        let _in = rt.enter();
+                        orchestrator::start_delegate(&jobs, Some(&thread), &repo, &format!("Helper: {i}"), "look".into(), Some("claude:claude-haiku-5-5"), false)
+                    })
+                })
+                .collect();
+            calls.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        let started: Vec<String> = results.iter().filter_map(|r| r.as_ref().ok().cloned()).collect();
+        for id in &started {
+            jobs.cancel(id).unwrap();
+        }
+        let refused: Vec<String> = results.iter().filter_map(|r| r.as_ref().err().map(|e| e.to_string())).collect();
+        assert_eq!(started.len(), orchestrator::MAX_DELEGATES, "{refused:?}");
+        assert_eq!(refused.len(), 3);
+        assert!(refused.iter().all(|e| e.contains("3 delegates already running")), "{refused:?}");
+        let mut recorded = orchestrator::load_thread(&thread).unwrap().delegates;
+        recorded.sort();
+        let mut want = started.clone();
+        want.sort();
+        assert_eq!(recorded, want, "the chat records exactly the helpers that started");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        for id in &started {
+            let job = jobs.job(id).unwrap();
+            assert_eq!(job.kind, "research");
+            assert!(job.lines.iter().any(|l| l.contains("budget $2.00")), "{id}: {:?}", job.lines);
+            assert!(!job.lines.iter().any(|l| l.starts_with("$ ")), "{id} never launched: {:?}", job.lines);
+        }
+    }
+
     #[tokio::test]
     async fn helpers_belong_to_the_chat_that_started_them() {
         if crate::sandbox::available().is_err() {
