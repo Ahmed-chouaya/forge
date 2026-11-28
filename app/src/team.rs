@@ -2449,6 +2449,29 @@ mod tests {
         assert_eq!(merges.len(), 1, "it merges once the owner starts again");
     }
 
+    #[test]
+    fn while_stopped_teams_wait_and_health_alerts_stay_quiet() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let mut team: Team = serde_json::from_value(json!({ "repo": "/r", "brief": "b", "running": true, "created": 0 })).unwrap();
+        apply_plan(&mut team, &json!({ "tasks": [{ "key": "a", "title": "Sign-in" }, { "key": "b", "title": "Capture", "deps": ["a"] }] }), "j");
+        team.tasks[0].status = TaskStatus::Blocked;
+        crate::jobs::set_stopped(true).unwrap();
+        doctor(&jobs, &mut team);
+        let quiet = team.health.is_empty();
+        wait_or_pause(&mut team, "could not start a worker for T2".into(), &anyhow::anyhow!("{}: no new agents start", crate::jobs::STOPPED));
+        crate::jobs::set_stopped(false).unwrap();
+        assert!(quiet, "a stopped board is not a problem for the lead: {:?}", team.health);
+        assert!(team.running && team.paused_reason.is_none(), "a team the owner stopped waits instead of pausing");
+        assert!(team.events.last().unwrap().text.starts_with(&format!("waiting: {}", crate::jobs::STOPPED)));
+        doctor(&jobs, &mut team);
+        assert!(!team.health.is_empty(), "the same board raises an alert once the owner starts again");
+        wait_or_pause(&mut team, "could not start a worker for T2".into(), &anyhow::anyhow!("disk full"));
+        assert!(!team.running, "any other start failure pauses");
+    }
+
     fn verifying_task(tier: &str) -> Task {
         serde_json::from_value(json!({ "id": "T1", "title": "Add totals", "acceptance": ["totals add up"], "status": "verifying", "created": 0, "workerJob": "1-agent", "verifyJob": "2-verify-agent", "jobs": ["1-agent", "2-verify-agent"], "tier": tier })).unwrap()
     }

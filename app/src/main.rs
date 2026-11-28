@@ -288,6 +288,15 @@ mod file_tests {
         assert!(run.1["error"].as_str().unwrap().starts_with(jobs::STOPPED));
     }
 
+    #[tokio::test]
+    async fn an_agent_reaches_only_the_api() {
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let agent = tools::Caller { thread: None, owner_turn: true, lead_repo: None };
+        for path in ["/", "/index.html", "/assets/x.js"] {
+            assert_eq!(tools::call_api(&jobs, Some(agent.clone()), "GET", path, None).await.0, 403, "{path}");
+        }
+    }
+
     /// Run by `jobs::tests::the_fence_missing_is_a_refusal` with a bubblewrap too old to use on PATH.
     #[test]
     #[ignore]
