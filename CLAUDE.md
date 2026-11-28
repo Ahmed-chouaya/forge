@@ -48,8 +48,8 @@ EGM artifact directory: .egm
 - **Resolve findings yourself** the way `skills/egm-resolve` describes (fix, or contest with evidence). The owner is the
   CEO: bring them only architectural decisions, in plain words, never the review's details. Stop at EGM's caps (one
   re-review per stage) and list what stayed open.
-- **Then build**, and still pass forge's own checks and verification (the Forge section). EGM reviews the plan and the
-  diff; it does not replace tests, `forge check`, `forge verify` or the evidence.
+- **Then build**, and still pass the repository's own tests and evidence (see "Forge is not used on itself"). EGM reviews
+  the plan and the diff; it does not replace tests, e2e or the evidence.
 - Reports and drafts go in `.egm/` (git-ignored); an approved design stays in `docs/designs/`.
 
 ## Ponytail (lazy senior dev, always on)
@@ -63,7 +63,7 @@ ruleset. Use `/ponytail-review` on a change and `/ponytail-audit` for the whole 
   review should flag as too big are ponytail violations too (zoom-out reviewers check YAGNI and reuse). The Goldfish
   diff review of a code change also applies `/ponytail-review`'s checks (`skills/ponytail-review/SKILL.md` in the
   ponytail plugin: correct, safe, holds under load, tested, fast, lean, and code outside the diff the change breaks).
-- Ponytail never overrides forge's own rules: the Pyre design system, `forge check` / `forge verify` and evidence,
+- Ponytail never overrides the repository's rules: the Pyre design system, tests, e2e and evidence,
   and "never cut validation, security, data-loss handling or accessibility".
 
 ## e2e (end-to-end tests and live app checks)
@@ -80,10 +80,15 @@ test.
   screenshots, and keep the lines it gives back as the test.
 - No model is configured on purpose: tests use exact locators (`screen`, `expect`), run the same every time and call no
   paid service. Do not add `agent.*` steps or a model provider unless the owner asks. Telemetry is off on this machine.
-- With EGM, the plan's test plan names the e2e tests to add. e2e adds proof; it does not replace `forge check`,
-  `forge verify` or its evidence.
+- With EGM, the plan's test plan names the e2e tests to add. e2e adds proof; it does not replace the unit tests or the
+  evidence.
 
 ## Hard rules
+
+- **Forge is not used on itself** while it is being built (owner, 2026-11-28): no forge gate or stop hook, no
+  `forge check` / `forge verify`, no forge skill, not registered in the live app. It is proven on other projects first.
+  Prove changes with `cargo test` (in `app/`), `node --test test/*.test.ts`, `npx tsc --noEmit -p web`, the e2e suite
+  (a throwaway forge on throwaway repositories) and evidence.
 
 - **Never merge or push to the real sponsypal repository** (`~/Projects/sponsypal`, branches `staging`/`master`). It
   goes on the never-ship list of the company plan (`docs/designs/forge-company.md`). The

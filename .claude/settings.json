@@ -1,15 +1,1 @@
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "forge gate",
-            "timeout": 300
-          }
-        ]
-      }
-    ]
-  }
-}
+{}
