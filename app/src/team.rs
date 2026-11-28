@@ -1486,6 +1486,24 @@ fn doctor(jobs: &SharedJobs, team: &mut Team) {
 
 /// Jobs the owner's Stop everything cancels: their teams continue them later without counting a failed try (the same
 /// path as a model switch).
+/// At startup: a lead's helpers and a running reply that forge died before recording on the board are recorded now.
+pub fn adopt(jobs: &Jobs) {
+    for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
+        let Some(repo) = read_json(&e.path()).ok().and_then(|v| v["repo"].as_str().map(String::from)) else { continue };
+        let _ = with_team(&repo, |t| {
+            for j in jobs.of_thread(&format!("lead:{}", t.repo)) {
+                if j.kind == "research" && !t.chat_delegates.contains(&j.id) {
+                    t.chat_delegates.push(j.id);
+                } else if j.kind == "lead-reply" && j.status == Status::Running && t.chat_job.is_none() {
+                    t.chat_job = Some(j.id);
+                    t.chat_turn = t.chat_total;
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 pub fn spare_cancelled(ids: &[String]) {
     for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
         let Some(repo) = read_json(&e.path()).ok().and_then(|v| v["repo"].as_str().map(String::from)) else { continue };
@@ -1497,10 +1515,12 @@ pub fn spare_cancelled(ids: &[String]) {
     }
 }
 
-fn take_switch(team: &mut Team, job: &str) -> bool {
+/// A job forge stopped on purpose (a model switch, Stop with cancel): true only if it really was cancelled, so a job
+/// that finished by itself before the cancel reached it keeps its result.
+fn take_switch(team: &mut Team, job: &Job) -> bool {
     let before = team.switching.len();
-    team.switching.retain(|j| j != job);
-    team.switching.len() != before
+    team.switching.retain(|j| j != &job.id);
+    team.switching.len() != before && job.status == Status::Cancelled
 }
 
 /// The owner changed the team's models: running agents whose role moved to another model stop now and continue on
@@ -1547,7 +1567,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
     if finished(&lead) {
         let lead = lead.unwrap();
         team.lead_job = None;
-        if take_switch(team, &lead.id) {
+        if take_switch(team, &lead) {
             team.replan = true;
         } else if let Some(why) = runtime_error(&lead) {
             team.replan = true;
@@ -1600,7 +1620,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                 let w = t.worker_job.as_deref().and_then(|j| jobs.job(j));
                 if finished(&w) {
                     let w = w.unwrap();
-                    if take_switch(team, &w.id) {
+                    if take_switch(team, &w) {
                         team.task_mut(&tid).unwrap().status = TaskStatus::Todo;
                         team.event(format!("{tid} continues on the new worker model"), Some(&w.id));
                     } else if let Some(why) = runtime_error(&w).filter(|_| !session_lost(&w)) {
@@ -1656,7 +1676,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Merge> {
                 let v = t.verify_job.as_deref().and_then(|j| jobs.job(j));
                 if finished(&v) {
                     let v = v.unwrap();
-                    if take_switch(team, &v.id) {
+                    if take_switch(team, &v) {
                         team.task_mut(&tid).unwrap().verify_job = None;
                         continue;
                     }
@@ -1837,7 +1857,7 @@ fn step_round(jobs: &SharedJobs, team: &mut Team, tid: &str, merges: &mut Vec<Me
     }
     let collect = |team: &mut Team, run: &mut Run| -> Option<Job> {
         let job = run.job.as_deref().and_then(|j| jobs.job(j)).filter(|j| j.status != Status::Running)?;
-        if take_switch(team, &job.id) {
+        if take_switch(team, &job) {
             run.job = None;
             return None;
         }
@@ -2338,6 +2358,40 @@ mod tests {
         assert_eq!(t.idle_plans, 2, "starting a running team changes nothing else");
         set_running(&mut t, false, "the owner");
         assert!(!t.running && t.events.last().unwrap().text.contains("paused"));
+    }
+
+    #[test]
+    fn only_a_job_that_was_really_cancelled_counts_as_spared() {
+        let mut t = review_team();
+        t.switching = vec!["j1".into(), "j2".into()];
+        // Stop with cancel spares j1, but j1 finished on its own before the cancel reached it.
+        assert!(!take_switch(&mut t, &job("j1", "agent", "done", None)), "a job that finished by itself keeps its result");
+        let mut cancelled = job("j2", "agent", "", None);
+        cancelled.status = Status::Cancelled;
+        assert!(take_switch(&mut t, &cancelled));
+        assert!(t.switching.is_empty(), "both are forgotten");
+    }
+
+    #[test]
+    fn lead_chat_jobs_a_crash_kept_off_the_board_are_taken_back_at_startup() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        create("/r", "Talk with the owner about this repository.", Models::default(), false).unwrap();
+        with_team("/r", |t| {
+            owner_chat(t, "hi", vec![])?;
+            Ok(())
+        })
+        .unwrap();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        jobs.put(serde_json::from_value(json!({ "id": "1-research", "repo": "/r", "kind": "research", "title": "t", "status": "ok", "started": 0, "ended": 1, "thread": "lead:/r" })).unwrap());
+        jobs.put(serde_json::from_value(json!({ "id": "2-lead-reply", "repo": "/r", "kind": "lead-reply", "title": "t", "status": "running", "started": 0, "thread": "lead:/r" })).unwrap());
+        adopt(&jobs);
+        adopt(&jobs);
+        let t = load("/r").unwrap();
+        assert_eq!(t.chat_delegates, vec!["1-research"]);
+        assert_eq!(t.chat_job.as_deref(), Some("2-lead-reply"), "no second reply starts beside the running one");
+        assert_eq!(t.chat_turn, 1);
     }
 
     #[test]
