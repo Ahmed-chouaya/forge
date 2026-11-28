@@ -55,10 +55,18 @@ export async function requestRefusal(raw: string, policy: { origin: string; port
   const port = Number(http.port || (http.protocol === "https:" ? 443 : 80));
   const addresses = named(host) ? ["127.0.0.1"] : isIP(host) ? [host] : await resolve(host).then((a) => a.map((x) => x.address), () => []);
   if (!addresses.length) return `${host} does not resolve`;
-  if (addresses.every((a) => inList(a, LOOPBACK)) && policy.ports.includes(port)) return null;
-  const own = new Set(Object.values(networkInterfaces()).flatMap((a) => (a ?? []).map((x) => x.address)));
-  const local = addresses.find((a) => inList(a, PRIVATE) || own.has(bare(a)));
-  return local ? `${url.host} is this machine or a private network (${local})` : null;
+  const why = addresses.map((a) => addressRefusal(a, port, { dev: [], devPort: -1, ports: policy.ports })).find(Boolean);
+  return why ? `${url.host} is ${why}` : null;
+}
+
+/** Why forge's verifier browser must not connect to this address and port, or null: the dev server's own addresses on its
+ *  port, loopback ports the owner allowed, and the public internet are fine; this machine and private networks are not. */
+export function addressRefusal(address: string, port: number, policy: { dev: string[]; devPort: number; ports: number[] }): string | null {
+  const a = bare(address);
+  if (port === policy.devPort && policy.dev.map(bare).includes(a)) return null;
+  if (inList(a, LOOPBACK) && policy.ports.includes(port)) return null;
+  const own = new Set(Object.values(networkInterfaces()).flatMap((n) => (n ?? []).map((x) => x.address)));
+  return inList(a, PRIVATE) || own.has(a) ? `this machine or a private network (${a})` : null;
 }
 
 export function nextAppDir(root: string): string | null {

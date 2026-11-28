@@ -1045,7 +1045,7 @@ impl Jobs {
             env.extend([("FORGE_RUNS_ROOT".to_string(), job.repo.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
             env.extend(wrap_env()?);
             let (prog, cli) = forge_cli();
-            let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).envs(env.clone()).output();
+            let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output();
             let verify = run(&["verify", "--changed"])?;
             if !verify.status.success() {
                 let tail = String::from_utf8_lossy(&verify.stdout).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -1263,6 +1263,14 @@ pub fn wrap_env() -> Result<Vec<(String, String)>> {
     }
     let exe = std::env::current_exe()?;
     Ok(vec![("FORGE_WRAP".to_string(), exe.to_string_lossy().into_owned())])
+}
+
+/// The part of forge-app's own environment its merge verification CLI gets. That CLI runs in a checkout of a worker's
+/// commit and serves, signs in to and runs what the commit says, so forge's secrets (tokens, keys, anything else in
+/// this process's environment) stay out; test logins come from the owner's env files.
+fn merge_cli_env(own: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    const KEEP: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH"];
+    own.filter(|(k, _)| KEEP.contains(&k.as_str()) || k.starts_with("FORGE_")).collect()
 }
 
 /// Environment for every agent process: runs land in the repo, the task's port and base, and git that cannot push anywhere.
@@ -1782,6 +1790,13 @@ pub fn rule_prompt(correction: &str, repo: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_verification_gets_none_of_forges_secrets() {
+        let own = [("PATH", "/usr/bin"), ("HOME", "/home/o"), ("FORGE_HOME", "/home/o/.forge"), ("GH_TOKEN", "x"), ("AWS_SECRET_ACCESS_KEY", "x"), ("FAKE_OWNER_CREDENTIAL", "x"), ("DATABASE_URL", "postgres://u:p@h/db"), ("SSH_AUTH_SOCK", "/run/x")];
+        let kept: Vec<String> = merge_cli_env(own.iter().map(|(k, v)| (k.to_string(), v.to_string()))).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(kept, ["PATH", "HOME", "FORGE_HOME"]);
+    }
 
     fn git_in(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();

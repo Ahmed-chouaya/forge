@@ -1,12 +1,13 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { fencedShell, portOf } from "./fence.ts";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { egressProxy, fencedShell, portOf } from "./fence.ts";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { createServer, type AddressInfo } from "node:net";
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "playwright";
+import { createServer, isIP, type AddressInfo } from "node:net";
+import { lookup } from "node:dns/promises";
 import { forgeHome, loadConfig, loadDotenv, loadFeatures, readJson, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step, type Verifier } from "./config.ts";
 import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
-import { affectedFiles, devUrl, featureAffected, isLoopbackHost, requestRefusal } from "./features.ts";
+import { addressRefusal, affectedFiles, devUrl, featureAffected, isLoopbackHost, requestRefusal } from "./features.ts";
 
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
 const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
@@ -133,9 +134,11 @@ function stopServer(child: ChildProcess | null) {
   }
 }
 
-/** Every request a verified page makes goes through requestRefusal (forge's browser runs on the host, outside the fence);
- *  what it refuses is returned so the feature fails with the reason. */
-async function guard(context: BrowserContext, dev: string): Promise<string[]> {
+/** A browser context for a verified page (forge's browser runs on the host, outside the fence). Every connection goes
+ *  through forge's egress proxy, which checks the address it actually connects to (redirects, DNS rebinding, frames,
+ *  workers, WebSockets); requestRefusal checks each URL first. What either refuses is returned so the feature fails with
+ *  the reason. */
+async function guardedContext(browser: Browser, dev: string, options: BrowserContextOptions): Promise<{ context: BrowserContext; refused: string[] }> {
   const forgePorts = [4545, 4547, Number(process.env.FORGE_APP_PORT)];
   let allowed: unknown[] = [];
   try {
@@ -143,27 +146,38 @@ async function guard(context: BrowserContext, dev: string): Promise<string[]> {
   } catch {}
   const policy = { origin: new URL(dev).origin, ports: allowed.filter((p): p is number => typeof p === "number" && !forgePorts.includes(p)) };
   const refused: string[] = [];
+  const note = (what: string, why: string) => void (refused.length < 10 && refused.push(`${what.slice(0, 120)} (${why})`));
   const check = async (url: string) => {
     const why = await requestRefusal(url, policy);
-    if (why && refused.length < 10) refused.push(`${url.slice(0, 120)} (${why})`);
+    if (why) note(url, why);
     return why;
   };
+  const host = new URL(dev).hostname.replace(/^\[|\]$/g, "");
+  const devAddresses = isIP(host) ? [host] : (await lookup(host, { all: true }).catch(() => [])).map((a) => a.address);
+  const egress = await egressProxy((address, port) => addressRefusal(address, port, { dev: devAddresses, devPort: portOf(dev)!, ports: policy.ports }), note);
+  // `<-loopback>`: this machine's addresses go through the proxy too (Chromium skips the proxy for them by default).
+  const context = await browser.newContext({ ...options, proxy: { server: egress.url, bypass: "<-loopback>" } }).catch((e) => (egress.close(), Promise.reject(e)));
+  context.on("close", egress.close);
   await context.route(() => true, async (route) => ((await check(route.request().url())) ? route.abort("blockedbyclient") : route.continue()));
   await context.routeWebSocket(() => true, async (ws) => ((await check(ws.url())) ? ws.close() : ws.connectToServer()));
-  return refused;
+  return { context, refused };
 }
 
 async function authState(root: string, config: ForgeConfig, browser: Browser): Promise<string> {
   const file = join(root, ".forge", "auth", "state.json");
+  const ownerRoot = process.env.FORGE_OWNER_ROOT;
+  const taskCheckout = Boolean(ownerRoot) && resolve(ownerRoot!) !== resolve(root);
+  // A worker's commit must not point the saved login somewhere else (read another login, overwrite a file).
+  if (taskCheckout && [".forge", ".forge/auth", ".forge/auth/state.json"].some((p) => lstatSync(join(root, p), { throwIfNoEntry: false })?.isSymbolicLink())) throw new Error("refused: .forge/auth in this checkout is a symlink");
   if (existsSync(file) && Date.now() - statSync(file).mtimeMs < AUTH_MAX_AGE_MS) return file;
   const auth = config.browser?.auth;
   if (!auth || !config.dev) throw new Error("a feature needs sign-in but forge.json has no browser.auth section or dev server");
-  const env = { ...loadDotenv(root), ...process.env };
+  // In a task checkout test logins come only from the owner's env files: never from forge's own environment.
+  const env = taskCheckout ? loadDotenv(ownerRoot!) : { ...loadDotenv(root), ...process.env };
   const email = env[auth.emailEnv];
   const password = env[auth.passwordEnv];
   if (!email || !password) throw new Error(`set ${auth.emailEnv} and ${auth.passwordEnv} (env or .env.local) for signed-in features`);
-  const context = await browser.newContext({ serviceWorkers: "block" });
-  await guard(context, config.dev.url);
+  const { context } = await guardedContext(browser, config.dev.url, { serviceWorkers: "block" });
   const page = await context.newPage();
   await page.goto(devUrl(auth.loginPath, config.dev.url), { timeout: 120_000 });
   await page.locator('input[type="email"], input[name="email"]').first().fill(email);
@@ -212,8 +226,7 @@ async function verifyFeature(browser: Browser, feature: Feature, viewport: keyof
   mkdirSync(outDir, { recursive: true });
   if (!config.dev) throw new Error("the browser verifier needs a dev server in forge.json");
   const dev = config.dev;
-  const context = await browser.newContext({ viewport: VIEWPORTS[viewport], storageState, recordVideo: { dir: outDir, size: VIEWPORTS[viewport] }, serviceWorkers: "block" });
-  const refused = await guard(context, dev.url);
+  const { context, refused } = await guardedContext(browser, dev.url, { viewport: VIEWPORTS[viewport], storageState, recordVideo: { dir: outDir, size: VIEWPORTS[viewport] }, serviceWorkers: "block" });
   const page = await context.newPage();
   const loginPath = config.browser?.auth?.loginPath;
   const ignore = (config.browser?.ignoreConsole ?? []).map((p) => new RegExp(p));
@@ -345,7 +358,7 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
   const dir = join(evidenceDir(root), id);
   const needsServer = units.some((u) => u.verifier.kind === "browser" || (u.verifier.kind === "command" && u.verifier.server));
   const { server, config } = needsServer ? await ensureServer(root, configured) : { server: null, config: configured };
-  const browser = units.some((u) => u.verifier.kind === "browser") ? await chromium.launch() : null;
+  const browser = units.some((u) => u.verifier.kind === "browser") ? await chromium.launch({ args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] }) : null;
   const results: FeatureResult[] = [];
   const runUnit = (u: Unit, storageState?: string) =>
     u.verifier.kind === "browser" ? verifyFeature(browser!, u.feature, u.viewport as keyof typeof VIEWPORTS, config, dir, u.feature.auth ? storageState : undefined) : verifyWithCommand(root, u.feature, u.verifier, config, dir);
