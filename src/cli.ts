@@ -147,9 +147,9 @@ async function main() {
       return;
     }
     case "review-tier": {
-      const [worktree, base, head] = positionals;
-      if (!worktree || !base) throw new Error("usage: forge review-tier <checkout> <base> [head]");
-      console.log(reviewTier(repoRoot(), worktree, base, head));
+      const [base, head] = positionals;
+      if (!base || !head) throw new Error("usage: forge review-tier <base> <head>");
+      console.log(reviewTier(repoRoot(), base, head));
       return;
     }
     case "gate": {

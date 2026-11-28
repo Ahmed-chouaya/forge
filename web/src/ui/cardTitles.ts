@@ -32,7 +32,7 @@ export function callTitle(raw: string, done: boolean): string {
 export function proposalTitle(path: string, keys: string[]): string {
   const what = keys.length ? keys.join(" and ") : "settings"
   const seg = /^\/api\/repos\/([^/]+)/.exec(path)?.[1]
-  return seg ? `Change the ${what} of ${repoOf(seg)}` : path === "/api/settings" ? `Change the ${what} in App settings` : `Change ${path}`
+  return seg ? `Change the ${what} of ${repoOf(seg)}` : `Change ${path}`
 }
 
 // The other tools as forge records them on a refused card ("delegate Systms", "propose /api/repos/Systms/config").

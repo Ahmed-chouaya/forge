@@ -84,5 +84,4 @@ test('forge_api calls read in plain words, the raw call when unknown', () => {
 test('proposals name the patched keys and the repository', () => {
   assert.equal(proposalTitle('/api/repos/Systms/config', ['checks']), 'Change the checks of Systms');
   assert.equal(proposalTitle('/api/repos/Systms/team', ['brief', 'models']), 'Change the brief and models of Systms');
-  assert.equal(proposalTitle('/api/settings', ['allowUnfenced']), 'Change the allowUnfenced in App settings');
 });

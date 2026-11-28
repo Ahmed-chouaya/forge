@@ -11,7 +11,7 @@ use std::process::Command;
 /// The review tier of `base...head`, measured in the main repository (the owner's git config) by fixed rules.
 pub fn tier(repo: &str, base: &str, head: &str) -> String {
     let (prog, mut args) = crate::jobs::forge_cli();
-    args.extend(["review-tier".to_string(), repo.to_string(), base.to_string(), head.to_string()]);
+    args.extend(["review-tier".to_string(), base.to_string(), head.to_string()]);
     let out = Command::new(prog).args(args).current_dir(repo).output();
     match out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()) {
         Some(t) if ["skip", "lite", "full"].contains(&t.as_str()) => t,
