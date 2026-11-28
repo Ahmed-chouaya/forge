@@ -1729,6 +1729,8 @@ mod tests {
         std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
         assert!(jobs.merge(&id, true).unwrap_err().to_string().contains("uncommitted"));
         git_in(&wt, &["commit", "-qam", "agent work"]);
+        jobs.update(&id, |j| j.team = true);
+        assert!(jobs.merge(&id, false).unwrap_err().to_string().contains("no record of which commit the verifier checked"), "a team task the verifier never passed does not merge");
         jobs.update(&id, |j| {
             j.team = true;
             j.verified_sha = Some("0".repeat(40));
@@ -1842,5 +1844,122 @@ mod tests {
         assert!(!newer(Some(u(0.6, 5, 0)), u(0.5, 5, 0)), "a replayed older line does not lower the reading");
         assert_eq!(local_time(0 - crate::sched::local_offset()), "Thu 00:00");
         assert_eq!(parse_agent_line("plain text").lines, vec!["plain text"]);
+    }
+
+    #[test]
+    fn every_agent_fence_is_an_agent_fence_with_the_owners_ports() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        write_json(&home.path().join("app/settings.json"), &json!({ "sandboxPorts": [5999] })).unwrap();
+        let repo = home.path().to_string_lossy().into_owned();
+        let ws = Workspace { cwd: repo.clone(), ..Default::default() };
+        for (kind, read_only) in [("orchestrator", false), ("lead", true), ("agent", false)] {
+            let f = fence_for(kind, read_only, &repo, &ws);
+            assert!(f.agent, "{kind}");
+            assert_eq!(f.host_ports, vec![5999], "{kind}");
+        }
+    }
+
+    /// Forge's own check before a merge (D9), with a scripted forge CLI: a failed verification or gate never merges,
+    /// and the CLI runs in forge's checkout with forge's run records and the fence.
+    #[test]
+    fn forge_verifies_the_commit_itself_before_it_merges() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        git_in(root, &["config", "user.email", "t@t"]);
+        git_in(root, &["config", "user.name", "t"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let ws = plan_worktree(&repo_s, "1795660454731-agent", "Checked work").unwrap();
+        create_worktree(&repo_s, &ws, |_| {}).unwrap();
+        let wt = PathBuf::from(ws.worktree.clone().unwrap());
+        std::fs::write(wt.join("a.txt"), "two, longer\n").unwrap();
+        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "agent work"]);
+        let sha = crate::store::git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        let jobs = Jobs::default();
+        let id = jobs.insert("1795660454731-agent".into(), &repo_s, "agent", "Checked work", None, None, &ws);
+        jobs.update(&id, |j| {
+            j.team = true;
+            j.verified_sha = Some(sha.clone());
+        });
+
+        let ctl = home.path();
+        let log = ctl.join("cli.log");
+        let cli = ctl.join("forge-cli.sh");
+        let script = format!(
+            "#!/bin/sh\necho \"$1 $2 RUNS=$FORGE_RUNS_ROOT TASK=$FORGE_TASK_CHECKOUT WRAP=${{FORGE_WRAP:+set}} PUSHBLOCK=${{GIT_CONFIG_COUNT:+set}} PWD=$PWD\" >> {log}\n\
+             case $1 in verify) [ -f {c}/verify-fails ] && {{ echo 'verify broke'; exit 1; }} ;; gate) [ -f {c}/gate-fails ] && {{ echo '{{\"problems\": [\"no evidence\"]}}'; exit 1; }} ;; esac\nexit 0\n",
+            log = log.display(),
+            c = ctl.display()
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&cli).status().unwrap();
+        unsafe { std::env::set_var("FORGE_CLI", &cli) };
+        let main_head = || crate::store::git(root, &["rev-parse", "HEAD"]).unwrap();
+        let before = main_head();
+
+        std::fs::write(ctl.join("verify-fails"), "").unwrap();
+        let err = jobs.merge(&id, false).unwrap_err().to_string();
+        assert!(err.contains("forge verified the work itself and it failed") && err.contains("verify broke"), "{err}");
+        std::fs::remove_file(ctl.join("verify-fails")).unwrap();
+        std::fs::write(ctl.join("gate-fails"), "").unwrap();
+        let err = jobs.merge(&id, false).unwrap_err().to_string();
+        assert!(err.contains("will not merge") && err.contains("no evidence"), "{err}");
+        assert_eq!(main_head(), before, "nothing merged while forge's own check failed");
+        std::fs::remove_file(ctl.join("gate-fails")).unwrap();
+        let merged = jobs.merge(&id, false);
+        unsafe { std::env::remove_var("FORGE_CLI") };
+        assert!(merged.unwrap().contains("into main"));
+        assert_eq!(jobs.job(&id).unwrap().review.as_deref(), Some("merged"));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two, longer\n");
+        let subject = crate::store::git(root, &["log", "-1", "--format=%s"]).unwrap();
+        assert_eq!(subject, format!("Merge {}: agent work", ws.branch.as_deref().unwrap()), "the merge commit names the work by its commit message");
+        let runs = std::fs::read_to_string(&log).unwrap();
+        let checkout = merge_dir(root, &id);
+        assert!(!checkout.exists(), "forge's checkout is removed after the check");
+        let expect = format!("RUNS={repo_s} TASK=1 WRAP=set PUSHBLOCK=set PWD={}", checkout.display());
+        assert!(runs.contains(&format!("verify --changed {expect}")) && runs.contains(&format!("gate --merge {expect}")), "{runs}");
+    }
+
+    /// Runs the `fence_unavailable_inner` tests (here and in main.rs) in a child process whose PATH holds a bubblewrap
+    /// too old to use, so no other test sees the changed PATH.
+    #[test]
+    fn the_fence_missing_is_a_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("bwrap");
+        std::fs::write(&fake, "#!/bin/sh\necho 'bubblewrap 0.4.0'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&fake).status().unwrap();
+        let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["fence_unavailable_inner", "--ignored", "--test-threads=1"]).env("PATH", path).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("2 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    #[ignore]
+    fn fence_unavailable_inner() {
+        assert!(crate::sandbox::available().is_err(), "run only with a bubblewrap that cannot be used on PATH");
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let f = crate::sandbox::Fence::default();
+        match fenced_launch("true", &[], &[], "/", &f, false) {
+            Err(Some(why)) => assert!(why.contains("the fence is not available"), "{why}"),
+            other => panic!("an agent must not start unfenced: {other:?}"),
+        }
+        assert!(wrap_env().unwrap_err().to_string().contains("the fence is not available"));
+        assert!(git_task(home.path(), home.path(), &["status"]).is_none(), "forge's git in an agent checkout does not run unfenced");
+        write_json(&home.path().join("app/settings.json"), &json!({ "allowUnfenced": true })).unwrap();
+        assert!(matches!(fenced_launch("true", &[], &[], "/", &f, false), Err(None)), "the owner allowed unfenced agents");
+        assert!(wrap_env().unwrap().is_empty());
     }
 }

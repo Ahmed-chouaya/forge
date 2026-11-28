@@ -196,6 +196,18 @@ proptest! {
     }
 }
 
+/// A request without a body (forge_api sends none for a null body) passes an Only rule; a body that is not an object
+/// does not. Random bodies hit these rarely, so they are checked every run.
+#[test]
+fn only_rules_take_an_empty_body_but_no_other_shape() {
+    for (m, p) in [("POST", "/api/repos/{id}/team/chat"), ("PUT", "/api/repos/{id}/team"), ("POST", "/api/repos/{id}/backlog")] {
+        assert!(allowed(m, p, &Value::Null).is_ok(), "{m} {p}");
+        for b in [json!([]), json!("text"), json!(1), json!(true)] {
+            assert!(allowed(m, p, &b).unwrap_err().contains("JSON object"), "{m} {p} {b}");
+        }
+    }
+}
+
 /// `resolve_path` against a registry with unique names, a name used twice and names that look like paths.
 #[test]
 fn resolve_path_never_escapes_and_never_guesses() {
