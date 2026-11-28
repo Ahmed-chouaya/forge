@@ -1,0 +1,248 @@
+{
+  "chat-action-card": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)",
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "proposal-open": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)",
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "proposal-applied": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)",
+          "section[data-ui-check=\"\"]"
+        ],
+        "inNew": true
+      }
+    ]
+  },
+  "proposal-declined": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)",
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "proposal-stale": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)",
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "helper-card": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)",
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "helper-message": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)",
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "lead-chat-orchestrator": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "lead-chat-helper": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "stop-button": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "stop-dialog": {
+    "problems": [],
+    "violations": []
+  },
+  "stopped": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)"
+        ],
+        "inNew": false
+      }
+    ]
+  }
+}

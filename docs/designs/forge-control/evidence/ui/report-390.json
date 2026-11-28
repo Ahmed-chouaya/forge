@@ -1,0 +1,358 @@
+{
+  "chat-action-card": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (396 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "proposal-open": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (396 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "proposal-applied": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (396 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "section[data-ui-check=\"\"]"
+        ],
+        "inNew": true
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "proposal-declined": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (396 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "proposal-stale": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (396 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "helper-card": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (396 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "helper-message": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (396 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          ".grid.gap-2\\.5:nth-child(2) > .\\[overflow-wrap\\:anywhere\\].grid.gap-2\\.5 > section:nth-child(3)"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "lead-chat-orchestrator": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (413 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .font-display.uppercase.gap-2"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "scrollable-region-focusable",
+        "impact": "serious",
+        "help": "Scrollable region must have keyboard access",
+        "nodes": [
+          ".max-h-\\[28rem\\]"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "lead-chat-helper": {
+    "problems": [
+      "elsewhere: button \"Send\" makes the page scroll sideways (413 > 390)"
+    ],
+    "violations": [
+      {
+        "id": "label-content-name-mismatch",
+        "impact": "serious",
+        "help": "Elements must have their visible text as part of their accessible name",
+        "nodes": [
+          ".max-w-64"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .font-display.uppercase.gap-2"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "scrollable-region-focusable",
+        "impact": "serious",
+        "help": "Scrollable region must have keyboard access",
+        "nodes": [
+          ".max-h-\\[28rem\\]"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "stop-button": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  },
+  "stop-dialog": {
+    "problems": [],
+    "violations": []
+  },
+  "stopped": {
+    "problems": [],
+    "violations": [
+      {
+        "id": "landmark-unique",
+        "impact": "moderate",
+        "help": "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
+        "nodes": [
+          "nav:nth-child(4)"
+        ],
+        "inNew": false
+      },
+      {
+        "id": "region",
+        "impact": "moderate",
+        "help": "All page content should be contained by landmarks",
+        "nodes": [
+          ".h-12 > .gap-2.font-display.uppercase"
+        ],
+        "inNew": false
+      }
+    ]
+  }
+}

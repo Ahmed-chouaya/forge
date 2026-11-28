@@ -1,0 +1,4 @@
+{ "steps": [
+  { "mcp": { "tool": "delegate", "args": { "repo": "REPO", "task": "Read the README.", "title": "README", "model": "fake:child-1s" } } },
+  { "result": "I asked a helper to read the README. I will plan the hello file next." }
+] }
