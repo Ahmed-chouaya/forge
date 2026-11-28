@@ -1602,6 +1602,9 @@ pub fn parse_agent_line(line: &str) -> AgentLine {
             out.success = Some(v["subtype"] == "success" && v["is_error"] != true);
             out.result = v["result"].as_str().map(String::from);
             out.cost = v["total_cost_usd"].as_f64();
+            // The run's totals; assistant events repeat one message's usage per content block, so they are not summed.
+            let u = &v["usage"];
+            out.tokens_add = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| u[*k].as_u64()).sum();
             out.lines.push(format!("● done: {} · {} turns · ${:.2}", v["subtype"].as_str().unwrap_or("?"), v["num_turns"], v["total_cost_usd"].as_f64().unwrap_or(0.0)));
         }
         _ => {}
@@ -2115,6 +2118,17 @@ mod tests {
         assert_eq!(done.cost, Some(0.42));
         assert_eq!(done.success, Some(true));
         assert_eq!(parse_agent_line(r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true}"#).success, Some(false));
+    }
+
+    #[test]
+    fn claude_tokens_come_from_the_result_totals_only() {
+        // Real assistant usage from a forge verify job: Claude Code repeats it on every content block of one message,
+        // so summing assistant events double counts. The result line carries the run's totals.
+        let block = r#"{"type":"assistant","session_id":"s1","message":{"id":"msg_1","content":[{"type":"text","text":"hi"}],"stop_reason":null,"usage":{"input_tokens":2,"cache_creation_input_tokens":27601,"cache_read_input_tokens":13913,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":27601},"output_tokens":8,"service_tier":"standard","inference_geo":"global","speed":"standard"}}}"#;
+        assert_eq!(parse_agent_line(block).tokens_add, 0);
+        let done = parse_agent_line(r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":51234,"num_turns":3,"result":"ok","session_id":"s1","total_cost_usd":0.21,"usage":{"input_tokens":12,"cache_creation_input_tokens":27601,"cache_read_input_tokens":41739,"output_tokens":540,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard"},"modelUsage":{"claude-opus-5-5":{"inputTokens":12,"outputTokens":540,"cacheReadInputTokens":41739,"cacheCreationInputTokens":27601,"costUSD":0.21}}}"#);
+        assert_eq!(done.tokens_add, 12 + 27601 + 41739 + 540);
+        assert_eq!(parse_agent_line(r#"{"type":"result","subtype":"success","total_cost_usd":0.1}"#).tokens_add, 0, "no usage, no tokens");
     }
 
     #[test]
