@@ -8,6 +8,7 @@ import { useAttachments } from "../hooks/useAttachments"
 import { PendingChips, SentChips } from "../ui/AttachmentChips"
 import { ModelPicker } from "../ui/ModelPicker"
 import { Markdown } from "../ui/Markdown"
+import { callTitle, proposalTitle } from "../ui/cardTitles"
 
 export const ORCHESTRATOR = "Orchestrator"
 
@@ -34,7 +35,7 @@ function Proposal({ card, decide }: { card: ChatCard; decide: (card: ChatCard, d
   const state = card.state ?? "open"
   const tag = proposalTag[state] ?? { label: state, tone: "neutral" as BadgeTone }
   return (
-    <ActionCard glyph={state === "applied" ? "done" : "idea"} eyebrow="Proposed change: yours to decide" title={card.path ?? card.title} tag={tag.label} tagTone={tag.tone} tone={state === "open" ? "spark" : "plain"}
+    <ActionCard glyph={state === "applied" ? "done" : "idea"} eyebrow="Proposed change: yours to decide" title={card.path ? proposalTitle(card.path, Object.keys(card.patch ?? {})) : card.title} tag={tag.label} tagTone={tag.tone} tone={state === "open" ? "spark" : "plain"}
       actions={state === "open" ? (
         <>
           <Button variant="secondary" size="sm" onClick={() => decide(card, "apply")}>Apply</Button>
@@ -42,12 +43,13 @@ function Proposal({ card, decide }: { card: ChatCard; decide: (card: ChatCard, d
         </>
       ) : undefined}
     >
+      {card.path && <code className="text-label text-muted [overflow-wrap:anywhere]">{card.path}</code>}
       {card.note && <p className="text-muted">{card.note}</p>}
       {Object.entries(card.patch ?? {}).map(([key, after]) => (
         <div key={key} className="grid gap-1">
           <span className="text-label">{key}</span>
           <pre className="overflow-x-auto border border-line px-2 py-1 text-muted whitespace-pre-wrap">{`- ${show(card.before?.[key])}`}</pre>
-          <pre className="overflow-x-auto border border-spark/50 px-2 py-1 whitespace-pre-wrap">{`+ ${show(after)}`}</pre>
+          <pre className={`overflow-x-auto border px-2 py-1 whitespace-pre-wrap ${state === "open" ? "border-spark/50" : "border-line"}`}>{`+ ${show(after)}`}</pre>
         </div>
       ))}
       {state === "stale" && <p className="text-muted">These settings changed after it was proposed, so it was not applied. Ask again if you still want it.</p>}
@@ -61,8 +63,14 @@ function Card({ card, act, decide }: { card: ChatCard; act: (card: ChatCard, act
     const log = card.repoId !== null && card.id ? <a className="text-flame hover:underline" href={href.repo(card.repoId, "runs", card.id)}>Open its log</a> : null
     return <ActionCard glyph="done" eyebrow={`Read-only helper in ${card.repoName}`} title={card.title} tag={card.state === "ok" ? "Done" : "Stopped"} tagTone={card.state === "ok" ? "success" : "neutral"}>{card.note && <p className="text-muted">{card.note}</p>}{log}</ActionCard>
   }
-  if (card.kind === "refused") return <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title={card.title} tag="Refused" tagTone="danger"><p className="text-muted">{card.note}</p></ActionCard>
-  if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={card.title} tag="Done" tagTone="success" />
+  if (card.kind === "refused" || card.kind === "action") {
+    const raw = card.kind === "refused" ? card.title.replace(/^Refused: /, "") : card.title
+    const plain = callTitle(raw, card.kind === "action")
+    const title = plain === raw ? card.title : plain
+    const call = plain !== raw && <code className="text-label text-muted [overflow-wrap:anywhere]">{raw}</code>
+    if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={title} tag="Done" tagTone="success">{call}</ActionCard>
+    return <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title={title} tag="Refused" tagTone="danger">{call}<p className="text-muted">{card.note}</p></ActionCard>
+  }
   const tag = card.status ? ideaTag[card.status] : undefined
   const open = card.status === "idea" || card.status === "researched"
   const name = card.idea ? `${card.idea} ${card.title}` : card.title

@@ -38,14 +38,15 @@ test('the orchestrator acts through the API within its allowlist', async ({ app,
   const chat = ((await made.json()) as { id: string }).id;
   await app.open(`/#/c/${encodeURIComponent(chat)}`);
   await expect(screen.getByText('I retried T1. Changing App settings is yours to do.')).toBeVisible({ timeout: 60_000 });
-  await expect(screen.getByRole('region', { name: /^POST .*team\/tasks\/T1 retry$/ })).toHaveCount(1);
-  await expect(screen.getByRole('region', { name: /^POST .*team\/tasks\/T1 cancel$/ })).toHaveCount(1);
+  // Cards say what happened in plain words; the raw call stays on the card as secondary text.
+  await expect(screen.getByRole('region', { name: `Retried T1 in ${name}` })).toContainText(`POST /api/repos/${name}/team/tasks/T1 retry`);
+  await expect(screen.getByRole('region', { name: `Cancelled T1 in ${name}` })).toHaveCount(1);
   // Forge itself shows every refused call, with the reason, whatever the orchestrator says about it.
-  const refused = (title: string) => screen.getByRole('region', { name: `Refused: ${title}` });
-  await expect(refused(`POST /api/repos/${name}/team/tasks/T1 retry`)).toContainText('already retried T1 once');
-  await expect(refused('PUT /api/settings')).toContainText('owner-only');
-  await expect(refused('PUT /api/repos/0/team')).toContainText('folder name');
-  await expect(refused('PUT /api/settings')).toContainText('Refused');
+  const refused = (title: string) => screen.getByRole('region', { name: title }).filter({ hasText: 'Forge refused the orchestrator' });
+  await expect(refused(`Retry T1 in ${name}`)).toContainText('already retried T1 once');
+  await expect(refused('Change the App settings')).toContainText('owner-only');
+  await expect(refused('Start the repository 0 team')).toContainText('folder name');
+  await expect(refused('Change the App settings')).toContainText('PUT /api/settings');
 
   board = (await (await request.get(`${app.baseUrl}/api/repos/${id}/team`)).json()) as Board;
   expect(board.team?.tasks[0]?.status).toBe('cancelled');
