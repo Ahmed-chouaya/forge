@@ -1,0 +1,51 @@
+TypeScript security code: hand-planted mutants, 2026-11-28
+Code: src/features.ts (requestRefusal, addressRefusal and the bare/named/PRIVATE helpers they use), src/fence.ts
+(egressProxy), src/config.ts (withOwnerSettings), at local main cdc37ff.
+Method: 20 mutants planted one at a time in a copy of the repository; each runs the whole suite
+(node --test test/*.test.ts, 120 s limit). A mutant is caught when the suite fails (or does not finish).
+Runner: a small Node script (search text, replacement; each search text must occur exactly once).
+
+BEFORE (the tests on main cdc37ff): 10 caught / 20 = 50%
+AFTER  (with the tests added on this branch): 19 caught / 20 = 95%
+
+ #  before    after     mutant
+ 1  caught    caught    features.ts requestRefusal: file: treated like data:
+ 2  caught    caught    features.ts requestRefusal: dev origin matched by host only (any port)
+ 3  caught    caught    features.ts requestRefusal: ws: not mapped to http: before the origin check
+ 4  caught    caught    features.ts requestRefusal: localhost names treated as public
+ 5  SURVIVED  caught    features.ts requestRefusal: a host that does not resolve is allowed
+ 6  SURVIVED  caught    features.ts requestRefusal: only the first resolved address is checked
+ 7  caught    caught    features.ts addressRefusal: dev port OR dev address (not both)
+ 8  SURVIVED  caught    features.ts addressRefusal: an allowed port is open on any address (not only loopback)
+ 9  SURVIVED  SURVIVED  features.ts addressRefusal: this machine's own addresses not refused (own.has dropped)
+10  SURVIVED  caught    features.ts bare: IPv4-mapped IPv6 prefix not stripped
+11  caught    caught    features.ts PRIVATE: carrier-grade NAT 100.64/10 dropped
+12  caught    caught    features.ts PRIVATE: link-local 169.254/16 dropped
+13  caught    caught    features.ts named: *.localhost not treated as loopback
+14  SURVIVED  caught    fence.ts egressProxy: a host that does not resolve passes the check (then connects to an undefined host)
+15  SURVIVED  caught    fence.ts egressProxy: only the first resolved address is checked
+16  SURVIVED  caught    fence.ts egressProxy: connects by name (resolved again: DNS rebinding) instead of the checked address
+17  SURVIVED  caught    fence.ts egressProxy: proxy-authorization and hop-by-hop headers forwarded upstream
+18  SURVIVED  caught    config.ts withOwnerSettings: a setup task keeps its own settings even when the owner has checks
+19  caught    caught    config.ts withOwnerSettings: the worker's browser sign-in config kept
+20  caught    caught    config.ts withOwnerSettings: the worker's method kept
+
+Tests added (tests only, no behaviour change):
+  test/verify-origin.test.ts  "requests from verified pages ... are refused": an unresolvable host is refused, every
+                              resolved address is checked (multi.test answers a public and a loopback address), an
+                              allowed port (5000) is open on loopback only, not on 10.0.0.1          kills 5, 6, 8
+  test/verify-origin.test.ts  new "the verifier's proxy connects only to the address it checked, refuses what does not
+                              resolve, and forwards no proxy credentials": gone.invalid -> 403, multi.invalid (one
+                              allowed, one private address) -> 403, dev.invalid (known only to the test's resolver)
+                              -> 200 through the checked address, proxy-authorization never reaches the server, and
+                              ::ffff:127.0.0.1 on the dev port is the dev server                      kills 10, 14-17
+  test/owner-root.test.ts     "a setup task ... keeps the checks it is defining": once the owner has checks, a setup
+                              task runs the owner's                                                   kills 18
+
+The one survivor (9) cannot be caught on this machine: own.has(a) only matters for an address of this machine that is
+not already in PRIVATE (a public IPv4 or a global IPv6 on an interface, e.g. a VPS). Every address here is private or
+loopback (127.0.0.1, 192.168.1.171, fd0c:..., fe80::..., 172.17/172.20 bridges), so PRIVATE refuses them either way.
+Killing it needs networkInterfaces() injected into addressRefusal, which is a code change (not done: tests only).
+On a host with a public address the existing "this machine" rule is the only guard; worth a test there.
+
+No real bug found.
