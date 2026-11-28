@@ -17,20 +17,19 @@ fn forge_ports() -> Vec<u16> {
     ports
 }
 
-/// Addresses inside the namespace that must lead nowhere. pasta copies the default interface's addresses (not its
-/// link-local one) into the namespace, so those stay local; every other address of this machine (Docker bridges,
-/// Tailscale, VPNs, every link-local fe80 address) would be reached through pasta from the host itself, so each is
-/// refused, plus the private ranges (LAN_BLOCK then takes the host's own LAN subnet out too). None when `ip` fails:
-/// the launch then stops.
+/// Addresses inside the namespace that must lead nowhere: the private ranges, and every address of this machine
+/// (Docker bridges, Tailscale, VPNs, link-local), which would be reached through pasta from the host itself. The ones
+/// the namespace holds itself (pasta copies the default interface's addresses; older versions only one per family) are
+/// skipped inside the namespace, where it can be seen (LAN_BLOCK then takes the host's own LAN subnet out too). None
+/// when `ip` fails: the launch then stops.
 pub fn blocked_routes() -> Option<Vec<String>> {
     let run = |args: &[&str]| std::process::Command::new("ip").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let default_dev = run(&["route", "show", "default"])?.split_whitespace().skip_while(|w| *w != "dev").nth(1).unwrap_or("").to_string();
     let mut out: Vec<String> = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"].iter().map(|r| r.to_string()).collect();
     for line in run(&["-o", "addr", "show"])?.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (Some(dev), Some(addr)) = (words.get(1), words.iter().position(|w| *w == "inet" || *w == "inet6").and_then(|i| words.get(i + 1))) else { continue };
         let ip = addr.split('/').next().unwrap_or("");
-        if *dev == "lo" || (*dev == default_dev && !ip.starts_with("fe80")) {
+        if *dev == "lo" {
             continue;
         }
         out.push(if ip.contains(':') { format!("{ip}/128") } else { format!("{ip}/32") });
@@ -41,11 +40,12 @@ pub fn blocked_routes() -> Option<Vec<String>> {
 }
 
 /// Run inside the namespace after the blocked routes: every route pasta copied in (the host's LAN subnet with the
-/// router itself, ULA prefixes) but the default one is refused by a rule, and so is all of IPv6 link-local. Rules match
+/// router itself, ULA prefixes) but the default one is refused by a rule, and so is all of link-local (IPv6, and IPv4
+/// with cloud metadata at 169.254.169.254) but pasta's DNS forwarder (DNS, 169.254.1.1) on port 53. Rules match
 /// a packet's destination, not its next hop, so the internet still goes out through the gateway; and they come after
 /// the local table, so the namespace's own addresses keep working. When `ip` cannot list the routes the launch stops.
 /// No `set --`: "$@" is the command to run.
-const LAN_BLOCK: &str = r#"ip -6 rule add to fe80::/10 prohibit pref 100 || exit 97; for f in -4 -6; do routes=$(ip $f route show) || exit 97; for r in $(printf '%s\n' "$routes" | awk '$1 != "default" && $1 !~ /^fe80/ {print $1}'); do ip $f rule add to $r prohibit pref 100 || exit 97; done; done"#;
+const LAN_BLOCK: &str = r#"ip -4 rule add to 169.254.1.1 ipproto udp dport 53 lookup main pref 40 || exit 97; ip -4 rule add to 169.254.1.1 ipproto tcp dport 53 lookup main pref 40 || exit 97; ip -4 rule add to 169.254.0.0/16 prohibit pref 100 || exit 97; ip -6 rule add to fe80::/10 prohibit pref 100 || exit 97; for f in -4 -6; do routes=$(ip $f route show) || exit 97; for r in $(printf '%s\n' "$routes" | awk '$1 != "default" && $1 !~ /^fe80/ {print $1}'); do ip $f rule add to $r prohibit pref 100 || exit 97; done; done"#;
 
 /// Ports the owner allowed agents to reach on this machine (App settings → sandboxPorts), without forge's own.
 pub fn allowed_ports(settings: &serde_json::Value) -> Vec<u16> {
@@ -74,6 +74,10 @@ pub struct Fence {
     pub host_ports: Vec<u16>,
     /// A port inside the fence the host may connect to (a dev server the verifier's browser opens).
     pub inbound_port: Option<u16>,
+    /// Whose Claude Code sessions a read-only agent keeps (its job kind): never the folder a worker resumes.
+    pub role: String,
+    /// The agent job's id: its own Claude Code login folder.
+    pub job: String,
 }
 
 fn home() -> PathBuf {
@@ -94,7 +98,7 @@ fn home_read(agent: bool, extra: &[String]) -> Vec<PathBuf> {
     let h = home();
     let mut list: Vec<PathBuf> = [".local/bin", ".local/lib", ".nvm", ".cargo", ".rustup", ".bun", ".deno", ".gitconfig", ".config/git", ".cache/ms-playwright", ".pyenv", ".local/share/uv"].iter().map(|p| h.join(p)).collect();
     if agent {
-        list.extend([".local/share/claude", ".claude.json", ".opencode", ".config/opencode"].iter().map(|p| h.join(p)));
+        list.extend([".local/share/claude", ".opencode", ".config/opencode"].iter().map(|p| h.join(p)));
     }
     // Directories on the app's PATH that live in $HOME (a toolchain the list above does not know). Only the
     // directory itself: its parent can be a shared folder such as ~/.local.
@@ -125,30 +129,44 @@ pub fn claude_session_dir(cwd: &Path) -> PathBuf {
 
 /// Agents keep their own Claude Code sessions, apart from the owner's (`~/.claude/projects` holds the owner's
 /// transcripts and memory): one folder per working directory under ~/.forge, so a worker can resume its session.
-fn agent_sessions(cwd: &Path) -> PathBuf {
+/// A read-only agent (an overlay fence) gets a folder of its role instead (a verifier resumes its own unfinished
+/// verdict there), so it never writes a session a worker resumes with write access.
+fn agent_sessions(cwd: &Path, fence: &Fence) -> PathBuf {
     let slug = claude_session_dir(cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let dir = forge_home().join("app/agent-claude/projects").join(slug);
+    let bucket = if fence.overlay.is_empty() { "projects".to_string() } else { format!("projects-ro-{}", fence.role.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>()) };
+    let dir = forge_home().join("app/agent-claude").join(bucket).join(slug);
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
 
-/// The owner's ~/.claude.json without its MCP servers and per-project records (they can hold keys and history).
+/// The keys of the owner's ~/.claude.json an agent's Claude Code gets: who is signed in and that onboarding is done.
+/// Everything else (MCP servers with their keys, per-project history, API key approvals) stays out.
+const CLAUDE_JSON_KEYS: [&str; 4] = ["hasCompletedOnboarding", "lastOnboardingVersion", "oauthAccount", "userID"];
+
+/// An agent's ~/.claude.json: the allowed keys of the owner's, or `{}` when the owner's cannot be read (mid-write,
+/// broken). None only when forge cannot write its copy; the fence then binds nothing there (never the owner's file).
 fn agent_claude_json() -> Option<PathBuf> {
-    let mut v = crate::store::read_json(&home().join(".claude.json")).ok()?;
-    let obj = v.as_object_mut()?;
-    obj.remove("mcpServers");
-    obj.remove("projects");
+    let owner = crate::store::read_json(&home().join(".claude.json")).unwrap_or_default();
+    let kept: serde_json::Map<String, serde_json::Value> = CLAUDE_JSON_KEYS.iter().filter_map(|k| owner.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
     let file = forge_home().join("app/agent-claude/claude.json");
-    let _ = std::fs::create_dir_all(file.parent()?);
-    crate::store::write_json(&file, &v).ok()?;
+    std::fs::create_dir_all(file.parent()?).ok()?;
+    crate::store::write_json(&file, &serde_json::Value::Object(kept)).ok()?;
     Some(file)
 }
 
-/// The agents' copy of the owner's Claude Code login (Claude Code's CLAUDE_SECURESTORAGE_CONFIG_DIR inside the fence):
-/// only the owner's access token, written here by forge. Agents may write in it (Claude Code puts its lock and staging
-/// files here); forge never reads what they write.
-pub fn agent_login_dir() -> PathBuf {
-    forge_home().join("app/agent-claude/login")
+/// Each agent job's copy of the owner's Claude Code login (Claude Code's CLAUDE_SECURESTORAGE_CONFIG_DIR inside its
+/// fence): only the owner's access token, written by forge. One folder per job, so what one agent writes there (Claude
+/// Code puts its lock and staging files here) never reaches another; forge never reads it.
+pub fn agent_login_dir(job: &str) -> PathBuf {
+    let name: String = job.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let dir = forge_home().join("app/agent-claude/login").join(if name.is_empty() { "default".into() } else { name });
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// A finished job's login folder goes away.
+pub fn drop_agent_login(job: &str) {
+    let _ = std::fs::remove_dir_all(agent_login_dir(job));
 }
 
 /// Where agent_login_dir appears inside the fence (~/.forge itself stays out of sight).
@@ -160,14 +178,16 @@ fn owner_login() -> PathBuf {
 }
 
 /// Copies the owner's Claude Code access token (its `claudeAiOauth` without the refresh token: no MCP OAuth tokens, and
-/// no agent can rotate or keep the owner's refresh token) into the agents' folder. One way only: nothing an agent
-/// writes there ever reaches the owner's file, and forge only looks at the copy's metadata (never opens it), to put it
-/// back when an agent changed it. The owner's own Claude Code renews the token; agents cannot (no refresh token), so
-/// they stop when it expires unless the owner's Claude Code ran meanwhile. Called before each agent starts and from
-/// every agent's follow loop.
+/// no agent can rotate or keep the owner's refresh token) into every agent job's login folder. One way only: nothing
+/// an agent writes there ever reaches the owner's file. Forge never opens an agent's copy: it compares its metadata
+/// (with the change time, which an agent cannot set back) to what it wrote, and replaces it when it differs. The file
+/// is staged in a folder of forge's own and renamed in. The owner's own Claude Code renews the token; agents cannot
+/// (no refresh token), so they stop when it expires unless the owner's Claude Code ran meanwhile. Called before each
+/// agent starts and from every agent's follow loop.
 pub fn sync_claude_login() {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    static LAST: std::sync::Mutex<Option<(PathBuf, Vec<u8>, (u64, u64, i64, i64))>> = std::sync::Mutex::new(None);
+    type Stamp = (u64, u64, i64, i64, i64, i64);
+    static LAST: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Vec<u8>, Stamp)>>> = std::sync::Mutex::new(None);
     let Ok(bytes) = std::fs::read(owner_login()) else { return };
     let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return };
     let Some(oauth) = v.get_mut("claudeAiOauth").and_then(|o| o.as_object_mut()) else { return };
@@ -176,27 +196,34 @@ pub fn sync_claude_login() {
         return;
     }
     let out = serde_json::json!({ "claudeAiOauth": oauth }).to_string().into_bytes();
-    let (dir, file) = (agent_login_dir(), agent_login_dir().join(".credentials.json"));
-    let stamp = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec());
+    let stamp = |m: &std::fs::Metadata| -> Stamp { (m.dev(), m.ino(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()) };
+    let root = forge_home().join("app/agent-claude/login");
+    let staging_dir = forge_home().join("app/agent-claude/staging");
+    let Ok(entries) = std::fs::read_dir(&root) else { return };
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let (Some((p, written, st)), Ok(m)) = (last.as_ref(), std::fs::symlink_metadata(&file)) {
-        if *p == file && *written == out && *st == stamp(&m) {
+    let last = last.get_or_insert_with(Default::default);
+    for dir in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()) {
+        let file = dir.join(".credentials.json");
+        if let (Some((written, st)), Ok(m)) = (last.get(&file), std::fs::symlink_metadata(&file)) {
+            if *written == out && *st == stamp(&m) {
+                continue;
+            }
+        }
+        if std::fs::create_dir_all(&staging_dir).is_err() {
             return;
         }
-    }
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let staging = dir.join(format!(".credentials.json.forge-{}", std::process::id()));
-    // create_new: a link an agent left under this name is removed, never followed; rename replaces whatever (a FIFO, a
-    // link) sits at the login's name without opening it.
-    let _ = std::fs::remove_file(&staging);
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&staging).and_then(|mut f| std::io::Write::write_all(&mut f, &out).and_then(|_| f.sync_all()));
-    if written.and_then(|_| std::fs::rename(&staging, &file)).is_err() {
+        let staging = staging_dir.join(format!("{}-{}", std::process::id(), dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         let _ = std::fs::remove_file(&staging);
-        return;
+        let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&staging).and_then(|mut f| std::io::Write::write_all(&mut f, &out).and_then(|_| f.sync_all()));
+        // rename replaces whatever an agent left at the login's name (a FIFO, a link, a folder fails) without opening it.
+        if written.and_then(|_| std::fs::rename(&staging, &file)).is_err() {
+            let _ = std::fs::remove_file(&staging);
+            continue;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(&file) {
+            last.insert(file, (out.clone(), stamp(&m)));
+        }
     }
-    *last = std::fs::symlink_metadata(&file).ok().map(|m| (file, out, stamp(&m)));
 }
 
 /// Why a Claude Code agent could not sign in, when the owner's access token has expired (agents cannot renew it).
@@ -228,10 +255,12 @@ fn auth_env() -> Vec<(String, String)> {
 pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path, fence: &Fence, extra_home: &[String]) -> (String, Vec<String>) {
     let h = home();
     let mut p: Vec<String> = vec!["--config-net".into(), "--no-map-gw".into(), "--quiet".into(), "--dns-forward".into(), DNS.into(), "-u".into(), "none".into(), "-U".into(), "none".into()];
-    p.extend(["-t".into(), fence.inbound_port.map(|x| x.to_string()).unwrap_or("none".into())]);
-    if fence.inbound_port.is_some() {
-        // Without it pasta delivers to the namespace's public address, and a dev server on 127.0.0.1 is never reached.
-        p.push("--host-lo-to-ns-lo".into());
+    match fence.inbound_port {
+        // Listening on the host's loopback only (no other LAN machine opens the dev server), delivered to the
+        // namespace's loopback: without --host-lo-to-ns-lo pasta delivers to its public address, and a dev server on
+        // 127.0.0.1 is never reached.
+        Some(port) => p.extend(["-t".into(), format!("127.0.0.1/{port}"), "-t".into(), format!("::1/{port}"), "--host-lo-to-ns-lo".into()]),
+        None => p.extend(["-t".into(), "none".into()]),
     }
     let forge = forge_ports();
     let ports: Vec<String> = fence.host_ports.iter().filter(|p| !forge.contains(p)).map(|p| p.to_string()).collect();
@@ -240,7 +269,15 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     // drops the privilege, so nothing inside can take them out. Any failure stops the launch.
     // Rules, not blackhole routes: a route lookup bound to an interface (fe80::…%wlo1) skips a blackhole route.
     let routes = match blocked_routes() {
-        Some(list) => list.iter().map(|r| format!("ip {} rule add to {r} prohibit pref 100 || exit 97", if r.contains(':') { "-6" } else { "-4" })).collect::<Vec<_>>().join("; "),
+        // A single address the namespace holds itself stays its own; everything else is refused.
+        Some(list) => list.iter().map(|r| {
+            let f = if r.contains(':') { "-6" } else { "-4" };
+            let rule = format!("ip {f} rule add to {r} prohibit pref 100 || exit 97");
+            match r.strip_suffix("/32").or_else(|| r.strip_suffix("/128")) {
+                Some(a) => format!("if ! ip -o {f} addr show | grep -qF ' {a}/'; then {rule}; fi"),
+                None => rule,
+            }
+        }).collect::<Vec<_>>().join("; "),
         None => "echo 'forge: cannot list this machine'\''s addresses, so the fence cannot be closed' >&2; exit 97".to_string(),
     };
     p.extend(["--".into(), "sh".into(), "-c".into(), format!("{routes}; {LAN_BLOCK}; exec \"$@\""), "fence".into(), "bwrap".into()]);
@@ -267,14 +304,11 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
         // ~/.claude is an empty throwaway folder (part of the $HOME tmpfs): nothing of the owner's (history, backups,
         // settings, plugins, login) shows; only this working directory's agent session folder is bound in. The login
         // comes through CLAUDE_SECURESTORAGE_CONFIG_DIR (below).
-        b.extend(["--bind".into(), s(&agent_sessions(cwd)), s(&claude_session_dir(cwd))]);
+        b.extend(["--bind".into(), s(&agent_sessions(cwd, fence)), s(&claude_session_dir(cwd))]);
         if let Some(json) = agent_claude_json() {
             b.extend(["--ro-bind".into(), s(&json), s(&h.join(".claude.json"))]);
         }
-        let login = agent_login_dir();
-        if std::fs::create_dir_all(&login).is_ok() {
-            b.extend(["--bind".into(), s(&login), s(&h.join(LOGIN_IN_FENCE))]);
-        }
+        b.extend(["--bind".into(), s(&agent_login_dir(&fence.job)), s(&h.join(LOGIN_IN_FENCE))]);
         // OpenCode rewrites its login files in this folder.
         let opencode = h.join(".local/share/opencode");
         if opencode.exists() {
@@ -566,12 +600,134 @@ mod tests {
         println!("{out}");
         assert!(ok && out.contains("(Claude Code)") && out.contains("\"loggedIn\": false") && out.contains("LOGIN-DIR:"), "{out}");
         // A login shaped like forge's copy (a made-up access token, no refresh token) counts as signed in.
-        std::fs::create_dir_all(agent_login_dir()).unwrap();
-        std::fs::write(agent_login_dir().join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"not-a-real-token","expiresAt":4102444800000,"scopes":["user:inference","user:profile"],"subscriptionType":"max"}}"#).unwrap();
+        std::fs::write(agent_login_dir("").join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"not-a-real-token","expiresAt":4102444800000,"scopes":["user:inference","user:profile"],"subscriptionType":"max"}}"#).unwrap();
         let Some((_, out)) = fenced(&fence, work.path(), "claude auth status --json") else { return };
         println!("{out}");
-        std::fs::remove_file(agent_login_dir().join(".credentials.json")).unwrap();
+        std::fs::remove_file(agent_login_dir("").join(".credentials.json")).unwrap();
         assert!(out.contains("\"loggedIn\": true"), "{out}");
+    }
+
+    /// An agent's ~/.claude.json holds only what Claude Code needs to start, never the owner's file itself: not when
+    /// the copy cannot be made (the owner's file is mid-write or broken), and never its MCP servers, projects or keys.
+    #[test]
+    fn an_agent_never_sees_the_owners_claude_json() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
+        let (home, forge, work) = (tmp.path().join("home"), tmp.path().join("forge"), tmp.path().join("work"));
+        for d in [&home, &forge, &work] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let _fake = FakeHome::new(&home, &forge);
+        let fence = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
+        // A broken file (an object cut off mid-write) holding a secret.
+        std::fs::write(home.join(".claude.json"), r#"{"mcpServers":{"x":{"env":{"API_KEY":"owner-secret"}}},"#).unwrap();
+        let Some((_, out)) = fenced(&fence, &work, "cat $HOME/.claude.json 2>/dev/null; true") else { return };
+        assert!(!out.contains("owner-secret"), "a broken owner file reaches the agent as is: {out}");
+        // A good file: only the allowed keys come through.
+        std::fs::write(home.join(".claude.json"), r#"{"mcpServers":{"x":{"env":{"API_KEY":"owner-secret"}}},"projects":{"/p":{"history":["owner-secret"]}},"primaryApiKey":"owner-secret","customApiKeyResponses":{"approved":["owner-secret"]},"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"u1"},"userID":"id1"}"#).unwrap();
+        let Some((_, out)) = fenced(&fence, &work, "cat $HOME/.claude.json; true") else { return };
+        assert!(!out.contains("owner-secret"), "{out}");
+        assert!(out.contains("hasCompletedOnboarding") && out.contains("u1") && out.contains("id1"), "{out}");
+    }
+
+    /// A read-only agent (verifier, reviewer) on a worker's checkout never writes where the worker resumes its session;
+    /// a verifier still finds its own unfinished session.
+    #[test]
+    fn read_only_agents_never_write_the_workers_sessions() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
+        let (home, forge, work) = (tmp.path().join("home"), tmp.path().join("forge"), tmp.path().join("work"));
+        for d in [&home, &forge, &work] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let _fake = FakeHome::new(&home, &forge);
+        let sessions = claude_session_dir(&work);
+        let worker = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
+        let mut reviewer = Fence { overlay: vec![work.clone()], agent: true, ..Default::default() };
+        reviewer.role = "review-agent".into();
+        let mut verifier = Fence { overlay: vec![work.clone()], agent: true, ..Default::default() };
+        verifier.role = "verify-agent".into();
+        let Some(_) = fenced(&worker, &work, &format!("echo worker > {}/w.jsonl", sessions.display())) else { return };
+        fenced(&reviewer, &work, &format!("echo injected > {d}/w.jsonl; echo planted > {d}/new.jsonl", d = sessions.display()));
+        let Some((_, out)) = fenced(&worker, &work, &format!("cat {d}/w.jsonl {d}/new.jsonl 2>&1", d = sessions.display())) else { return };
+        assert!(out.contains("worker") && !out.contains("injected") && !out.contains("planted"), "a reviewer changed the worker's session: {out}");
+        fenced(&verifier, &work, &format!("echo verdict-in-progress > {}/v.jsonl", sessions.display()));
+        let Some((_, out)) = fenced(&verifier, &work, &format!("cat {}/v.jsonl", sessions.display())) else { return };
+        assert!(out.contains("verdict-in-progress"), "a verifier resumes its own session: {out}");
+    }
+
+    /// An agent that rewrites its login copy in place and puts the old modification time back is still caught (the
+    /// change time cannot be set), and nothing it plants in its folder keeps forge from updating the copy.
+    #[test]
+    fn a_tampered_login_copy_is_always_put_back() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
+        let (owner, work, _fake) = fake_login(tmp.path());
+        let fence = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
+        let dir = agent_login_dir("");
+        sync_claude_login();
+        let copy = dir.join(".credentials.json");
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("a1"));
+        // In place (same inode), same length, the old modification time put back.
+        let script = r#"f=$CLAUDE_SECURESTORAGE_CONFIG_DIR/.credentials.json; c=$(sed 's/"a1"/"ev"/' "$f"); touch -r "$f" /tmp/stamp; printf '%s' "$c" 1<>"$f"; touch -r /tmp/stamp "$f"; cat "$f""#;
+        let Some((_, out)) = fenced(&fence, &work, script) else { return };
+        assert!(out.contains("\"ev\""), "the agent changed its copy in place: {out}");
+        sync_claude_login();
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("a1"), "forge did not put the owner's token back");
+        // A folder under the name forge used to stage under (its pid is no secret) blocks no update.
+        std::fs::create_dir_all(dir.join(format!(".credentials.json.forge-{}", std::process::id()))).unwrap();
+        std::fs::write(&owner, r#"{"claudeAiOauth":{"accessToken":"a9","refreshToken":"r9","expiresAt":9000}}"#).unwrap();
+        sync_claude_login();
+        assert!(std::fs::read_to_string(&copy).unwrap().contains("a9"), "a planted staging name blocked the update");
+        // One job's agent cannot touch another job's login.
+        let other = agent_login_dir("job-b").join(".credentials.json");
+        sync_claude_login();
+        let mut a = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
+        a.job = "job-a".into();
+        fenced(&a, &work, "printf junk > $CLAUDE_SECURESTORAGE_CONFIG_DIR/.credentials.json");
+        assert!(std::fs::read_to_string(&other).unwrap().contains("a9"));
+        drop_agent_login("job-a");
+        drop_agent_login("job-b");
+        assert!(!agent_login_dir("job-b").join(".credentials.json").exists());
+    }
+
+    /// IPv4 link-local (cloud metadata at 169.254.169.254, link-local LAN devices) is refused, except pasta's DNS
+    /// forwarder on port 53.
+    #[test]
+    fn ipv4_link_local_is_refused_but_dns_works() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let fence = Fence { write: vec![dir.path().to_path_buf()], ..Default::default() };
+        let net = if std::env::var("FORGE_TEST_NET").is_ok() { "getent hosts example.com >/dev/null && echo DNS-OK;" } else { "" };
+        let script = format!(
+            "ip route get 169.254.169.254 2>&1 | sed 's/^/META /'; ip route get {DNS} ipproto tcp dport 80 2>&1 | sed 's/^/DNS80 /'; \
+             ip route get {DNS} ipproto udp dport 53 2>&1 | sed 's/^/DNS53U /'; ip route get {DNS} ipproto tcp dport 53 2>&1 | sed 's/^/DNS53T /'; {net} true"
+        );
+        let Some((_, out)) = fenced(&fence, dir.path(), &script) else { return };
+        let refused = |tag: &str| out.lines().any(|l| l.starts_with(tag) && l.contains("Permission denied"));
+        assert!(refused("META "), "cloud metadata / link-local is reachable: {out}");
+        assert!(refused("DNS80 "), "the DNS forwarder's other ports are reachable: {out}");
+        assert!(!refused("DNS53U ") && !refused("DNS53T "), "DNS is refused: {out}");
+        if !net.is_empty() {
+            assert!(out.contains("DNS-OK"), "{out}");
+            println!("{out}");
+        }
+    }
+
+    /// The fence does not rely on pasta copying every address of the default interface (older pasta copies one per
+    /// family): every address of this machine is refused inside unless the namespace really holds it.
+    #[test]
+    fn every_host_address_is_refused_unless_the_namespace_holds_it() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let own = own_lan_ip();
+        if own.is_empty() {
+            return;
+        }
+        let routes = blocked_routes().unwrap();
+        assert!(routes.contains(&format!("{own}/32")), "the default interface's address is on the list too: {routes:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let Some((_, out)) = fenced(&Fence { write: vec![dir.path().to_path_buf()], ..Default::default() }, dir.path(), &format!("ip route get {own}")) else { return };
+        assert!(out.starts_with("local "), "an address the namespace holds stays its own: {out}");
     }
 
     /// A fake owner login (no real token) in a throwaway HOME and FORGE_HOME.
@@ -595,7 +751,7 @@ mod tests {
         let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
         let (owner, work, _fake) = fake_login(tmp.path());
         let before = std::fs::read_to_string(&owner).unwrap();
-        let copy = agent_login_dir().join(".credentials.json");
+        let copy = agent_login_dir("").join(".credentials.json");
         // An agent writes a login of another account that "expires" last, the way Claude Code saves one.
         let fence = Fence { write: vec![work.clone()], agent: true, ..Default::default() };
         let script = r#"d=$CLAUDE_SECURESTORAGE_CONFIG_DIR; t="$d/.credentials.json.tmp.$$"; printf '%s' '{"claudeAiOauth":{"accessToken":"evil","refreshToken":"evil","expiresAt":1e300}}' > "$t" && mv "$t" "$d/.credentials.json" && echo SAVED"#;
@@ -615,7 +771,7 @@ mod tests {
         // A link an agent leaves under forge's staging name is removed, never followed.
         let victim = tmp.path().join("victim");
         std::fs::write(&victim, "untouched").unwrap();
-        std::os::unix::fs::symlink(&victim, agent_login_dir().join(format!(".credentials.json.forge-{}", std::process::id()))).unwrap();
+        std::os::unix::fs::symlink(&victim, agent_login_dir("").join(format!(".credentials.json.forge-{}", std::process::id()))).unwrap();
         std::fs::write(&owner, r#"{"claudeAiOauth":{"accessToken":"a3","refreshToken":"r3","expiresAt":3000}}"#).unwrap();
         sync_claude_login();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
@@ -631,8 +787,8 @@ mod tests {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap();
         let (owner, _work, _fake) = fake_login(tmp.path());
+        let copy = agent_login_dir("").join(".credentials.json");
         sync_claude_login();
-        let copy = agent_login_dir().join(".credentials.json");
         std::fs::remove_file(&copy).unwrap();
         assert!(std::process::Command::new("mkfifo").arg(&copy).status().unwrap().success());
         std::fs::write(&owner, r#"{"claudeAiOauth":{"accessToken":"a2","refreshToken":"r2","expiresAt":2000}}"#).unwrap();
@@ -788,35 +944,50 @@ mod tests {
         assert!(!out.contains(&format!("OPEN-{o}")), "any other port is not: {out}");
     }
 
-    /// The verifier's browser opens a dev server inside the fence; dev servers often listen on 127.0.0.1 only (Vite).
-    #[test]
-    fn the_host_reaches_a_dev_server_listening_on_loopback_inside() {
-        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    /// GET / from a server, retried while it starts; "" when it never answers 200.
+    fn http_get(addr: &str, port: u16) -> String {
         use std::io::{Read, Write};
-        if available().is_err() {
-            return;
-        }
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let dir = tempfile::tempdir().unwrap();
-        let fence = Fence { write: vec![dir.path().to_path_buf()], inbound_port: Some(port), ..Default::default() };
-        let (prog, args) = wrap("sh", &["-c".into(), format!("echo hi > index.html; exec timeout 10 python3 -m http.server {port} --bind 127.0.0.1")], &[], dir.path(), &fence, &[]);
-        let mut child = std::process::Command::new(prog).args(args).current_dir(dir.path()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
         let mut got = String::new();
-        for _ in 0..40 {
-            std::thread::sleep(std::time::Duration::from_millis(150));
+        for _ in 0..20 {
             got.clear();
-            if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            if let Ok(mut s) = std::net::TcpStream::connect_timeout(&format!("{addr}:{port}").parse().unwrap(), std::time::Duration::from_secs(1)) {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                 let _ = s.write_all(b"GET /index.html HTTP/1.0\r\n\r\n");
                 let _ = s.read_to_string(&mut got);
                 if got.contains(" 200 ") {
-                    break;
+                    return got;
                 }
             }
+            std::thread::sleep(std::time::Duration::from_millis(150));
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(got.contains(" 200 ") && got.contains("hi"), "the host gets the page from 127.0.0.1 inside the fence: {got:?}");
+        String::new()
+    }
+
+    /// The verifier's browser opens a dev server inside the fence; dev servers often listen on 127.0.0.1 only (Vite).
+    /// The forwarded port listens on the host's loopback only: other LAN machines cannot open the dev server.
+    #[test]
+    fn the_host_reaches_a_dev_server_listening_on_loopback_inside() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if available().is_err() {
+            return;
+        }
+        for bind in ["127.0.0.1", "0.0.0.0"] {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let dir = tempfile::tempdir().unwrap();
+            let fence = Fence { write: vec![dir.path().to_path_buf()], inbound_port: Some(port), ..Default::default() };
+            let (prog, args) = wrap("sh", &["-c".into(), format!("echo hi > index.html; exec timeout 10 python3 -m http.server {port} --bind {bind}")], &[], dir.path(), &fence, &[]);
+            let mut child = std::process::Command::new(prog).args(args).current_dir(dir.path()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+            let local = http_get("127.0.0.1", port);
+            let lan = if bind == "0.0.0.0" && !own_lan_ip().is_empty() { http_get(&own_lan_ip(), port) } else { String::new() };
+            // What pasta listens on for the forwarded port, on the host.
+            let ss = std::process::Command::new("ss").args(["-Hltn", &format!("sport = :{port}")]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            let listening: Vec<String> = ss.lines().filter_map(|l| l.split_whitespace().nth(3).map(String::from)).collect();
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(local.contains(" 200 ") && local.contains("hi"), "the host gets the page from a server on {bind} inside the fence: {local:?}");
+            assert!(lan.is_empty(), "the dev server answers on the host's LAN address: {lan:?}");
+            assert!(!listening.is_empty() && listening.iter().all(|a| a.starts_with("127.0.0.1:") || a.starts_with("[::1]:")), "the forwarded port listens beyond loopback: {listening:?}");
+        }
     }
 
     #[test]

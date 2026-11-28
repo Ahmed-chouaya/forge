@@ -680,6 +680,8 @@ impl Jobs {
             let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", match budget.filter(|_| runtime == "claude") { Some(b) => format!("budget ${b:.2} · "), None => String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
             me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
             let mut fence = fence_for(&kind_owned, spec.read_only, &repo, &ws);
+            fence.role = kind_owned.clone();
+            fence.job = id.clone();
             if let Some((file, port)) = &tools {
                 fence.read.push(file.clone());
                 fence.host_ports.push(*port);
@@ -869,6 +871,9 @@ impl Jobs {
         self.persist(&id);
         let _ = std::fs::remove_file(log_path(&id, "out"));
         let _ = std::fs::remove_file(log_path(&id, "err"));
+        if agent {
+            crate::sandbox::drop_agent_login(&id);
+        }
         if agent && app_settings()["notify"] != false {
             if let Some(j) = self.job(&id) {
                 let what = match j.status {
@@ -1118,6 +1123,7 @@ fn fenced_launch(program: &str, args: &[String], env: &[(String, String)], cwd: 
     let extra: Vec<String> = settings["sandboxHome"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
     // The test forge's scripted agents need no login, and its throwaway FORGE_HOME gets no copy of the owner's.
     if f.agent && !crate::runtime::test_runtime() {
+        crate::sandbox::agent_login_dir(&f.job);
         crate::sandbox::sync_claude_login();
     }
     let (prog, wrapped) = crate::sandbox::wrap(program, args, env, Path::new(cwd), f, &extra);

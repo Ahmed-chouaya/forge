@@ -372,13 +372,16 @@ hook `forge gate --injected` runs inside the agent's own fence.
   - Only the profile's own folders (clone, evidence folder, orchestrator `work` folder) are bound back from under
     `~/.forge`.
 - **The runtime's own files (changed 2026-11-28, owner's decision):** nothing of the owner's `~/.claude` is visible.
-  An agent's `~/.claude` is an empty throwaway folder plus its own session folder (kept under `~/.forge`);
-  `~/.claude.json` is a read-only copy without `mcpServers` and `projects`; `~/.codex` is not bound; OpenCode keeps
+  An agent's `~/.claude` is an empty throwaway folder plus its own session folder (kept under `~/.forge`; read-only
+  roles get a folder per role, so they never write a session a worker resumes); `~/.claude.json` is a read-only copy
+  of four allowed keys (`hasCompletedOnboarding`, `lastOnboardingVersion`, `oauthAccount`, `userID`), `{}` when the
+  owner's cannot be read, never the owner's file; `~/.codex` is not bound; OpenCode keeps
   `~/.config/opencode` read-only and `~/.local/share/opencode` writable.
   - Claude Code login: agents use the owner's login, one way only. Forge copies the owner's `claudeAiOauth` without
-    its refresh token (no `mcpOAuth`) into `~/.forge/app/agent-claude/login`, which agents see as
-    `CLAUDE_SECURESTORAGE_CONFIG_DIR`, before each agent starts and on every follow tick. Nothing an agent writes there
-    is ever read or copied back. Agents cannot renew the token: the owner's own Claude Code does (it refreshes within
+    its refresh token (no `mcpOAuth`) into a folder per job under `~/.forge/app/agent-claude/login`, which the agent
+    sees as `CLAUDE_SECURESTORAGE_CONFIG_DIR`, before it starts and on every follow tick; the folder goes when the job
+    ends. Nothing an agent writes there is ever read or copied back; a changed copy (by metadata, change time
+    included) is replaced. Agents cannot renew the token: the owner's own Claude Code does (it refreshes within
     5 minutes of expiry), and forge passes the new token on. When it has expired, a failed agent's log says so.
   - A test checks that a fenced agent cannot change the owner's files and that a login it writes never reaches them.
 - **Network:** `pasta --config-net --no-map-gw`, with no host loopback.
