@@ -1,0 +1,1242 @@
+--- a/src/tools.rs
++++ b/src/tools.rs
+@@ -68,0 +69,1 @@
++pub fn allowed(method: &str, matched: &str, body: &Value) -> Result<(), String> {
+@@ -69,0 +70,1 @@
++    if method == "GET" {
+@@ -70,0 +71,1 @@
++        return if READ.contains(&matched) { Ok(()) } else { Err(format!("GET {matched} is not open to agents")) };
+@@ -71,0 +72,1 @@
++    }
+@@ -72,0 +73,1 @@
++    let rule = ALLOW.iter().find(|a| a.method == method && a.pattern == matched).ok_or_else(|| format!("{method} {matched} is owner-only: propose the change instead, or ask the owner"))?;
+@@ -73,0 +74,1 @@
++    match &rule.keys {
+@@ -74,0 +75,1 @@
++        Keys::Any => Ok(()),
+@@ -75,0 +76,1 @@
++        Keys::Only(keys) => match body.as_object() {
+@@ -76,0 +77,1 @@
++            Some(o) => o.keys().find(|k| !keys.contains(&k.as_str())).map_or(Ok(()), |k| Err(format!("{method} {matched}: \"{k}\" is owner-only"))),
+@@ -77,0 +78,1 @@
++            None if body.is_null() => Ok(()),
+@@ -78,0 +79,1 @@
++            None => Err("the body must be a JSON object".into()),
+@@ -79,0 +80,1 @@
++        },
+@@ -80,0 +81,1 @@
++        Keys::FieldIn(field, values) => match body[*field].as_str() {
+@@ -81,0 +82,1 @@
++            Some(v) if values.contains(&v) => Ok(()),
+@@ -82,0 +83,1 @@
++            v => Err(format!("{method} {matched}: {field} {} is owner-only (allowed: {})", v.unwrap_or("(missing)"), values.join(", "))),
+@@ -83,0 +84,1 @@
++        },
+@@ -84,0 +85,1 @@
++    }
+@@ -85,0 +86,1 @@
++}
+@@ -91,0 +92,1 @@
++fn caller_for(jobs: &SharedJobs, token: &str) -> Option<Caller> {
+@@ -92,0 +93,1 @@
++    if token.is_empty() {
+@@ -93,0 +94,1 @@
++        return None;
+@@ -94,0 +95,1 @@
++    }
+@@ -95,0 +96,1 @@
++    jobs.tool_caller(&hash_token(token)).map(|j| Caller { thread: j.thread, owner_turn: j.owner_turn, lead_repo: (j.kind == "lead-reply").then_some(j.repo) })
+@@ -96,0 +97,1 @@
++}
+@@ -99,0 +100,1 @@
++pub fn resolve_path(path: &str) -> Result<String, String> {
+@@ -100,0 +101,1 @@
++    let Some(rest) = path.strip_prefix("/api/repos/") else { return Ok(path.to_string()) };
+@@ -101,0 +102,1 @@
++    let (name, tail) = rest.split_once('/').map_or((rest, ""), |(n, t)| (n, t));
+@@ -102,0 +103,1 @@
++    if name.parse::<usize>().is_ok() {
+@@ -103,0 +104,1 @@
++        return Err(format!("name the repository by its folder name, not the number {name}"));
+@@ -104,0 +105,1 @@
++    }
+@@ -105,0 +106,1 @@
++    let (i, _) = repo_by_name(name)?;
+@@ -106,0 +107,1 @@
++    Ok(format!("/api/repos/{i}{}", if tail.is_empty() { String::new() } else { format!("/{tail}") }))
+@@ -107,0 +108,1 @@
++}
+@@ -110,0 +111,1 @@
++fn repo_by_name(name: &str) -> Result<(usize, String), String> {
+@@ -111,0 +112,1 @@
++    let mut hits = list_repos().into_iter().enumerate().filter(|(_, r)| repo_name(r) == name);
+@@ -112,0 +113,1 @@
++    match (hits.next(), hits.next()) {
+@@ -113,0 +114,1 @@
++        (Some(hit), None) => Ok(hit),
+@@ -114,0 +115,1 @@
++        (None, _) => Err(format!("no registered repository is called {name}")),
+@@ -115,0 +116,1 @@
++        _ => Err(format!("more than one registered repository is called {name}")),
+@@ -116,0 +117,1 @@
++    }
+@@ -117,0 +118,1 @@
++}
+@@ -152,0 +153,1 @@
++async fn forge_api(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Value, String> {
+@@ -153,0 +154,1 @@
++    let method = args["method"].as_str().unwrap_or("GET").to_uppercase();
+@@ -154,0 +155,1 @@
++    let path = args["path"].as_str().unwrap_or("");
+@@ -155,0 +156,1 @@
++    if !path.starts_with("/api/") || path.contains("..") || path.contains('?') {
+@@ -156,0 +157,1 @@
++        return Err("path must be an /api/ route without a query string".into());
+@@ -157,0 +158,1 @@
++    }
+@@ -158,0 +159,1 @@
++    if method != "GET" && !caller.owner_turn {
+@@ -159,0 +160,1 @@
++        return Err("writes need a turn the owner started".into());
+@@ -160,0 +161,1 @@
++    }
+@@ -161,0 +162,1 @@
++    let resolved = resolve_path(path)?;
+@@ -162,0 +163,1 @@
++    if let Some(own) = &caller.lead_repo {
+@@ -163,0 +164,1 @@
++        let idx = list_repos().iter().position(|r| r == own).map(|i| format!("/api/repos/{i}"));
+@@ -164,0 +165,1 @@
++        let inside = idx.is_some_and(|p| resolved == p || resolved.starts_with(&format!("{p}/")));
+@@ -165,0 +166,1 @@
++        if method != "GET" || !inside {
+@@ -166,0 +167,1 @@
++            return Err("a lead reads only its own project's routes (GET /api/repos/<its folder name>/…); it changes the board through its forge-plan block".into());
+@@ -167,0 +168,1 @@
++        }
+@@ -168,0 +169,1 @@
++    }
+@@ -169,0 +170,1 @@
++    let body = args.get("body").filter(|b| !b.is_null());
+@@ -170,0 +171,1 @@
++    let (status, mut value) = call_api(jobs, Some(caller.clone()), &method, &resolved, body).await;
+@@ -171,0 +172,1 @@
++    name_repos(&mut value, &list_repos());
+@@ -172,0 +173,1 @@
++    if !(200..300).contains(&status) {
+@@ -173,0 +174,1 @@
++        let why = value["error"].as_str().map(String::from).unwrap_or_else(|| value.to_string());
+@@ -174,0 +175,1 @@
++        return Err(format!("{status}: {why}"));
+@@ -175,0 +176,1 @@
++    }
+@@ -176,0 +177,1 @@
++    if method != "GET" {
+@@ -177,0 +178,1 @@
++        if let Some(thread) = &caller.thread {
+@@ -178,0 +179,1 @@
++            orchestrator::add_card(thread, Card::action(&method, path, status, &call_title(args)));
+@@ -179,0 +180,1 @@
++        }
+@@ -180,0 +181,1 @@
++    }
+@@ -181,0 +182,1 @@
++    Ok(json!({ "status": status, "body": value }))
+@@ -182,0 +183,1 @@
++}
+@@ -192,0 +193,1 @@
++pub fn base_hash(current: &Value, keys: &[String]) -> String {
+@@ -193,0 +194,1 @@
++    let picked: Vec<Value> = keys.iter().map(|k| current.get(k).cloned().unwrap_or(Value::Null)).collect();
+@@ -194,0 +195,1 @@
++    format!("{:x}", Sha256::digest(Value::Array(picked).to_string().as_bytes()))
+@@ -195,0 +196,1 @@
++}
+@@ -221,0 +222,1 @@
++async fn propose(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Value, String> {
+@@ -222,0 +223,1 @@
++    if !caller.owner_turn {
+@@ -223,0 +224,1 @@
++        return Err("proposing needs a turn the owner started".into());
+@@ -224,0 +225,1 @@
++    }
+@@ -225,0 +226,1 @@
++    if caller.lead_repo.is_some() {
+@@ -226,0 +227,1 @@
++        return Err("a lead asks the owner through a decision in its forge-plan block, not through proposals".into());
+@@ -227,0 +228,1 @@
++    }
+@@ -228,0 +229,1 @@
++    let path = args["path"].as_str().unwrap_or("");
+@@ -229,0 +230,1 @@
++    let resolved = resolve_path(path)?;
+@@ -230,0 +231,1 @@
++    let segments: Vec<&str> = resolved.trim_start_matches("/api/repos/").split('/').collect();
+@@ -231,0 +232,1 @@
++    if !resolved.starts_with("/api/repos/") || segments.len() != 2 {
+@@ -232,0 +233,1 @@
++        return Err("propose takes /api/repos/<name>/config, …/method, …/features or …/team".into());
+@@ -233,0 +234,1 @@
++    }
+@@ -234,0 +235,1 @@
++    let kind = proposal_target(&resolved)?;
+@@ -235,0 +236,1 @@
++    let patch = args["patch"].as_object().cloned().ok_or("patch must be an object of the keys to change")?;
+@@ -236,0 +237,1 @@
++    if patch.is_empty() {
+@@ -237,0 +238,1 @@
++        return Err("the patch changes nothing".into());
+@@ -238,0 +239,1 @@
++    }
+@@ -239,0 +240,1 @@
++    proposable(kind, &patch)?;
+@@ -240,0 +241,1 @@
++    let current = current_value(jobs, &resolved, kind).await?;
+@@ -241,0 +242,1 @@
++    let keys: Vec<String> = patch.keys().cloned().collect();
+@@ -242,0 +243,1 @@
++    let before: serde_json::Map<String, Value> = keys.iter().map(|k| (k.clone(), current.get(k).cloned().unwrap_or(Value::Null))).collect();
+@@ -243,0 +244,1 @@
++    let card = Card::proposal(path, Value::Object(patch.clone()), Value::Object(before.clone()), base_hash(&current, &keys), args["why"].as_str().unwrap_or(""));
+@@ -244,0 +245,1 @@
++    let id = card.id.clone();
+@@ -245,0 +246,1 @@
++    if let Some(thread) = &caller.thread {
+@@ -246,0 +247,1 @@
++        orchestrator::add_card(thread, card);
+@@ -247,0 +248,1 @@
++    }
+@@ -248,0 +249,1 @@
++    Ok(json!({ "proposal": id, "before": before, "after": patch, "note": "The owner sees this as a card with Apply and Decline. Nothing changed yet." }))
+@@ -249,0 +250,1 @@
++}
+@@ -251,0 +252,1 @@
++async fn delegate(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Value, String> {
+@@ -252,0 +253,1 @@
++    if !caller.owner_turn {
+@@ -253,0 +254,1 @@
++        return Err("delegating needs a turn the owner started".into());
+@@ -254,0 +255,1 @@
++    }
+@@ -255,0 +256,1 @@
++    let (_, repo) = repo_by_name(args["repo"].as_str().unwrap_or(""))?;
+@@ -256,0 +257,1 @@
++    if caller.lead_repo.as_ref().is_some_and(|own| own != &repo) {
+@@ -257,0 +258,1 @@
++        return Err("a lead's helpers work in its own project only".into());
+@@ -258,0 +259,1 @@
++    }
+@@ -259,0 +260,1 @@
++    let task = args["task"].as_str().unwrap_or("").trim();
+@@ -260,0 +261,1 @@
++    if task.is_empty() {
+@@ -261,0 +262,1 @@
++        return Err("say what the helper should find out".into());
+@@ -262,0 +263,1 @@
++    }
+@@ -263,0 +264,1 @@
++    let title = args["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(task).chars().take(70).collect::<String>();
+@@ -264,0 +265,1 @@
++    let scratch = args["isolation"].as_str() == Some("scratch");
+@@ -265,0 +266,1 @@
++    let prompt = format!("You are a read-only helper in Forge (started by the owner's orchestrator or a team lead), working in the repository {repo}. Do not edit, commit or build anything{}. Find out the following and answer concretely, with file paths and evidence:\n\n{task}\n\nEnd with a short summary of what you found.", if scratch { " outside this throwaway copy" } else { "" });
+@@ -266,0 +267,1 @@
++    let id = orchestrator::start_delegate(jobs, caller.thread.as_deref(), &repo, &format!("Helper: {title}"), prompt, args["model"].as_str().filter(|m| !m.is_empty()), scratch).map_err(|e| format!("{e:#}"))?;
+@@ -267,0 +268,1 @@
++    Ok(json!({ "delegate": id, "note": "It runs read-only; its result comes back to this chat as a delegate message. task_status shows progress." }))
+@@ -268,0 +269,1 @@
++}
+@@ -271,0 +272,1 @@
++fn own_delegate(caller: &Caller, id: &str) -> Result<(), String> {
+@@ -272,0 +273,1 @@
++    let mine = match &caller.lead_repo {
+@@ -273,0 +274,1 @@
++        Some(repo) => crate::team::load(repo).is_some_and(|t| t.chat_delegates.iter().any(|d| d == id)),
+@@ -274,0 +275,1 @@
++        None => caller.thread.as_deref().and_then(orchestrator::load_thread).is_some_and(|t| t.delegates.iter().any(|d| d == id)),
+@@ -275,0 +276,1 @@
++    };
+@@ -276,0 +277,1 @@
++    if mine { Ok(()) } else { Err(format!("{id} is not a helper this chat started")) }
+@@ -277,0 +278,1 @@
++}
+@@ -305,0 +306,1 @@
++pub async fn mark_open_proposals(jobs: &SharedJobs, v: &mut Value) {
+@@ -306,0 +307,1 @@
++    let Some(messages) = v["messages"].as_array_mut() else { return };
+@@ -307,0 +308,1 @@
++    for card in messages.iter_mut().flat_map(|m| m["cards"].as_array_mut().into_iter().flatten()) {
+@@ -308,0 +309,1 @@
++        if card["kind"] != "proposal" || (card["state"] != "open" && card["state"] != "stale") {
+@@ -309,0 +310,1 @@
++            continue;
+@@ -310,0 +311,1 @@
++        }
+@@ -311,0 +312,1 @@
++        let Some(resolved) = card["path"].as_str().and_then(|p| resolve_path(p).ok()) else { continue };
+@@ -312,0 +313,1 @@
++        let Ok(kind) = proposal_target(&resolved) else { continue };
+@@ -313,0 +314,1 @@
++        let keys: Vec<String> = card["patch"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
+@@ -314,0 +315,1 @@
++        let Ok(current) = current_value(jobs, &resolved, kind).await else { continue };
+@@ -315,0 +316,1 @@
++        card["current"] = Value::Object(keys.iter().map(|k| (k.clone(), current.get(k).cloned().unwrap_or(Value::Null))).collect());
+@@ -316,0 +317,1 @@
++        if card["state"] == "open" {
+@@ -317,0 +318,1 @@
++            card["stale"] = json!(card["base_hash"].as_str() != Some(base_hash(&current, &keys).as_str()));
+@@ -318,0 +319,1 @@
++        }
+@@ -319,0 +320,1 @@
++    }
+@@ -320,0 +321,1 @@
++}
+@@ -455,0 +456,1 @@
++pub fn check_request(caller: &Caller, method: &str, matched: Option<&str>, body: &Value) -> Result<(), String> {
+@@ -456,0 +457,1 @@
++    let Some(matched) = matched else { return Err("not an API route".into()) };
+@@ -457,0 +458,1 @@
++    if method != "GET" && !caller.owner_turn {
+@@ -458,0 +459,1 @@
++        return Err("writes need a turn the owner started".into());
+@@ -459,0 +460,1 @@
++    }
+@@ -460,0 +461,1 @@
++    allowed(method, matched, body)
+@@ -461,0 +462,1 @@
++}
+--- a/src/jobs.rs
++++ b/src/jobs.rs
+@@ -238,0 +239,1 @@
++pub fn stopped() -> bool {
+@@ -239,0 +240,1 @@
++    stopped_file().exists()
+@@ -240,0 +241,1 @@
++}
+@@ -242,0 +243,1 @@
++pub fn set_stopped(on: bool) -> Result<()> {
+@@ -243,0 +244,1 @@
++    if on {
+@@ -244,0 +245,1 @@
++        write_json(&stopped_file(), &json!({ "at": now_secs() }))
+@@ -245,0 +246,1 @@
++    } else {
+@@ -246,0 +247,1 @@
++        match std::fs::remove_file(stopped_file()) {
+@@ -247,0 +248,1 @@
++            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+@@ -248,0 +249,1 @@
++            _ => Ok(()),
+@@ -249,0 +250,1 @@
++        }
+@@ -250,0 +251,1 @@
++    }
+@@ -251,0 +252,1 @@
++}
+@@ -339,0 +340,1 @@
++    pub fn load() -> SharedJobs {
+@@ -340,0 +341,1 @@
++        let jobs = Jobs::default();
+@@ -341,0 +342,1 @@
++        let mut never_started = vec![];
+@@ -342,0 +343,1 @@
++        if let Ok(entries) = std::fs::read_dir(jobs_dir()) {
+@@ -343,0 +344,1 @@
++            for entry in entries.flatten() {
+@@ -344,0 +345,1 @@
++                if let Ok(mut job) = read_json(&entry.path()).and_then(|v| serde_json::from_value::<Job>(v).map_err(Into::into)) {
+@@ -345,0 +346,1 @@
++                    if job.status == Status::Running && job.pid.is_none() && log_path(&job.id, "out").exists() {
+@@ -346,0 +347,1 @@
++                        // forge died between starting the agent and saving its pid: find it by the log it writes to.
+@@ -347,0 +348,1 @@
++                        job.pid = pid_writing_to(&log_path(&job.id, "out"));
+@@ -348,0 +349,1 @@
++                    }
+@@ -349,0 +350,1 @@
++                    if job.status == Status::Running && job.pid.is_none() && !log_path(&job.id, "out").exists() {
+@@ -350,0 +351,1 @@
++                        // forge died while it set this job up: not the agent's failure (a team redoes it, no try spent).
+@@ -351,0 +352,1 @@
++                        let _ = std::fs::remove_file(token_file(&job.id));
+@@ -352,0 +353,1 @@
++                        job.status = Status::Cancelled;
+@@ -353,0 +354,1 @@
++                        job.ended = Some(now_secs());
+@@ -354,0 +355,1 @@
++                        job.lines.push("[forge-app restarted before this job's agent started]".into());
+@@ -355,0 +356,1 @@
++                        never_started.push(job.id.clone());
+@@ -356,0 +357,1 @@
++                    } else if job.status == Status::Running && !job.pid.is_some_and(pid_alive) && !log_path(&job.id, "out").exists() {
+@@ -357,0 +358,1 @@
++                        job.status = Status::Failed;
+@@ -358,0 +359,1 @@
++                        job.lines.push("[forge-app restarted while this job was running]".into());
+@@ -359,0 +360,1 @@
++                    }
+@@ -360,0 +361,1 @@
++                    jobs.jobs.lock().unwrap().insert(job.id.clone(), job);
+@@ -361,0 +362,1 @@
++                }
+@@ -362,0 +363,1 @@
++            }
+@@ -363,0 +364,1 @@
++        }
+@@ -364,0 +365,1 @@
++        let jobs = Arc::new(jobs);
+@@ -365,0 +366,1 @@
++        for id in &never_started {
+@@ -366,0 +367,1 @@
++            jobs.persist(id);
+@@ -367,0 +368,1 @@
++        }
+@@ -368,0 +369,1 @@
++        crate::team::spare_cancelled(&never_started);
+@@ -371,0 +372,1 @@
++        let resume: Vec<Job> = jobs.jobs.lock().unwrap().values().filter(|j| j.status == Status::Running || (j.status == Status::Cancelled && j.pid.is_some() && log_path(&j.id, "out").exists())).cloned().collect();
+@@ -531,0 +532,1 @@
++    pub fn cancel(&self, id: &str) -> Result<()> {
+@@ -532,0 +533,1 @@
++        let pid = {
+@@ -533,0 +534,1 @@
++            let mut all = self.jobs.lock().unwrap();
+@@ -534,0 +535,1 @@
++            let Some(j) = all.get_mut(id).filter(|j| j.status == Status::Running) else { bail!("job {id} is not running") };
+@@ -535,0 +536,1 @@
++            j.status = Status::Cancelled;
+@@ -536,0 +537,1 @@
++            if j.pid.is_none() {
+@@ -537,0 +538,1 @@
++                j.ended = Some(now_secs());
+@@ -538,0 +539,1 @@
++            }
+@@ -539,0 +540,1 @@
++            j.pid
+@@ -540,0 +541,1 @@
++        };
+@@ -541,0 +542,1 @@
++        if let Some(pid) = pid {
+@@ -542,0 +543,1 @@
++            unsafe_kill_group(pid);
+@@ -543,0 +544,1 @@
++        }
+@@ -544,0 +545,1 @@
++        self.persist(id);
+@@ -545,0 +546,1 @@
++        Ok(())
+@@ -546,0 +547,1 @@
++    }
+@@ -629,0 +630,1 @@
++        if stopped() && !spec.owner_turn {
+@@ -630,0 +631,1 @@
++            bail!("{STOPPED}: no new agents start until the owner presses Start again");
+@@ -631,0 +632,1 @@
++        }
+@@ -725,0 +726,1 @@
++            if me.job(&id).is_none_or(|j| j.status != Status::Running) {
+@@ -726,0 +727,1 @@
++                let _ = std::fs::remove_file(token_file(&id));
+@@ -727,0 +728,1 @@
++                return;
+@@ -728,0 +729,1 @@
++            }
+@@ -729,0 +730,1 @@
++            if stopped() && !spec.owner_turn {
+@@ -730,0 +731,1 @@
++                let _ = std::fs::remove_file(token_file(&id));
+@@ -731,0 +732,1 @@
++                crate::team::spare_cancelled(std::slice::from_ref(&id));
+@@ -732,0 +733,1 @@
++                if me.cancel(&id).is_ok() {
+@@ -733,0 +734,1 @@
++                    me.log(&id, format!("✗ {STOPPED} before this agent started"));
+@@ -734,0 +735,1 @@
++                    me.persist(&id);
+@@ -735,0 +736,1 @@
++                }
+@@ -736,0 +737,1 @@
++                return;
+@@ -737,0 +738,1 @@
++            }
+@@ -766,0 +767,1 @@
++        let launched = {
+@@ -767,0 +768,1 @@
++            let mut all = self.jobs.lock().unwrap();
+@@ -768,0 +769,1 @@
++            match all.get_mut(id).filter(|j| j.status == Status::Running) {
+@@ -769,0 +770,1 @@
++                Some(j) => {
+@@ -770,0 +771,1 @@
++                    j.pid = pid;
+@@ -771,0 +772,1 @@
++                    j.agent = agent;
+@@ -772,0 +773,1 @@
++                    j.pre_lines = j.lines.len();
+@@ -773,0 +774,1 @@
++                    if let Some(pid) = pid {
+@@ -774,0 +775,1 @@
++                        self.pids.lock().unwrap().insert(id.to_string(), pid);
+@@ -775,0 +776,1 @@
++                    }
+@@ -776,0 +777,1 @@
++                    true
+@@ -777,0 +778,1 @@
++                }
+@@ -778,0 +779,1 @@
++                None => false,
+@@ -779,0 +780,1 @@
++            }
+@@ -780,0 +781,1 @@
++        };
+@@ -781,0 +782,1 @@
++        if !launched {
+@@ -782,0 +783,1 @@
++            if let Some(pid) = pid {
+@@ -783,0 +784,1 @@
++                unsafe_kill_group(pid);
+@@ -784,0 +785,1 @@
++            }
+@@ -785,0 +786,1 @@
++            self.log(id, "✗ stopped before this agent started");
+@@ -942,0 +943,1 @@
++    pub fn merge(&self, id: &str, force: bool, owner: bool) -> Result<String> {
+@@ -943,0 +944,1 @@
++        let repo_lock = {
+@@ -944,0 +945,1 @@
++            let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+@@ -945,0 +946,1 @@
++            MERGE_LOCKS.lock().unwrap().entry(job.repo).or_default().clone()
+@@ -946,0 +947,1 @@
++        };
+@@ -947,0 +948,1 @@
++        // One merge at a time per repository: the team loop and the owner's buttons share the main checkout.
+@@ -948,0 +949,1 @@
++        let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
+@@ -949,0 +950,1 @@
++        let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+@@ -950,0 +951,1 @@
++        let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
+@@ -951,0 +952,1 @@
++        // Its HEAD would be half-done work, and the cleanup after the merge would kill that job.
+@@ -952,0 +953,1 @@
++        if let Some(busy) = self.busy_in(&job) {
+@@ -953,0 +954,1 @@
++            bail!("{MERGE_WAIT}: {busy} is still working in this task's checkout");
+@@ -954,0 +955,1 @@
++        }
+@@ -955,0 +956,1 @@
++        if job.review.as_deref().is_some_and(|r| r.starts_with("merged")) {
+@@ -956,0 +957,1 @@
++            // Forge may have died while cleaning up after it: finish that.
+@@ -957,0 +958,1 @@
++            remove_worktree(&job.repo, &worktree, &branch, false);
+@@ -958,0 +959,1 @@
++            drop_task_ref(Path::new(&job.repo), id);
+@@ -959,0 +960,1 @@
++            bail!("this task is already merged");
+@@ -960,0 +961,1 @@
++        }
+@@ -961,0 +962,1 @@
++        // A merge queued before Stop everything waits; the owner's own Approve or override still runs.
+@@ -962,0 +963,1 @@
++        if !owner && stopped() {
+@@ -963,0 +964,1 @@
++            bail!("{STOPPED}: this merge waits until the owner starts again");
+@@ -964,0 +965,1 @@
++        }
+@@ -965,0 +966,1 @@
++        let repo = Path::new(&job.repo);
+@@ -966,0 +967,1 @@
++        if let Some(why) = checkout_busy(repo) {
+@@ -967,0 +968,1 @@
++            bail!("{MERGE_WAIT}: {why}");
+@@ -968,0 +969,1 @@
++        }
+@@ -969,0 +970,1 @@
++        let wt = Path::new(&worktree);
+@@ -970,0 +971,1 @@
++        if git_task_text(wt, repo, &["status", "--porcelain"]).is_none_or(|s| !s.is_empty()) {
+@@ -971,0 +972,1 @@
++            bail!("the agent left uncommitted changes in its worktree (or its status could not be read); send it back and ask it to commit");
+@@ -972,0 +973,1 @@
++        }
+@@ -973,0 +974,1 @@
++        let sha = fetch_task(repo, wt, id)?;
+@@ -974,0 +975,1 @@
++        // Worktrees from before own clones never recorded the commit; forge still verifies them itself below.
+@@ -975,0 +976,1 @@
++        if job.team && !force && job.verified_sha.is_none() && !legacy_worktree(repo, wt) {
+@@ -976,0 +977,1 @@
++            bail!("forge has no record of which commit the verifier checked; send the task back to verify it again");
+@@ -977,0 +978,1 @@
++        }
+@@ -978,0 +979,1 @@
++        if let Some(verified) = job.verified_sha.as_deref().filter(|_| !force) {
+@@ -979,0 +980,1 @@
++            if verified != sha {
+@@ -980,0 +981,1 @@
++                bail!("the branch is not the commit the verifier passed ({} now, {} verified): the worker changed it after the verdict", &sha[..sha.len().min(10)], &verified[..verified.len().min(10)]);
+@@ -981,0 +982,1 @@
++            }
+@@ -982,0 +983,1 @@
++        }
+@@ -983,0 +984,1 @@
++        let target = crate::store::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+@@ -984,0 +985,1 @@
++        // Forge died between `git merge` and recording it: record it now instead of judging (and rejecting) it again.
+@@ -985,0 +986,1 @@
++        if merged_into_head(repo, &sha) {
+@@ -986,0 +987,1 @@
++            self.update(id, |j| j.review = Some("merged".into()));
+@@ -987,0 +988,1 @@
++            self.persist(id);
+@@ -988,0 +989,1 @@
++            remove_worktree(&job.repo, &worktree, &branch, false);
+@@ -989,0 +990,1 @@
++            drop_task_ref(repo, id);
+@@ -990,0 +991,1 @@
++            return Ok(format!("{branch} was already merged into {target}"));
+@@ -991,0 +992,1 @@
++        }
+@@ -992,0 +993,1 @@
++        if crate::store::git(repo, &["rev-list", "--count", &format!("HEAD..{sha}")]).unwrap_or_default() == "0" {
+@@ -993,0 +994,1 @@
++            bail!("{branch} has no commits that {target} does not already have");
+@@ -994,0 +995,1 @@
++        }
+@@ -995,0 +996,1 @@
++        if !force {
+@@ -996,0 +997,1 @@
++            self.verify_and_gate(&job, &sha)?;
+@@ -997,0 +998,1 @@
++        }
+@@ -998,0 +999,1 @@
++        // Again: forge's own verification takes minutes, and the owner may have started something meanwhile.
+@@ -999,0 +1000,1 @@
++        if let Some(why) = checkout_busy(repo) {
+@@ -1000,0 +1001,1 @@
++            bail!("{MERGE_WAIT}: {why}");
+@@ -1001,0 +1002,1 @@
++        }
+@@ -1002,0 +1003,1 @@
++        let subject = crate::store::git(repo, &["log", "-1", "--format=%s", &sha]).filter(|s| !s.is_empty()).unwrap_or_else(|| job.title.clone());
+@@ -1003,0 +1004,1 @@
++        // A file the task adds must never replace the owner's git-ignored file at that path (a local database,
+@@ -1004,0 +1005,1 @@
++        // .env.local): git's merge overwrites ignored files, and its --no-overwrite-ignore does nothing under ort (git
+@@ -1005,0 +1006,1 @@
++        // 2.56). Untracked, not ignored files git refuses by itself.
+@@ -1006,0 +1007,1 @@
++        let added = std::process::Command::new("git").args(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", &sha]).current_dir(repo).output()?;
+@@ -1007,0 +1008,1 @@
++        if !added.status.success() {
+@@ -1008,0 +1009,1 @@
++            bail!("could not list the files {branch} adds: {}", String::from_utf8_lossy(&added.stderr).trim());
+@@ -1009,0 +1010,1 @@
++        }
+@@ -1010,0 +1011,1 @@
++        let added = String::from_utf8_lossy(&added.stdout).into_owned();
+@@ -1011,0 +1012,1 @@
++        let clash: Vec<&str> = added.split('\0').filter(|p| !p.is_empty() && repo.join(p).symlink_metadata().is_ok()).collect();
+@@ -1012,0 +1013,1 @@
++        if !clash.is_empty() {
+@@ -1013,0 +1014,1 @@
++            bail!("merging {branch} into {target} failed, nothing changed: the task commits {}, where the owner's checkout already has a file git ignores (kept as it is); the task must not commit it", clash.join(", "));
+@@ -1014,0 +1015,1 @@
++        }
+@@ -1015,0 +1016,1 @@
++        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-m", &format!("Merge {branch}: {subject}"), &sha]).current_dir(repo).output()?;
+@@ -1016,0 +1017,1 @@
++        if !out.status.success() {
+@@ -1017,0 +1018,1 @@
++            // Only forge's own merge: there was no merge in progress before it (checkout_busy).
+@@ -1018,0 +1019,1 @@
++            if crate::store::git(repo, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some() {
+@@ -1019,0 +1020,1 @@
++                let _ = std::process::Command::new("git").args(["merge", "--abort"]).current_dir(repo).status();
+@@ -1020,0 +1021,1 @@
++            }
+@@ -1021,0 +1022,1 @@
++            bail!("merging {branch} into {target} failed, nothing changed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+@@ -1022,0 +1023,1 @@
++        }
+@@ -1023,0 +1024,1 @@
++        // Recorded before the cleanup (seconds: teardown hook), so a crash in between cannot make it look unmerged.
+@@ -1024,0 +1025,1 @@
++        self.update(id, |j| j.review = Some(if force { "merged by owner override".into() } else { "merged".into() }));
+@@ -1025,0 +1026,1 @@
++        self.persist(id);
+@@ -1026,0 +1027,1 @@
++        remove_worktree(&job.repo, &worktree, &branch, false);
+@@ -1027,0 +1028,1 @@
++        drop_task_ref(repo, id);
+@@ -1028,0 +1029,1 @@
++        Ok(format!("merged {branch} into {target}"))
+@@ -1029,0 +1030,1 @@
++    }
+@@ -1034,0 +1035,1 @@
++    fn verify_and_gate(&self, job: &Job, sha: &str) -> Result<()> {
+@@ -1035,0 +1036,1 @@
++        let repo = Path::new(&job.repo);
+@@ -1036,0 +1037,1 @@
++        let dir = merge_dir(repo, &job.id);
+@@ -1037,0 +1038,1 @@
++        // A verify from before a forge restart (its CLI outlives forge) must not keep running beside this one.
+@@ -1038,0 +1039,1 @@
++        stop_processes_in(&dir);
+@@ -1039,0 +1040,1 @@
++        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
+@@ -1040,0 +1041,1 @@
++        let _ = std::fs::remove_dir_all(&dir);
+@@ -1041,0 +1042,1 @@
++        std::fs::create_dir_all(dir.parent().unwrap())?;
+@@ -1042,0 +1043,1 @@
++        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach"]).arg(&dir).arg(sha).current_dir(repo).output()?;
+@@ -1043,0 +1044,1 @@
++        if !out.status.success() {
+@@ -1044,0 +1045,1 @@
++            bail!("could not make forge's verification checkout: {}", String::from_utf8_lossy(&out.stderr).trim());
+@@ -1045,0 +1046,1 @@
++        }
+@@ -1046,0 +1047,1 @@
++        let ws = Workspace { cwd: dir.to_string_lossy().into_owned(), worktree: Some(dir.to_string_lossy().into_owned()), branch: None, base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
+@@ -1047,0 +1048,1 @@
++        let result = (|| -> Result<()> {
+@@ -1048,0 +1049,1 @@
++            fill_checkout(repo, &dir, &ws, &|_| {})?;
+@@ -1049,0 +1050,1 @@
++            let merge_base = crate::store::git(repo, &["merge-base", "HEAD", sha]).unwrap_or_else(|| sha.to_string());
+@@ -1050,0 +1051,1 @@
++            let mut env = agent_env_for(&job.repo, &ws, &job.kind);
+@@ -1051,0 +1052,1 @@
++            env.retain(|(k, _)| k != "FORGE_RUNS_ROOT" && k != "FORGE_BASE");
+@@ -1052,0 +1053,1 @@
++            env.extend([("FORGE_RUNS_ROOT".to_string(), job.repo.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
+@@ -1053,0 +1054,1 @@
++            env.extend(wrap_env()?);
+@@ -1054,0 +1055,1 @@
++            let (prog, cli) = forge_cli();
+@@ -1055,0 +1056,1 @@
++            let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output();
+@@ -1056,0 +1057,1 @@
++            let verify = run(&["verify", "--changed"])?;
+@@ -1057,0 +1058,1 @@
++            if !verify.status.success() {
+@@ -1058,0 +1059,1 @@
++                let tail = String::from_utf8_lossy(&verify.stdout).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+@@ -1059,0 +1060,1 @@
++                bail!("forge verified the work itself and it failed:\n{tail}");
+@@ -1060,0 +1061,1 @@
++            }
+@@ -1061,0 +1062,1 @@
++            let out = run(&["gate", "--merge"])?;
+@@ -1062,0 +1063,1 @@
++            if !out.status.success() {
+@@ -1063,0 +1064,1 @@
++                let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
+@@ -1064,0 +1065,1 @@
++                let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
+@@ -1065,0 +1066,1 @@
++                bail!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n"));
+@@ -1066,0 +1067,1 @@
++            }
+@@ -1067,0 +1068,1 @@
++            Ok(())
+@@ -1068,0 +1069,1 @@
++        })();
+@@ -1069,0 +1070,1 @@
++        if let Some(cmd) = worktree_hook(repo, "teardown") {
+@@ -1070,0 +1071,1 @@
++            let _ = run_hook(&cmd, &dir, &ws, repo);
+@@ -1071,0 +1072,1 @@
++        }
+@@ -1072,0 +1073,1 @@
++        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
+@@ -1073,0 +1074,1 @@
++        let _ = std::fs::remove_dir_all(&dir);
+@@ -1074,0 +1075,1 @@
++        result
+@@ -1075,0 +1076,1 @@
++    }
+@@ -1077,0 +1078,1 @@
++    pub fn discard(&self, id: &str) -> Result<()> {
+@@ -1078,0 +1079,1 @@
++        let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+@@ -1079,0 +1080,1 @@
++        if let (Some(worktree), Some(branch)) = (&job.worktree, &job.branch) {
+@@ -1080,0 +1081,1 @@
++            if let Some(busy) = self.busy_in(&job) {
+@@ -1081,0 +1082,1 @@
++                bail!("{busy} is still working in this task's checkout: stop it or wait for it first");
+@@ -1082,0 +1083,1 @@
++            }
+@@ -1083,0 +1084,1 @@
++            // The clone holds the only copy of the worker's commits: keep its HEAD (`git log refs/forge/kept/<job>`)
+@@ -1084,0 +1085,1 @@
++            // and its branches (`refs/forge/kept/<job>-heads/*`; not its stashes), unless a branch other than the task's
+@@ -1085,0 +1086,1 @@
++            // own (a legacy worktree's, deleted below) already has them. Never deleted automatically; if they cannot be
+@@ -1086,0 +1087,1 @@
++            // kept, the checkout is not removed either.
+@@ -1087,0 +1088,1 @@
++            let (repo, kept) = (Path::new(&job.repo), format!("refs/forge/kept/{id}"));
+@@ -1088,0 +1089,1 @@
++            if Path::new(worktree).is_dir() {
+@@ -1089,0 +1090,1 @@
++                fetch_refs(repo, Path::new(worktree), &[format!("+HEAD:{kept}"), format!("+refs/heads/*:{kept}-heads/*")]).map_err(|e| anyhow!("could not keep this task's commits, so its checkout {worktree} was left in place: {e:#}"))?;
+@@ -1090,0 +1091,1 @@
++                let refs = crate::store::git(repo, &["for-each-ref", "--format=%(refname)", &kept, &format!("{kept}-heads/")]).unwrap_or_default();
+@@ -1091,0 +1092,1 @@
++                for r in refs.lines() {
+@@ -1092,0 +1093,1 @@
++                    if crate::store::git(repo, &["rev-list", "-n1", r, "--not", &format!("--exclude={branch}"), "--branches"]).is_some_and(|s| s.is_empty()) {
+@@ -1093,0 +1094,1 @@
++                        let _ = std::process::Command::new("git").args(["update-ref", "-d", r]).current_dir(repo).output();
+@@ -1094,0 +1095,1 @@
++                    }
+@@ -1095,0 +1096,1 @@
++                }
+@@ -1096,0 +1097,1 @@
++            }
+@@ -1097,0 +1098,1 @@
++            remove_worktree(&job.repo, worktree, branch, true);
+@@ -1098,0 +1099,1 @@
++        }
+@@ -1099,0 +1100,1 @@
++        self.update(id, |j| j.review = Some("discarded".into()));
+@@ -1100,0 +1101,1 @@
++        self.persist(id);
+@@ -1101,0 +1102,1 @@
++        Ok(())
+@@ -1102,0 +1103,1 @@
++    }
+@@ -1199,0 +1200,1 @@
++pub fn legacy_worktree(repo: &Path, wt: &Path) -> bool {
+@@ -1200,0 +1201,1 @@
++    let Ok(wt) = wt.canonicalize() else { return false };
+@@ -1201,0 +1202,1 @@
++    let Ok(entries) = std::fs::read_dir(repo.join(".git/worktrees")) else { return false };
+@@ -1202,0 +1203,1 @@
++    entries.flatten().any(|e| {
+@@ -1203,0 +1204,1 @@
++        std::fs::read_to_string(e.path().join("gitdir")).is_ok_and(|g| Path::new(g.trim()).parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == wt))
+@@ -1204,0 +1205,1 @@
++    })
+@@ -1205,0 +1206,1 @@
++}
+@@ -1221,0 +1222,1 @@
++pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> crate::sandbox::Fence {
+@@ -1222,0 +1223,1 @@
++    let root = Path::new(repo);
+@@ -1223,0 +1224,1 @@
++    // Agents keep their own run records in their checkout (FORGE_RUNS_ROOT). Forge's merge trusts only the runs it
+@@ -1224,0 +1225,1 @@
++    // makes itself in its merge checkout, right before the gate (Jobs::verify_and_gate).
+@@ -1225,0 +1226,1 @@
++    let mut f = crate::sandbox::Fence { agent: true, host_ports: crate::sandbox::allowed_ports(&app_settings()), ..Default::default() };
+@@ -1226,0 +1227,1 @@
++    if kind == "orchestrator" {
+@@ -1227,0 +1228,1 @@
++        let repos: Vec<PathBuf> = crate::store::list_repos().into_iter().map(PathBuf::from).collect();
+@@ -1228,0 +1229,1 @@
++        f.mask = repos.iter().flat_map(|r| crate::sandbox::env_files(r)).collect();
+@@ -1229,0 +1230,1 @@
++        f.read = repos;
+@@ -1230,0 +1231,1 @@
++        f.write = vec![PathBuf::from(&ws.cwd)];
+@@ -1231,0 +1232,1 @@
++    } else if read_only {
+@@ -1232,0 +1233,1 @@
++        f.overlay = vec![PathBuf::from(&ws.cwd)];
+@@ -1233,0 +1234,1 @@
++        // A verifier keeps them: its `forge verify` and tests run inside this fence and start dev servers that need them.
+@@ -1234,0 +1235,1 @@
++        if kind != "verify-agent" {
+@@ -1235,0 +1236,1 @@
++            let cwd = Path::new(&ws.cwd);
+@@ -1236,0 +1237,1 @@
++            // A task checkout's git config is the worker's (fsmonitor, filters): git there runs fenced.
+@@ -1237,0 +1238,1 @@
++            f.mask = match ws.worktree {
+@@ -1238,0 +1239,1 @@
++                Some(_) => crate::sandbox::env_paths(cwd, &git_task_text(cwd, root, &crate::sandbox::ENV_FILES_GIT).unwrap_or_default()),
+@@ -1239,0 +1240,1 @@
++                None => crate::sandbox::env_files(cwd),
+@@ -1240,0 +1241,1 @@
++            };
+@@ -1241,0 +1242,1 @@
++        }
+@@ -1242,0 +1243,1 @@
++        if ws.worktree.is_some() {
+@@ -1243,0 +1244,1 @@
++            f.read.push(root.join(".git"));
+@@ -1244,0 +1245,1 @@
++        }
+@@ -1245,0 +1246,1 @@
++    } else if let Some(wt) = ws.worktree.as_ref().filter(|w| legacy_worktree(root, Path::new(w))) {
+@@ -1246,0 +1247,1 @@
++        // A git worktree commits into the main repository's .git, so it stays writable, except what would let a worker
+@@ -1247,0 +1248,1 @@
++        // run code outside the fence (config, hooks) or move another branch than its own (refs, HEAD, packed-refs).
+@@ -1248,0 +1249,1 @@
++        let git = root.join(".git");
+@@ -1249,0 +1250,1 @@
++        f.write = vec![PathBuf::from(wt), git.clone()];
+@@ -1250,0 +1251,1 @@
++        f.lock = legacy_locks(root);
+@@ -1251,0 +1252,1 @@
++        f.unlock = vec![git.join("refs/heads/forge")];
+@@ -1252,0 +1253,1 @@
++    } else if let Some(wt) = &ws.worktree {
+@@ -1253,0 +1254,1 @@
++        // An own clone: it writes only itself and reads the main repository's objects through git's alternates.
+@@ -1254,0 +1255,1 @@
++        f.write = vec![PathBuf::from(wt)];
+@@ -1255,0 +1256,1 @@
++        f.read = vec![root.join(".git")];
+@@ -1256,0 +1257,1 @@
++    } else {
+@@ -1257,0 +1258,1 @@
++        // In place (the owner's isolation setting): the repository is the agent's, but not what makes the owner's own
+@@ -1258,0 +1259,1 @@
++        // git run programs.
+@@ -1259,0 +1260,1 @@
++        f.write = vec![root.to_path_buf()];
+@@ -1260,0 +1261,1 @@
++        f.lock = vec![root.join(".git/config"), root.join(".git/hooks")];
+@@ -1261,0 +1262,1 @@
++    }
+@@ -1262,0 +1263,1 @@
++    f
+@@ -1263,0 +1264,1 @@
++}
+@@ -1266,0 +1267,1 @@
++fn use_fence() -> std::result::Result<bool, String> {
+@@ -1267,0 +1268,1 @@
++    match crate::sandbox::available() {
+@@ -1268,0 +1269,1 @@
++        Ok(()) => Ok(true),
+@@ -1269,0 +1270,1 @@
++        Err(_) if app_settings()["allowUnfenced"] == true => Ok(false),
+@@ -1270,0 +1271,1 @@
++        Err(why) => Err(format!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings (agents can then read your keys and reach the app's API)")),
+@@ -1271,0 +1272,1 @@
++    }
+@@ -1272,0 +1273,1 @@
++}
+@@ -1277,0 +1278,1 @@
++fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>, cwd: &str, f: &crate::sandbox::Fence, relay: bool) -> std::result::Result<(String, Vec<String>, Vec<(String, String)>, bool), String> {
+@@ -1278,0 +1279,1 @@
++    if !use_fence()? {
+@@ -1279,0 +1280,1 @@
++        return Ok((program, args, env, false));
+@@ -1280,0 +1281,1 @@
++    }
+@@ -1281,0 +1282,1 @@
++    // The test forge's scripted agents need no login, and its throwaway FORGE_HOME gets no copy of the owner's.
+@@ -1282,0 +1283,1 @@
++    if f.agent && !crate::runtime::test_runtime() {
+@@ -1283,0 +1284,1 @@
++        crate::sandbox::agent_login_dir(&f.job);
+@@ -1284,0 +1285,1 @@
++        crate::sandbox::sync_claude_login();
+@@ -1285,0 +1286,1 @@
++    }
+@@ -1286,0 +1287,1 @@
++    let (prog, wrapped) = crate::sandbox::wrap(&program, &args, &env, Path::new(cwd), f);
+@@ -1287,0 +1288,1 @@
++    if !relay {
+@@ -1288,0 +1289,1 @@
++        return Ok((prog, wrapped, vec![], true));
+@@ -1289,0 +1290,1 @@
++    }
+@@ -1290,0 +1291,1 @@
++    let me = self_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
+@@ -1291,0 +1292,1 @@
++    Ok((me.to_string_lossy().into_owned(), [vec!["relay".to_string(), "--".into(), prog], wrapped].concat(), vec![], true))
+@@ -1292,0 +1293,1 @@
++}
+@@ -1306,0 +1307,1 @@
++fn self_exe() -> std::io::Result<PathBuf> {
+@@ -1307,0 +1308,1 @@
++    std::env::current_exe().map(live_exe)
+@@ -1308,0 +1309,1 @@
++}
+@@ -1310,0 +1311,1 @@
++fn live_exe(exe: PathBuf) -> PathBuf {
+@@ -1311,0 +1312,1 @@
++    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from) {
+@@ -1312,0 +1313,1 @@
++        Some(rebuilt) if rebuilt.exists() => rebuilt,
+@@ -1313,0 +1314,1 @@
++        _ => exe,
+@@ -1314,0 +1315,1 @@
++    }
+@@ -1315,0 +1316,1 @@
++}
+@@ -1320,0 +1321,1 @@
++fn merge_cli_env(own: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+@@ -1321,0 +1322,1 @@
++    const KEEP: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH"];
+@@ -1322,0 +1323,1 @@
++    own.filter(|(k, _)| KEEP.contains(&k.as_str()) || k.starts_with("FORGE_")).collect()
+@@ -1323,0 +1324,1 @@
++}
+@@ -1603,0 +1604,1 @@
++pub fn fetch_task(repo: &Path, clone: &Path, job: &str) -> Result<String> {
+@@ -1604,0 +1605,1 @@
++    fetch_head(repo, clone, &format!("refs/forge/tasks/{job}"))
+@@ -1605,0 +1606,1 @@
++}
+@@ -1625,0 +1626,1 @@
++fn checkout_busy(repo: &Path) -> Option<String> {
+@@ -1626,0 +1627,1 @@
++    let name = repo.display();
+@@ -1627,0 +1628,1 @@
++    let Some(git_dir) = crate::store::git(repo, &["rev-parse", "--absolute-git-dir"]) else { return Some(format!("forge could not read the git state of {name}")) };
+@@ -1628,0 +1629,1 @@
++    if let Some(op) = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"].iter().find(|f| Path::new(&git_dir).join(f).exists()) {
+@@ -1629,0 +1630,1 @@
++        return Some(format!("{name} is in the middle of a git operation ({op}); finish or abort it, and forge merges after"));
+@@ -1630,0 +1631,1 @@
++    }
+@@ -1631,0 +1632,1 @@
++    if crate::store::git(repo, &["symbolic-ref", "-q", "HEAD"]).is_none() {
+@@ -1632,0 +1633,1 @@
++        return Some(format!("{name} has no branch checked out (detached HEAD); check out the branch forge merges into"));
+@@ -1633,0 +1634,1 @@
++    }
+@@ -1634,0 +1635,1 @@
++    if crate::store::git(repo, &["-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=no"]).is_none_or(|s| !s.is_empty()) {
+@@ -1635,0 +1636,1 @@
++        return Some(format!("{name} has uncommitted changes; commit or stash them, and forge merges when the checkout is clean"));
+@@ -1636,0 +1637,1 @@
++    }
+@@ -1637,0 +1638,1 @@
++    None
+@@ -1638,0 +1639,1 @@
++}
+@@ -1644,0 +1645,1 @@
++    let legacy = legacy_worktree(root, Path::new(worktree));
+@@ -1645,0 +1646,1 @@
++    for r in [format!("refs/forge/tasks/{job}"), format!("refs/forge/bases/{job}")] {
+@@ -1646,0 +1647,1 @@
++        let _ = std::process::Command::new("git").args(["update-ref", "-d", &r]).current_dir(root).output();
+@@ -1647,0 +1648,1 @@
++    }
+@@ -1663,0 +1664,1 @@
++    if legacy {
+@@ -1664,0 +1665,1 @@
++        let _ = std::process::Command::new("git").args(["branch", if force_branch { "-D" } else { "-d" }, branch]).current_dir(root).output();
+@@ -1665,0 +1666,1 @@
++    }
+--- a/src/team.rs
++++ b/src/team.rs
+@@ -466,0 +467,1 @@
++fn unanswered(team: &Team) -> impl Iterator<Item = &Said> {
+@@ -467,0 +468,1 @@
++    let first = team.chat_total.saturating_sub(team.chat.len() as u64);
+@@ -468,0 +469,1 @@
++    team.chat.iter().skip(team.chat_answered.unwrap_or(team.chat_total).saturating_sub(first) as usize)
+@@ -469,0 +470,1 @@
++}
+@@ -472,0 +473,1 @@
++pub fn chat_due(team: &Team) -> bool {
+@@ -473,0 +474,1 @@
++    unanswered(team).any(|m| m.by == "owner" || m.by == "orchestrator")
+@@ -474,0 +475,1 @@
++}
+@@ -478,0 +479,1 @@
++fn owner_turn(team: &Team) -> bool {
+@@ -479,0 +480,1 @@
++    unanswered(team).any(|m| m.by == "owner")
+@@ -480,0 +481,1 @@
++}
+@@ -1089,0 +1090,1 @@
++fn base_ref(w: &Job) -> String {
+@@ -1090,0 +1091,1 @@
++    let base = w.base_branch.clone().unwrap_or_else(|| "main".into());
+@@ -1091,0 +1092,1 @@
++    if !w.worktree.as_deref().is_some_and(|wt| crate::jobs::legacy_worktree(Path::new(&w.repo), Path::new(wt))) { format!("refs/remotes/origin/{base}") } else { base }
+@@ -1092,0 +1093,1 @@
++}
+@@ -1095,0 +1096,1 @@
++fn refresh_base(w: &Job) -> Option<String> {
+@@ -1096,0 +1097,1 @@
++    let (wt, base) = (w.worktree.as_deref()?, w.base_branch.as_deref()?);
+@@ -1097,0 +1098,1 @@
++    let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+@@ -1098,0 +1099,1 @@
++    if !crate::jobs::legacy_worktree(Path::new(&w.repo), Path::new(wt)) {
+@@ -1099,0 +1100,1 @@
++        crate::jobs::git_task_text(Path::new(wt), Path::new(&w.repo), &["fetch", "--quiet", "--no-tags", &w.repo, &refspec])?;
+@@ -1100,0 +1101,1 @@
++        // The clone now borrows the newer base's objects too: move its pin forward, never back past what it has.
+@@ -1101,0 +1102,1 @@
++        let (repo, pin, head) = (Path::new(&w.repo), format!("refs/forge/bases/{}", Path::new(wt).file_name()?.to_string_lossy()), format!("refs/heads/{base}"));
+@@ -1102,0 +1103,1 @@
++        let forward = crate::store::git(repo, &["rev-parse", "-q", "--verify", &pin]).is_none() || crate::store::git(repo, &["merge-base", "--is-ancestor", &pin, &head]).is_some();
+@@ -1103,0 +1104,1 @@
++        if forward {
+@@ -1104,0 +1105,1 @@
++            let _ = crate::store::git(repo, &["update-ref", &pin, &head]);
+@@ -1105,0 +1106,1 @@
++        }
+@@ -1106,0 +1107,1 @@
++    }
+@@ -1107,0 +1108,1 @@
++    Some(base_ref(w))
+@@ -1108,0 +1109,1 @@
++}
+@@ -1112,0 +1113,1 @@
++fn update_branch(w: &Job) -> std::result::Result<(), String> {
+@@ -1113,0 +1114,1 @@
++    // No base to catch up with (detached HEAD, a renamed branch): verify as it is; forge's merge still checks the result.
+@@ -1114,0 +1115,1 @@
++    let (Some(wt), Some(base)) = (w.worktree.as_deref(), refresh_base(w)) else { return Ok(()) };
+@@ -1115,0 +1116,1 @@
++    let (dir, repo) = (Path::new(wt), Path::new(&w.repo));
+@@ -1116,0 +1117,1 @@
++    let git = |args: &[&str]| crate::jobs::git_task_text(dir, repo, args);
+@@ -1117,0 +1118,1 @@
++    let behind = git(&["rev-list", "--count", &format!("HEAD..{base}")]).is_some_and(|n| n != "0");
+@@ -1118,0 +1119,1 @@
++    if !behind || !git(&["status", "--porcelain"]).is_some_and(|s| s.is_empty()) {
+@@ -1119,0 +1120,1 @@
++        return Ok(());
+@@ -1120,0 +1121,1 @@
++    }
+@@ -1121,0 +1122,1 @@
++    if crate::jobs::git_task(dir, repo, &["merge", "--no-edit", &base]).is_some_and(|o| o.status.success()) {
+@@ -1122,0 +1123,1 @@
++        return Ok(());
+@@ -1123,0 +1124,1 @@
++    }
+@@ -1124,0 +1125,1 @@
++    let files = git(&["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().collect::<Vec<_>>().join(", ");
+@@ -1125,0 +1126,1 @@
++    let _ = git(&["merge", "--abort"]);
+@@ -1126,0 +1127,1 @@
++    Err(if files.is_empty() { "unknown files".into() } else { files })
+@@ -1127,0 +1128,1 @@
++}
+@@ -1283,0 +1284,1 @@
++fn helpers_due(jobs: &Jobs, team: &Team) -> bool {
+@@ -1284,0 +1285,1 @@
++    unanswered(team).any(|m| m.by == "delegate") && jobs.running_count(&team.chat_delegates) == 0
+@@ -1285,0 +1286,1 @@
++}
+@@ -1810,0 +1811,1 @@
++fn checks_passed(team: &mut Team, tid: &str, merges: &mut Vec<Merge>) {
+@@ -1811,0 +1812,1 @@
++    // Stopped: nothing merges; the verdicts stay, so the task merges once the owner starts again. The finished review
+@@ -1812,0 +1813,1 @@
++    // round is cleared so it is not judged again on every pass.
+@@ -1813,0 +1814,1 @@
++    if crate::jobs::stopped() {
+@@ -1814,0 +1815,1 @@
++        team.task_mut(tid).unwrap().round = None;
+@@ -1815,0 +1816,1 @@
++        let note = format!("waiting: {}; {tid} merges when the owner starts again", crate::jobs::STOPPED);
+@@ -1816,0 +1817,1 @@
++        if !team.events.iter().rev().take(20).any(|n| n.text == note) {
+@@ -1817,0 +1818,1 @@
++            team.event(note, None);
+@@ -1818,0 +1819,1 @@
++        }
+@@ -1819,0 +1820,1 @@
++        return;
+@@ -1820,0 +1821,1 @@
++    }
+@@ -1821,0 +1822,1 @@
++    let auto_merge = team.auto_merge;
+@@ -1822,0 +1823,1 @@
++    let task = team.task_mut(tid).unwrap();
+@@ -1823,0 +1824,1 @@
++    task.round = None;
+@@ -1824,0 +1825,1 @@
++    if auto_merge {
+@@ -1825,0 +1826,1 @@
++        task.status = TaskStatus::Merging;
+@@ -1826,0 +1827,1 @@
++        let job = task.worker_job.clone().unwrap_or_default();
+@@ -1827,0 +1828,1 @@
++        merges.push(Merge { task: tid.to_string(), job });
+@@ -1828,0 +1829,1 @@
++    } else {
+@@ -1829,0 +1830,1 @@
++        task.status = TaskStatus::Review;
+@@ -1830,0 +1831,1 @@
++        team.event(format!("{tid} passed its checks and waits for the owner's review"), None);
+@@ -1831,0 +1832,1 @@
++    }
+@@ -1832,0 +1833,1 @@
++}
+@@ -1990,0 +1991,1 @@
++fn merge(jobs: &SharedJobs, repo: &str, m: Merge) {
+@@ -1991,0 +1992,1 @@
++    let result = jobs.merge(&m.job, false, false);
+@@ -1992,0 +1993,1 @@
++    let _ = with_team(repo, |team| {
+@@ -1993,0 +1994,1 @@
++        match result {
+@@ -1994,0 +1995,1 @@
++            Ok(msg) => {
+@@ -1995,0 +1996,1 @@
++                let task = team.task_mut(&m.task).unwrap();
+@@ -1996,0 +1997,1 @@
++                task.status = TaskStatus::Done;
+@@ -1997,0 +1998,1 @@
++                task.finished = Some(now_secs());
+@@ -1998,0 +1999,1 @@
++                let attempt = worker_runs(task);
+@@ -1999,0 +2000,1 @@
++                task.verdicts.push(Verdict { at: now_secs(), by: "gate".into(), pass: true, notes: msg.clone(), job: Some(m.job.clone()), attempt });
+@@ -2000,0 +2001,1 @@
++                team.merged_since_lead += 1;
+@@ -2001,0 +2002,1 @@
++                team.event(format!("{} merged: {msg}", m.task), Some(&m.job));
+@@ -2002,0 +2003,1 @@
++            }
+@@ -2003,0 +2004,1 @@
++            // The owner merged it from the job's page while this merge waited its turn.
+@@ -2004,0 +2005,1 @@
++            Err(_) if jobs.job(&m.job).and_then(|j| j.review).is_some_and(|r| r.starts_with("merged")) => {
+@@ -2005,0 +2006,1 @@
++                let task = team.task_mut(&m.task).unwrap();
+@@ -2006,0 +2007,1 @@
++                task.status = TaskStatus::Done;
+@@ -2007,0 +2008,1 @@
++                task.finished = Some(now_secs());
+@@ -2008,0 +2009,1 @@
++                team.event(format!("{} merged by the owner", m.task), Some(&m.job));
+@@ -2009,0 +2010,1 @@
++            }
+@@ -2010,0 +2011,1 @@
++            // Held (stopped, or the owner's checkout is busy): the task stays Merging and keeps its try; the next
+@@ -2011,0 +2012,1 @@
++            // pass queues it again.
+@@ -2012,0 +2013,1 @@
++            Err(e) if [crate::jobs::STOPPED, crate::jobs::MERGE_WAIT].iter().any(|p| format!("{e:#}").starts_with(p)) => {
+@@ -2013,0 +2014,1 @@
++                let note = format!("waiting: {e:#} ({})", m.task);
+@@ -2014,0 +2015,1 @@
++                if !team.events.iter().rev().take(20).any(|n| n.text == note) {
+@@ -2015,0 +2016,1 @@
++                    team.event(note, None);
+@@ -2016,0 +2017,1 @@
++                }
+@@ -2017,0 +2018,1 @@
++            }
+@@ -2018,0 +2019,1 @@
++            Err(e) => reject(team, &m.task, "gate", format!("{e:#}"), Some(m.job.clone())),
+@@ -2019,0 +2020,1 @@
++        }
+@@ -2020,0 +2021,1 @@
++        Ok(())
+@@ -2021,0 +2022,1 @@
++    });
+@@ -2022,0 +2023,1 @@
++}
