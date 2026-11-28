@@ -273,6 +273,36 @@ mod file_tests {
     }
 
     #[tokio::test]
+    async fn a_proposal_left_applying_by_a_crash_is_settled_at_startup() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, proj) = home_with_project();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let thread = orchestrator::create_thread("change the checks", "", vec![]).unwrap();
+        let path = "/api/repos/proj/config";
+        let current = read_json(&proj.join("forge.json")).unwrap();
+        let card = |name: &str| orchestrator::Card::proposal(path, json!({ "checks": [{ "name": name, "command": "true", "format": "exit" }] }), json!({ "checks": [] }), tools::base_hash(&current, &["checks".into()]), "why");
+        // Killed after the claim, before the PUT (nothing written), and after the PUT, before the card was marked.
+        let (before_put, after_put) = (card("a"), card("b"));
+        let (a, b) = (before_put.id.clone(), after_put.id.clone());
+        orchestrator::with_thread(&thread.id, |t| {
+            for mut c in [before_put, after_put] {
+                c.state = Some("applying".into());
+                t.messages[0].cards.push(c);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut written = current.clone();
+        written["checks"] = json!([{ "name": "b", "command": "true", "format": "exit" }]);
+        write_json(&proj.join("forge.json"), &written).unwrap();
+        recover_proposals(&jobs).await;
+        let state = |id: &str| orchestrator::find_card(id).unwrap().1.state.unwrap();
+        assert_eq!(state(&b), "applied", "its change is in the file");
+        assert_eq!(state(&a), "open", "nothing was written: the owner decides again");
+        assert_eq!(read_json(&proj.join("forge.json")).unwrap(), written, "settling writes nothing");
+    }
+
+    #[tokio::test]
     async fn while_stopped_agents_start_no_checks_or_automations() {
         let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_home, _proj) = home_with_project();
@@ -1154,14 +1184,35 @@ async fn decide_proposal(State(jobs): State<SharedJobs>, UrlPath(card): UrlPath<
     if d.decision == "decline" {
         return Ok(Json(json!({ "ok": true, "state": "declined" })));
     }
-    let result = apply_proposal(&jobs, &c).await;
-    let state = match &result {
-        Ok(()) => "applied",
-        Err(e) if e.0 == StatusCode::CONFLICT => "stale",
-        Err(_) => "open",
-    };
-    orchestrator::swap_card_state(&thread, &card, "applying", state)?;
+    // Its own task, so a browser that disconnects mid-apply cannot leave the card claimed and half done.
+    let result = tokio::spawn(async move {
+        let result = apply_proposal(&jobs, &c).await;
+        let state = match &result {
+            Ok(()) => "applied",
+            Err(e) if e.0 == StatusCode::CONFLICT => "stale",
+            Err(_) => "open",
+        };
+        orchestrator::swap_card_state(&thread, &card, "applying", state)?;
+        result
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("applying the proposal crashed: {e}")))?;
     result.map(|()| Json(json!({ "ok": true, "state": "applied" })))
+}
+
+/// At startup no apply is running, so a card still "applying" was cut off by a crash: applied if its change is in the
+/// file, otherwise open again for the owner to decide (an Apply then re-checks it as usual).
+async fn recover_proposals(jobs: &SharedJobs) {
+    for t in orchestrator::threads() {
+        for c in t.messages.iter().flat_map(|m| m.cards.iter()).filter(|c| c.state.as_deref() == Some("applying")) {
+            let Ok(resolved) = tools::resolve_path(c.path.as_deref().unwrap_or_default()) else { continue };
+            let Ok(kind) = tools::proposal_target(&resolved) else { continue };
+            let current = tools::current_value(jobs, &resolved, kind).await.unwrap_or(Value::Null);
+            let patch = c.patch.clone().and_then(|p| p.as_object().cloned()).unwrap_or_default();
+            let done = !current.is_null() && patch.iter().all(|(k, v)| &current[k] == v);
+            let _ = orchestrator::swap_card_state(&t.id, &c.id, "applying", if done { "applied" } else { "open" });
+        }
+    }
 }
 
 /// Re-reads what the proposal changes and writes it only if the keys it touches still hold the values it was made
@@ -1528,6 +1579,7 @@ async fn main() -> anyhow::Result<()> {
         let _ = std::process::Command::new("xdg-open").arg(format!("http://{host}:{port}")).spawn();
     }
     let jobs = Jobs::load();
+    recover_proposals(&jobs).await;
     tools::serve(jobs.clone()).await?;
     sched::spawn_loop(jobs.clone());
     team::spawn_loop(jobs.clone());
