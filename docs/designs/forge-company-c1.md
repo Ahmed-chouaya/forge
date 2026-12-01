@@ -1038,6 +1038,13 @@ Built on top of bar-and-plumbing (`c22a9bb`). Each item keeps the design's inten
     `create_dir`, so a failed parallel create never removes another call's new project. Left open (older than C1, now
     also reachable by the chief): the repository registry is read and written without a lock and is rewritten when
     it does not parse; a Briefing thread file that does not parse is replaced.
+12. **Lead's review fixes.** The never-ship list now guards every agent call that could start, steer or merge work
+    (team start/pause and models, the lead chat, report requests, task retry/cancel, backlog ideas, card actions,
+    routine changes), and department routines skip a never-ship project. While the list is empty the chief creates
+    nothing (App settings says so). A repository also matches through the main repository of a linked worktree and
+    through the fetch and push URLs of every remote. A task that replaces outside work keeps its `outside` mark. An
+    owner's save of a chief routine makes it the owner's. Routine notes wrap on their own line; plan and "made by the
+    chief" badges are neutral; the open department stays in sight in the sidebar.
 
 --------------------------------------------------------------------------------
 

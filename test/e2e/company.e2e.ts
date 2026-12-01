@@ -30,6 +30,10 @@ test('the chief of staff sets up work inside the owner limits and writes the bri
   const never = makeRepo('forge-e2e-sponsy', {}, P);
   const before = (await (await request.get(`${app.baseUrl}/api/settings`)).json()) as Settings;
   const settings = (more: Settings) => request.put(`${app.baseUrl}/api/settings`, { json: { ...before, ...more }, headers });
+  // An empty never-ship list is named on App settings: the chief creates nothing until the owner fills it.
+  expect(await settings({ neverShip: [] })).toBeOK();
+  await app.open('/#/settings');
+  await expect(screen.getByText(/Your never-ship list is empty/)).toBeVisible({ timeout: 10_000 });
   expect(await settings({ projectsFolder: P, neverShip: [never], chiefProjectsPerDay: 1 })).toBeOK();
   mkdirSync(evidence, { recursive: true });
   const script = (template: string, name: string, fill: Record<string, string>) => {
@@ -131,6 +135,25 @@ test('the chief of staff sets up work inside the owner limits and writes the bri
           return out ? `${out.tagName.toLowerCase()}.${String(out.className).slice(0, 80)} "${(out.textContent ?? '').slice(0, 40)}"` : 'unknown';
         });
         expect(wide ? `${page} scrolls sideways at ${width}: ${wide}` : 'fits').toBe('fits');
+        if (page === 'docs') {
+          // The skip reason reads in full on its own line, and the open department is in sight in the sidebar.
+          const note = await browser.evaluate(() => {
+            const el = [...document.querySelectorAll('main span')].filter((s) => s.textContent?.startsWith('skipped: the department Docs is off')).at(-1);
+            const row = el?.closest('li');
+            return el && row ? el.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5 : false;
+          });
+          expect(note ? 'whole' : 'the skip reason is cut off').toBe('whole');
+          if (width >= 768) {
+            const seen = await browser.evaluate(() => {
+              const nav = document.querySelector('nav[aria-label="Departments"]');
+              const link = nav?.querySelector('[aria-current="page"]');
+              if (!nav || !link) return false;
+              const [n, l] = [nav.getBoundingClientRect(), link.getBoundingClientRect()];
+              return l.top >= n.top - 0.5 && l.bottom <= n.bottom + 0.5;
+            });
+            expect(seen ? 'in sight' : 'the open department is hidden in the sidebar').toBe('in sight');
+          }
+        }
         if (width !== 1440 && page !== 'settings') copyFileSync(await app.screenshot(`${page}-${width}`), `${evidence}${page}-${width}.png`);
       }
     }

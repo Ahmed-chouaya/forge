@@ -34,7 +34,7 @@ export function Headquarters({ company, error, repos, inboxCount, working }: { c
                 key={e.id}
                 href={href.dept(e.id)}
                 glyph={d && !d.enabled ? "idle" : "done"}
-                title={<span className="flex flex-wrap items-center gap-2">{e.name}{d ? <Badge tone={d.permission === "plan" ? "spark" : "neutral"}>{d.permission}</Badge> : <Badge>built in</Badge>}{d && !d.enabled && <Badge>off</Badge>}</span>}
+                title={<span className="flex flex-wrap items-center gap-2">{e.name}{d ? <Badge>{d.permission}</Badge> : <Badge>built in</Badge>}{d && !d.enabled && <Badge>off</Badge>}</span>}
                 meta={meta}
               />
             )

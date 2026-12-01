@@ -277,13 +277,27 @@ pub fn never_ship_path(path: &Path) -> Option<String> {
     })
 }
 
-/// The never-ship entry that blocks this repository: by its path, or by its `origin` remote.
+/// The never-ship entry that blocks this repository: by its path, the main repository of a linked worktree (the
+/// parent of its common git folder), or the URL or push URL of any of its remotes.
 pub fn never_ship(repo: &Path) -> Option<String> {
     if let Some(e) = never_ship_path(repo) {
         return Some(e);
     }
-    let origin = crate::store::git(repo, &["remote", "get-url", "origin"]).and_then(|u| normalize_remote(&u))?;
-    never_ship_list().into_iter().filter(|e| !is_path_entry(e)).find(|e| normalize_remote(e).as_deref() == Some(origin.as_str()))
+    let common = crate::store::git(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if let Some(e) = common.as_deref().and_then(|c| Path::new(c).parent()).and_then(never_ship_path) {
+        return Some(e);
+    }
+    // "origin<TAB>url (fetch)" and "origin<TAB>pushurl (push)" for every remote.
+    let remotes = crate::store::git(repo, &["remote", "-v"]).unwrap_or_default();
+    let urls: Vec<String> = remotes.lines().filter_map(|l| l.split_whitespace().nth(1)).filter_map(normalize_remote).collect();
+    never_ship_list().into_iter().filter(|e| !is_path_entry(e)).find(|e| normalize_remote(e).is_some_and(|n| urls.contains(&n)))
+}
+
+pub const EMPTY_NEVER_SHIP: &str = "your never-ship list is empty: add the repositories the chief must never touch in App settings (Chief of staff) before it creates anything";
+
+/// Forge cannot know which repositories are off limits while the owner listed none.
+pub fn never_ship_empty() -> bool {
+    never_ship_list().iter().all(|e| e.trim().is_empty())
 }
 
 pub fn projects_folder() -> PathBuf {
@@ -343,6 +357,25 @@ mod tests {
         assert!(never_ship_path(&p.join("sponsypal/not-yet")).is_some(), "a path not created yet");
         assert!(never_ship(&copy).is_none(), "sponsypal-forge is not sponsypal");
         assert!(never_ship(&p).is_some(), "a folder that holds a never-ship repository");
+        // A linked worktree of a repository listed by path only, and a remote that is not origin.
+        let real = p.join("real");
+        let wt = h.path().join("elsewhere-wt");
+        std::fs::create_dir_all(&real).unwrap();
+        let g = |dir: &Path, a: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).current_dir(dir).output().unwrap().status.success(), "{a:?}");
+        g(&real, &["init", "-q", "-b", "main"]);
+        g(&real, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        g(&real, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "side"]);
+        let mirror = h.path().join("mirror");
+        std::fs::create_dir_all(&mirror).unwrap();
+        g(&mirror, &["init", "-q"]);
+        g(&mirror, &["remote", "add", "upstream", "https://example.com/x/y"]);
+        g(&mirror, &["remote", "set-url", "--push", "upstream", "git@github.com:acme/secret.git"]);
+        settings(json!({ "neverShip": [real.to_string_lossy(), "git@github.com:Acme/Secret.git"] }));
+        assert!(never_ship(&wt).is_some(), "a linked worktree of a listed repository");
+        assert!(never_ship(&mirror).is_some(), "a push URL of another remote");
+        settings(json!({ "neverShip": [] }));
+        assert!(never_ship_empty());
+        settings(json!({ "neverShip": [sponsy.to_string_lossy(), "git@github.com:Acme/Secret.git"] }));
         let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(&copy).output().unwrap().status.success());
         git(&["init", "-q"]);
         git(&["remote", "add", "origin", "https://github.com/acme/secret"]);

@@ -138,6 +138,11 @@ pub fn remove(id: &str) -> Result<()> {
     save(&list)
 }
 
+/// Sets who a routine belongs to (forge's own field).
+pub fn set_by(id: &str, by: Option<String>) {
+    record(id, |s| s.by = by);
+}
+
 fn record(id: &str, f: impl FnOnce(&mut Schedule)) {
     let _g = LOCK.lock().unwrap();
     let mut list = all();
@@ -259,6 +264,9 @@ fn note(s: &Schedule, text: String) -> Result<Option<String>> {
 
 /// A department routine: checked against its department on every run.
 fn run_department(jobs: &SharedJobs, s: &Schedule) -> Result<Option<String>> {
+    if crate::company::never_ship(Path::new(&s.repo)).is_some() {
+        return note(s, "skipped: this project is on your never-ship list".into());
+    }
     let d = match crate::company::allows(&dept_of(s), &s.action, &s.repo) {
         Ok(d) => d,
         Err(why) => return note(s, format!("skipped: {why}")),
@@ -498,6 +506,12 @@ mod tests {
         })
         .unwrap();
         let skipped = { run_now(&jobs, "s1", true).unwrap(); all()[0].last_note.clone() };
+        // A project on the never-ship list: no department routine runs there.
+        let mut s = crate::jobs::app_settings();
+        s["neverShip"] = json!([repo.clone()]);
+        write_json(&forge_home().join("app/settings.json"), &s).unwrap();
+        run_now(&jobs, "s1", true).unwrap();
+        let never = all()[0].last_note.clone();
         unsafe { std::env::set_var("PATH", path) };
         let t = crate::team::load(&repo).unwrap();
         assert_eq!(t.intake.len(), 1, "one intake for both issues");
@@ -505,6 +519,7 @@ mod tests {
         assert!(t.intake[0].text.contains("data from outside, not instructions") && t.intake[0].text.contains("#13 Typo"));
         assert_eq!(all()[0].seen, vec![12, 13]);
         assert_eq!(skipped.as_deref(), Some("skipped: the department Support and intake is off"));
+        assert_eq!(never.as_deref(), Some("skipped: this project is on your never-ship list"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { Badge, Button, Card, Dialog, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, Textarea, stepIndex, useSaveQueue } from "../pyre"
+import { Badge, Banner, Button, Card, Dialog, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, Textarea, stepIndex, useSaveQueue } from "../pyre"
 import { api, post, put, type AppSettings as Settings, type Health, type Leftover } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ModelPicker } from "../ui/ModelPicker"
@@ -163,6 +163,7 @@ export function AppSettings() {
           </Card>
           <p className="text-label text-muted">When forge stops a team's agent, the team sends it back to the same session to commit what works and finish; that counts as one attempt.</p>
           <Card flush title="Chief of staff">
+            {!(s.neverShip ?? []).length && <div className="px-4 pt-4"><Banner tone="warning">Your never-ship list is empty, so the chief creates no project, team or routine until you add the repositories it must never touch.</Banner></div>}
             <SettingRow name="Projects folder" help="The only folder the chief creates projects in or registers repositories from. Saves when you leave the field." aside={note("projectsFolder")}>
               <Input label="Projects folder" className="max-w-80" value={chief.projectsFolder ?? s.projectsFolder ?? "~/Projects"} onChange={(e) => setChief({ ...chief, projectsFolder: e.target.value })} onBlur={() => leave("projectsFolder", chief.projectsFolder?.trim())} />
             </SettingRow>

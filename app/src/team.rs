@@ -1151,8 +1151,11 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         if t["kind"] == "setup" && !setup_allowed {
             team.event(format!("setup refused for {id}: this repository already has checks"), Some(job));
         }
+        // Work planned from outside text stays marked when the lead replaces it.
+        let mut outside = None;
         for old in strs(&t["replaces"]) {
             if let Some(o) = team.tasks.iter_mut().find(|x| x.id == old && matches!(x.status, TaskStatus::Todo | TaskStatus::Blocked | TaskStatus::Cancelled)) {
+                outside = outside.or(o.outside.clone());
                 o.status = TaskStatus::Cancelled;
                 o.finished = o.finished.or(Some(now_secs()));
                 o.replaced_by = Some(id.clone());
@@ -1166,7 +1169,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
                 }
             }
         }
-        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), created: now_secs(), ..Default::default() });
+        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), created: now_secs(), outside, ..Default::default() });
         added += 1;
     }
     let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
@@ -3168,6 +3171,16 @@ mod tests {
         let v = view(&jobs, &t).to_string();
         assert!(!v.contains("SECRET"), "{v}");
         assert!(v.contains("idea B1: x"));
+    }
+
+    #[test]
+    fn a_task_replacing_outside_work_stays_marked() {
+        let mut t = review_team();
+        t.tasks.push(Task { id: "T1".into(), title: "Fix the crash".into(), status: TaskStatus::Blocked, outside: Some("GitHub issues #12".into()), ..Default::default() });
+        t.next_task = 2;
+        apply_plan(&mut t, &json!({ "tasks": [{ "title": "Fix the crash, smaller", "replaces": ["T1"] }, { "title": "Unrelated" }] }), "j");
+        assert_eq!(t.tasks[1].outside.as_deref(), Some("GitHub issues #12"));
+        assert_eq!(t.tasks[2].outside, None);
     }
 
     #[test]

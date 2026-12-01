@@ -5,10 +5,8 @@ import { href } from "../hooks/useRoute"
 import { ModelPicker } from "../ui/ModelPicker"
 import { ago } from "../ui/format"
 import { BUILTIN_IDS, entries, routinesOf, when } from "../ui/company"
-import type { Schedule } from "./Automations"
+import { Note, when as timing, type Schedule } from "./Automations"
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-const timing = (s: Schedule) => (s.everyHours ? `every ${s.everyHours} h` : `${s.days.length && s.days.length < 7 ? s.days.map((d) => DAYS[d]).join(", ") : "daily"} at ${s.at}`)
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // One department: its switch, model, projects and routines across projects. Office of the chief holds the briefing.
@@ -71,7 +69,7 @@ export function Department({ id, company, repos, reload }: { id: string; company
     <div className="grid max-w-5xl gap-6">
       <PageHeader title={d.name} sub={d.purpose} />
       <ErrorNote error={error} />
-      <Card flush title="Settings" action={<Badge tone={d.permission === "plan" ? "spark" : "neutral"}>{d.permission}</Badge>}>
+      <Card flush title="Settings" action={<Badge>{d.permission}</Badge>}>
         {id === "office" ? (
           <>
             <SettingRow name="Daily briefing" help="The chief writes a short briefing in the Briefing chat: what merged, what is in progress, what waits for you. It can only read." aside={note("enabled")}>
@@ -118,8 +116,8 @@ export function Department({ id, company, repos, reload }: { id: string; company
                   <ListRow
                     key={s.id}
                     glyph={!s.enabled ? "idle" : s.lastNote?.startsWith("failed:") || s.lastNote?.startsWith("skipped:") ? "stuck" : s.lastRun ? "done" : "waiting"}
-                    title={<span className="flex flex-wrap items-center gap-2">{s.name}<Badge>{nameOf(s.repo)}</Badge>{s.by === "chief" && <Badge tone="spark">made by the chief</Badge>}</span>}
-                    meta={<>{timing(s)}. Next: {s.enabled ? when(s.nextRun) : "paused"}. Last: {s.lastRun ? ago(s.lastRun) : "never"}.{s.lastNote && <span> {s.lastNote}</span>}</>}
+                    title={<span className="flex flex-wrap items-center gap-2">{s.name}<Badge>{nameOf(s.repo)}</Badge>{s.by === "chief" && <Badge>made by the chief</Badge>}</span>}
+                    meta={<>{timing(s)}. Next: {s.enabled ? when(s.nextRun) : "paused"}. Last: {s.lastRun ? ago(s.lastRun) : "never"}.<Note text={s.lastNote} /></>}
                     actions={
                       <>
                         <Button size="sm" variant="secondary" aria-label={`Run ${s.name} now`} onClick={() => void act(() => post(`/api/schedules/${s.id}/run`, {}))}>Run now</Button>
@@ -136,7 +134,7 @@ export function Department({ id, company, repos, reload }: { id: string; company
       {id === "office" && briefing && (
         <Card flush title="Routines">
           <List className="border-0" label="Office of the chief routines">
-            <ListRow glyph={briefing.enabled ? "done" : "idle"} title="Daily briefing" meta={<>Next: {briefing.enabled ? when(briefing.nextRun) : "off"}. Last: {briefing.lastRun ? ago(briefing.lastRun) : "never"}.{briefing.lastNote && <span> {briefing.lastNote}</span>}</>} actions={<Button size="sm" variant="secondary" aria-label="Run the briefing now" onClick={() => void act(() => post("/api/schedules/briefing/run", {}))}>Run now</Button>} />
+            <ListRow glyph={briefing.enabled ? "done" : "idle"} title="Daily briefing" meta={<>Next: {briefing.enabled ? when(briefing.nextRun) : "off"}. Last: {briefing.lastRun ? ago(briefing.lastRun) : "never"}.<Note text={briefing.lastNote} /></>} actions={<Button size="sm" variant="secondary" aria-label="Run the briefing now" onClick={() => void act(() => post("/api/schedules/briefing/run", {}))}>Run now</Button>} />
           </List>
         </Card>
       )}
@@ -146,7 +144,15 @@ export function Department({ id, company, repos, reload }: { id: string; company
           <Dialog open={removing} onClose={() => setRemoving(false)} title={`Remove ${d.name}?`}>
             <p>Its routines stay in their projects but are skipped until you move them to another department.</p>
             <div className="flex gap-2">
-              <Button variant="secondary" size="sm" onClick={() => { setRemoving(false); change("remove", () => null); location.hash = href.hq }}>Remove</Button>
+              <Button variant="secondary" size="sm" onClick={() => {
+                setRemoving(false)
+                // Leaves the page only once the removal is saved; a refusal stays on this page.
+                void act(async () => {
+                  const fresh = await api<Company>("/api/company")
+                  await put("/api/company", { departments: fresh.departments.filter((x) => x.id !== id) })
+                  location.hash = href.hq
+                })
+              }}>Remove</Button>
               <Button variant="ghost" size="sm" onClick={() => setRemoving(false)}>Keep it</Button>
             </div>
           </Dialog>

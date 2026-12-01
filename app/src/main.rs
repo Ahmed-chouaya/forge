@@ -38,9 +38,20 @@ fn never_ship_refusal(root: &Path) -> Result<(), ApiError> {
     }
 }
 
-/// Reserves the chief's creations against its 24-hour limits (released if the work fails).
+/// Any agent call that could start, steer or merge work in a repository: never one on the never-ship list.
+fn agent_never_ship(caller: &AgentCaller, root: &str) -> Result<(), ApiError> {
+    if caller.is_some() { never_ship_refusal(Path::new(root)) } else { Ok(()) }
+}
+
+/// Reserves the chief's creations against its 24-hour limits (released if the work fails). While the never-ship
+/// list is empty the chief creates nothing: forge cannot know which repositories are off limits.
 fn reserve(kinds: &[&str], root: &str) -> Result<Vec<String>, ApiError> {
+    chief_may_create()?;
     company::reserve(kinds, root, &orchestrator::repo_name(root)).map_err(|e| agent_refused(&e))
+}
+
+fn chief_may_create() -> Result<(), ApiError> {
+    if company::never_ship_empty() { Err(agent_refused(company::EMPTY_NEVER_SHIP)) } else { Ok(()) }
 }
 
 fn agent_refused(why: &str) -> ApiError {
@@ -543,9 +554,14 @@ mod file_tests {
     async fn the_chief_creates_projects_only_in_the_folder_and_within_the_limit() {
         let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _cli = FakeCli::set();
-        let (_home, p) = chief_home(2, 4, json!([]));
+        let (home, p) = chief_home(2, 4, json!([]));
         let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
         let new = |name: &str, lead: &str| json!({ "name": name, "brief": "a brief that is long enough to be accepted", "models": { "lead": lead, "worker": "", "verifier": "" }, "start": false });
+        // An empty never-ship list: the chief creates nothing (forge cannot know what is off limits).
+        let (status, body) = tools::call_api(&jobs, chief(), "POST", "/api/projects", Some(&new("early", ""))).await;
+        assert_eq!((status, body["error"].as_str().unwrap()), (403, company::EMPTY_NEVER_SHIP));
+        assert!(!p.join("early").exists());
+        write_json(&home.path().join("app/settings.json"), &json!({ "projectsFolder": p.to_string_lossy(), "chiefProjectsPerDay": 2, "chiefTeamsPerDay": 4, "neverShip": ["/nonexistent/never"] })).unwrap();
         // The team cannot be created: the folder, the registration and the reserved limits are taken back.
         let (status, body) = tools::call_api(&jobs, chief(), "POST", "/api/projects", Some(&new("bad", "nope:nope"))).await;
         assert!(status >= 400 && body.to_string().contains("unknown model"), "{status} {body}");
@@ -590,6 +606,27 @@ mod file_tests {
         assert_eq!(tools::call_api(&jobs, chief(), "POST", "/api/repos/0/team", Some(&team_body)).await.0, 403);
         let routine = json!({ "name": "Docs", "action": "lead", "dept": "maintenance", "prompt": "x", "at": "09:00", "enabled": true });
         assert_eq!(tools::call_api(&jobs, chief(), "POST", "/api/repos/0/schedules", Some(&routine)).await.0, 403);
+        // With a team the owner started there, the chief can neither start, steer nor plan work in it.
+        assert_eq!(tools::call_api(&jobs, None, "POST", "/api/repos/0/team", Some(&team_body)).await.0, 200);
+        let stored = sched::upsert(serde_json::from_value(json!({ "repo": sponsy, "name": "Old chief routine", "action": "lead", "dept": "maintenance", "prompt": "x", "at": "09:00", "enabled": true })).unwrap()).unwrap();
+        sched::set_by(&stored.id, Some("chief".into()));
+        let thread = orchestrator::create_thread("hi", "", vec![]).unwrap().id;
+        let idea = orchestrator::add_idea(&sponsy, "An idea", "", None).unwrap().id;
+        let in_chat = Some(tools::Caller { thread: Some(thread.clone()), owner_turn: true, lead_repo: None });
+        let calls = [
+            ("PUT", "/api/repos/0/team".to_string(), json!({ "running": true })),
+            ("POST", "/api/repos/0/team/chat".to_string(), json!({ "text": "plan a feature" })),
+            ("POST", "/api/repos/0/team/meeting".to_string(), json!({})),
+            ("POST", "/api/repos/0/team/tasks/T1".to_string(), json!({ "action": "retry" })),
+            ("POST", "/api/repos/0/backlog".to_string(), json!({ "title": "x" })),
+            ("POST", format!("/api/chats/{thread}/act"), json!({ "repo": 0, "idea": idea, "action": "plan" })),
+            ("PUT", format!("/api/schedules/{}", stored.id), routine.clone()),
+        ];
+        for (m, path, body) in calls {
+            let (status, out) = tools::call_api(&jobs, in_chat.clone(), m, &path, Some(&body)).await;
+            assert_eq!((status, out["error"].as_str().unwrap_or("")), (403, "sponsypal is on your never-ship list"), "{m} {path}");
+        }
+        assert!(!team::load(&sponsy).unwrap().running && team::load(&sponsy).unwrap().chat.is_empty());
         // The teams limit (1).
         for r in [&a, &b] {
             assert_eq!(tools::call_api(&jobs, chief(), "POST", "/api/repos", Some(&add(r))).await.0, 200);
@@ -602,7 +639,7 @@ mod file_tests {
     #[tokio::test]
     async fn the_chief_keeps_to_its_own_routines_in_departments_that_allow_them() {
         let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (_home, p) = chief_home(2, 4, json!([]));
+        let (_home, p) = chief_home(2, 4, json!(["/nonexistent/never"]));
         let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
         let r = git_repo(&p.join("r"), None);
         store::set_repos(&[r.clone()]).unwrap();
@@ -622,6 +659,13 @@ mod file_tests {
         assert_eq!(tools::call_api(&jobs, chief(), "DELETE", &format!("/api/schedules/{}", owners.id), None).await.0, 403);
         assert_eq!(tools::call_api(&jobs, chief(), "PUT", &format!("/api/schedules/{}", mine.id), Some(&change)).await.0, 200);
         assert_eq!(sched::all().into_iter().find(|s| s.id == mine.id).unwrap().by.as_deref(), Some("chief"), "kept on change");
+        // The owner's edit makes it the owner's: the chief cannot change it back or remove it.
+        let mut owners_edit = change.clone();
+        owners_edit["name"] = json!("Owner's name");
+        assert_eq!(tools::call_api(&jobs, None, "PUT", &format!("/api/schedules/{}", mine.id), Some(&owners_edit)).await.0, 200);
+        assert_eq!(sched::all().into_iter().find(|s| s.id == mine.id).unwrap().by, None);
+        assert_eq!(tools::call_api(&jobs, chief(), "DELETE", &format!("/api/schedules/{}", mine.id), None).await.0, 403);
+        sched::set_by(&mine.id, Some("chief".into()));
         assert_eq!(tools::call_api(&jobs, chief(), "DELETE", &format!("/api/schedules/{}", mine.id), None).await.0, 200);
         assert!(!sched::all().iter().any(|s| s.id == mine.id));
     }
@@ -1175,6 +1219,7 @@ async fn create_schedule(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(
     // Forge's own fields are never taken from a body.
     (body.last_run, body.last_job, body.last_note, body.seen, body.by) = (None, None, None, vec![], None);
     if caller.is_some() {
+        chief_may_create()?;
         never_ship_refusal(&root)?;
         chief_routine_allowed(&body)?;
         body.by = Some("chief".into());
@@ -1191,11 +1236,17 @@ async fn update_schedule(caller: AgentCaller, UrlPath(sid): UrlPath<String>, Jso
     body.id = sid;
     body.repo = existing.repo.clone();
     if caller.is_some() {
+        agent_never_ship(&caller, &existing.repo)?;
         chiefs_own(&existing)?;
         chief_routine_allowed(&body)?;
     }
     // upsert keeps forge's own fields (runs, seen issues, note, author) from the stored routine.
-    Ok(Json(serde_json::to_value(sched::upsert(body)?).unwrap()))
+    let saved = sched::upsert(body)?;
+    // The owner's edit makes the routine the owner's: the chief can no longer change it back.
+    if caller.is_none() && saved.by.is_some() {
+        sched::set_by(&saved.id, None);
+    }
+    Ok(Json(serde_json::to_value(sched::all().into_iter().find(|s| s.id == saved.id).unwrap_or(saved)).unwrap()))
 }
 
 async fn delete_schedule(caller: AgentCaller, UrlPath(sid): UrlPath<String>) -> ApiResult {
@@ -1486,6 +1537,7 @@ struct TeamPatch {
 async fn update_team(State(jobs): State<SharedJobs>, caller: AgentCaller, held: Option<axum::Extension<tools::Internal>>, UrlPath(id): UrlPath<usize>, Json(p): Json<TeamPatch>) -> ApiResult {
     let _lock = config_lock(&held).await;
     let root = root_str(&repo(id)?);
+    agent_never_ship(&caller, &root)?;
     let mut stop = vec![];
     team::with_team(&root, |t| {
         if caller.is_some() {
@@ -1534,6 +1586,7 @@ async fn update_team(State(jobs): State<SharedJobs>, caller: AgentCaller, held: 
 
 async fn team_meeting(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiResult {
     let root = root_str(&repo(id)?);
+    agent_never_ship(&caller, &root)?;
     team::with_team(&root, |t| {
         if t.lead_job.is_some() {
             anyhow::bail!("the lead is already writing a report");
@@ -1586,6 +1639,7 @@ struct ChatMessage {
 /// The owner writes to the lead directly: a question, new work, a change of plan.
 async fn team_chat(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body): Json<ChatMessage>) -> ApiResult {
     let root = root_str(&repo(id)?);
+    agent_never_ship(&caller, &root)?;
     if caller.is_some() {
         if team::load(&root).is_none() {
             return Err(ApiError(StatusCode::NOT_FOUND, "this project has no team yet".into()));
@@ -1667,6 +1721,7 @@ async fn thread_act(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath
         return Err(agent_refused("act only in your own chat"));
     }
     let root = root_str(&repo(a.repo)?);
+    agent_never_ship(&caller, &root)?;
     let name = Path::new(&root).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     let who = if caller.is_some() { "The chief of staff" } else { "You" };
     let (note, card) = match a.action.as_str() {
@@ -1706,7 +1761,9 @@ async fn add_idea(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(b): Jso
     if b.title.trim().is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "an idea needs a title".into()));
     }
-    let idea = orchestrator::add_idea(&root_str(&repo(id)?), b.title.trim(), b.note.trim(), caller.as_ref().and_then(|c| c.thread.as_deref()))?;
+    let root = root_str(&repo(id)?);
+    agent_never_ship(&caller, &root)?;
+    let idea = orchestrator::add_idea(&root, b.title.trim(), b.note.trim(), caller.as_ref().and_then(|c| c.thread.as_deref()))?;
     Ok(Json(json!(idea)))
 }
 
@@ -1894,6 +1951,7 @@ struct TaskAction {
 
 async fn task_action(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath((id, tid)): UrlPath<(usize, String)>, Json(body): Json<TaskAction>) -> ApiResult {
     let root = root_str(&repo(id)?);
+    agent_never_ship(&caller, &root)?;
     let discard = team::with_team(&root, |t| {
         let task = t.tasks.iter_mut().find(|x| x.id == tid).ok_or_else(|| anyhow::anyhow!("unknown task {tid}"))?;
         let mut discard = None;

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { AppShell, Banner, Button, Checkbox, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
 import { api, post, type AppSettings as Settings, type ChatSummary, type Company, type Job, type Models, type Repo } from "./api"
 import { ModelPicker } from "./ui/ModelPicker"
@@ -101,6 +101,11 @@ export function App() {
   const company = usePoll(() => api<Company>("/api/company"), 15000, "company")
   const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? [], schedules.data ?? []).length
   const stop = useStop()
+  // The open department stays in sight in the sidebar's own scroll.
+  const activeDept = route.page === "dept" ? route.id : null
+  useEffect(() => {
+    if (activeDept) document.querySelector('nav[aria-label="Departments"] [aria-current="page"]')?.scrollIntoView({ block: "nearest" })
+  }, [activeDept, company.data])
   if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
   const running = (root: string) => (jobs.data ?? []).some((j) => j.repo === root && j.status === "running")
   const repoGlyph = (r: Repo) => (running(r.root) || r.team?.running ? "building" : !r.stats?.lastRun ? "idle" : r.stats.lastRun.ok ? "done" : "stuck")
@@ -124,7 +129,7 @@ export function App() {
       <SidebarSection>
         <SidebarLink href={href.inbox} active={route.page === "inbox"} glyph={inboxCount > 0 ? "waiting" : "idle"} trailing={inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Needs you</SidebarLink>
       </SidebarSection>
-      <SidebarSection label="Departments" className="scrollbar-none min-h-40 overflow-y-auto">
+      <SidebarSection label="Departments" className="min-h-40 overflow-y-auto">
         {entries(company.data).map((e) => (
           <SidebarLink key={e.id} href={href.dept(e.id)} active={route.page === "dept" && route.id === e.id} glyph={e.record && !e.record.enabled ? "idle" : "done"}>{e.name}</SidebarLink>
         ))}

@@ -26,7 +26,13 @@ export type Schedule = {
   by?: string | null
 }
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+// A routine's last note on its own wrapping line, so a skip or failure reason reads in full on a phone.
+export function Note({ text }: { text: string | null | undefined }) {
+  if (!text) return null
+  return <span className={`block whitespace-normal [overflow-wrap:anywhere] ${text.startsWith("failed:") ? "text-danger" : ""}`}>{text}</span>
+}
 
 const TEMPLATES: { key: string; title: string; text: string; draft: Partial<Schedule> }[] = [
   { key: "verify", title: "Verify every page", text: "Each morning, open every feature on desktop and phone. A failure lands in the inbox.", draft: { name: "Morning verify", action: "verify", at: "07:00" } },
@@ -41,7 +47,7 @@ const label = (a: Schedule["action"]) => (a === "briefing" ? "Daily briefing" : 
 // Routines that belong to a department (a GitHub routine without one is Support and intake's).
 const DEPT_ACTIONS: Schedule["action"][] = ["research", "lead", "github"]
 
-function when(s: Pick<Schedule, "at" | "days" | "everyHours">) {
+export function when(s: Pick<Schedule, "at" | "days" | "everyHours">) {
   if (s.everyHours) return `every ${s.everyHours} h`
   const days = s.days.length && s.days.length < 7 ? s.days.map((d) => DAYS[d]).join(", ") : "daily"
   return `${days} at ${s.at}`
@@ -140,8 +146,8 @@ export function Automations({ repo, reload }: RepoProps) {
                 <ListRow
                   key={s.id}
                   glyph={!s.enabled ? "idle" : failed ? "stuck" : s.lastRun ? "done" : "waiting"}
-                  title={<span className="flex flex-wrap items-center gap-2">{s.name}<Badge>{label(s.action)}</Badge>{dept && <Badge>{dept}</Badge>}{s.by === "chief" && <Badge tone="spark">made by the chief</Badge>}{!s.enabled && <Badge>paused</Badge>}</span>}
-                  meta={<>{when(s)}. Next: {s.enabled ? at(s.nextRun) : "paused"}. Last: {s.lastRun ? ago(s.lastRun) : "never"}{lastLink && <>, <a className="text-flame hover:underline" href={lastLink}>open it</a></>}.{s.lastNote && <span className={failed ? " text-danger" : undefined}> {s.lastNote}</span>}</>}
+                  title={<span className="flex flex-wrap items-center gap-2">{s.name}<Badge>{label(s.action)}</Badge>{dept && <Badge>{dept}</Badge>}{s.by === "chief" && <Badge>made by the chief</Badge>}{!s.enabled && <Badge>paused</Badge>}</span>}
+                  meta={<>{when(s)}. Next: {s.enabled ? at(s.nextRun) : "paused"}. Last: {s.lastRun ? ago(s.lastRun) : "never"}{lastLink && <>, <a className="text-flame hover:underline" href={lastLink}>open it</a></>}.<Note text={s.lastNote} /></>}
                   actions={
                     <>
                       <Switch label={`${s.name} on`} labelHidden checked={s.enabled} onCheckedChange={(on) => void toggle(s, on)} />
