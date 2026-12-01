@@ -99,10 +99,18 @@ pub fn validate(s: &Schedule) -> Result<()> {
     Ok(())
 }
 
+/// The list to change: an error when the file exists but does not parse, so a save never erases every routine.
+fn editable() -> Result<Vec<Schedule>> {
+    if file().exists() && read_json(&file()).ok().and_then(|v| serde_json::from_value::<Vec<Schedule>>(v).ok()).is_none() {
+        bail!("schedules.json cannot be read; forge keeps it as it is: fix or move it ({})", file().display());
+    }
+    Ok(all())
+}
+
 pub fn upsert(mut s: Schedule) -> Result<Schedule> {
     validate(&s)?;
     let _g = LOCK.lock().unwrap();
-    let mut list = all();
+    let mut list = editable()?;
     if s.id.is_empty() {
         s.id = format!("s{}", now_secs() * 1000 + (list.len() as i64 % 1000));
         list.push(s.clone());
@@ -121,7 +129,7 @@ pub fn upsert(mut s: Schedule) -> Result<Schedule> {
 
 pub fn remove(id: &str) -> Result<()> {
     let _g = LOCK.lock().unwrap();
-    let mut list = all();
+    let mut list = editable()?;
     let before = list.len();
     list.retain(|s| s.id != id);
     if list.len() == before {
@@ -440,6 +448,8 @@ mod tests {
         // A schedules file that does not parse is never overwritten.
         std::fs::write(file(), "[ broken").unwrap();
         seed_briefing();
+        assert!(upsert(Schedule { id: String::new(), ..daily("09:00", vec![]) }).unwrap_err().to_string().contains("cannot be read"));
+        assert!(remove("briefing").is_err());
         assert_eq!(std::fs::read_to_string(file()).unwrap(), "[ broken");
     }
 

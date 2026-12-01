@@ -1032,6 +1032,12 @@ Built on top of bar-and-plumbing (`c22a9bb`). Each item keeps the design's inten
     models). The no-sideways-scroll check at 1440, 1024 and 390 px runs inside `company.e2e.ts` instead of a one-off
     MCP session, so it stays as a test. The video is the test's own recording.
 10. **No new Pyre part.**
+11. **Goldfish diff review fixes.** The never-ship list also blocks a repository that *contains* an entry (a parent
+    folder that is a git repository); `sched::upsert` and `remove` refuse to save over a `schedules.json` that does
+    not parse (an agent could otherwise erase every routine); `create_project` makes the project folder with
+    `create_dir`, so a failed parallel create never removes another call's new project. Left open (older than C1, now
+    also reachable by the chief): the repository registry is read and written without a lock and is rewritten when
+    it does not parse; a Briefing thread file that does not parse is replaced.
 
 --------------------------------------------------------------------------------
 

@@ -1356,6 +1356,12 @@ async fn create_project(caller: AgentCaller, Json(body): Json<NewProject>) -> Ap
         }
         reserved = reserve(&["project", "team"], &root.to_string_lossy())?;
     }
+    // Made here, not with create_dir_all: a folder another call just made is never taken over (or removed by undo).
+    if let Err(e) = std::fs::create_dir(&root) {
+        company::release(&reserved);
+        let status = if e.kind() == std::io::ErrorKind::AlreadyExists { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR };
+        return Err(ApiError(status, format!("{}: {e}", root.display())));
+    }
     // Any failure from here takes back the folder, the registration and the reserved limits.
     let undo = |e: String| {
         let _ = std::fs::remove_dir_all(&root);
@@ -1370,7 +1376,6 @@ async fn create_project(caller: AgentCaller, Json(body): Json<NewProject>) -> Ap
     let r = root.clone();
     let brief = body.brief.trim().to_string();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        std::fs::create_dir_all(&r)?;
         let run = |prog: &str, args: &[&str]| -> anyhow::Result<()> {
             let out = std::process::Command::new(prog).args(args).current_dir(&r).env("FORGE_RUNS_ROOT", &r).output()?;
             if !out.status.success() {

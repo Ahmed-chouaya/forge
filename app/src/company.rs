@@ -267,10 +267,14 @@ fn never_ship_list() -> Vec<String> {
     crate::jobs::app_settings()["neverShip"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
-/// The never-ship entry this path is (or is inside), compared by whole path components.
+/// The never-ship entry this path is, is inside, or contains (a repository holding it would reach it), compared by
+/// whole path components.
 pub fn never_ship_path(path: &Path) -> Option<String> {
     let p = canonical(path);
-    never_ship_list().into_iter().filter(|e| is_path_entry(e)).find(|e| p.starts_with(canonical(&expand(e))))
+    never_ship_list().into_iter().filter(|e| is_path_entry(e)).find(|e| {
+        let e = canonical(&expand(e));
+        p.starts_with(&e) || e.starts_with(&p)
+    })
 }
 
 /// The never-ship entry that blocks this repository: by its path, or by its `origin` remote.
@@ -338,6 +342,7 @@ mod tests {
         assert!(never_ship(&sponsy.join("app")).is_some(), "a folder inside");
         assert!(never_ship_path(&p.join("sponsypal/not-yet")).is_some(), "a path not created yet");
         assert!(never_ship(&copy).is_none(), "sponsypal-forge is not sponsypal");
+        assert!(never_ship(&p).is_some(), "a folder that holds a never-ship repository");
         let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(&copy).output().unwrap().status.success());
         git(&["init", "-q"]);
         git(&["remote", "add", "origin", "https://github.com/acme/secret"]);
