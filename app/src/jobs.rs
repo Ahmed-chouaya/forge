@@ -150,7 +150,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250, "weeklyShare": 50, "memoryFreeGB": 2.0, "checkWaitMinutes": 15 });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250, "weeklyShare": 50, "memoryFreeGB": 2.0, "checkWaitMinutes": 15, "projectsFolder": "~/Projects", "neverShip": [], "chiefProjectsPerDay": 2, "chiefTeamsPerDay": 4 });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -213,6 +213,26 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
         let ok = v.as_array().is_some_and(|a| a.iter().all(|p| p.as_u64().is_some_and(|n| (1..=65535).contains(&n) && !crate::sandbox::FORGE_PORTS.contains(&(n as u16)))));
         if !ok {
             bail!("ports agents may reach must be numbers from 1 to 65535, and never forge's own (4545, 4547)");
+        }
+    }
+    // Only when it changed, so a folder that later disappears does not block unrelated saves.
+    if let Some(v) = value.get("projectsFolder").filter(|v| **v != app_settings()["projectsFolder"]) {
+        let p = v.as_str().map(crate::company::expand);
+        if !p.as_ref().is_some_and(|p| p.is_absolute() && p.is_dir() && p != Path::new("/")) {
+            bail!("the projects folder must be an existing folder (an absolute or ~/ path), not /");
+        }
+    }
+    if let Some(v) = value.get("neverShip") {
+        let entry = |e: &str| (e.starts_with('/') || e.starts_with("~/")) || (!e.starts_with('~') && crate::company::normalize_remote(e).is_some());
+        if !v.as_array().is_some_and(|a| a.iter().all(|e| e.as_str().is_some_and(entry))) {
+            bail!("the never-ship list holds one absolute path, ~/ path or repository URL per line");
+        }
+    }
+    for key in ["chiefProjectsPerDay", "chiefTeamsPerDay"] {
+        if let Some(v) = value.get(key) {
+            if !v.as_u64().is_some_and(|n| n <= 20) {
+                bail!("{key} must be a whole number from 0 to 20");
+            }
         }
     }
     write_json(&forge_home().join("app/settings.json"), value)
@@ -3347,6 +3367,32 @@ mod tests {
         v["checkWaitMinutes"] = json!(15);
         save_app_settings(&v).unwrap();
         assert_eq!(app_settings()["memoryFreeGB"], 3.5);
+    }
+
+    #[test]
+    fn the_chiefs_settings_are_checked() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let folder = home.path().join("projects");
+        std::fs::create_dir_all(&folder).unwrap();
+        let with = |k: &str, v: Value| {
+            let mut s = json!({ "permissionMode": "acceptEdits", "projectsFolder": folder.to_string_lossy() });
+            s[k] = v;
+            save_app_settings(&s)
+        };
+        assert!(with("projectsFolder", json!(folder.to_string_lossy())).is_ok());
+        assert!(with("projectsFolder", json!("/")).is_err());
+        assert!(with("projectsFolder", json!(home.path().join("missing").to_string_lossy())).is_err());
+        assert!(with("neverShip", json!(["~/Projects/sponsypal", "/srv/x", "git@github.com:o/r.git", "https://github.com/o/r"])).is_ok());
+        assert!(with("neverShip", json!(["relative/path"])).is_err());
+        assert!(with("neverShip", json!("~/x")).is_err(), "a list, not a string");
+        assert!(with("chiefProjectsPerDay", json!(0)).is_ok());
+        assert!(with("chiefTeamsPerDay", json!(21)).is_err());
+        assert!(with("chiefTeamsPerDay", json!(1.5)).is_err());
+        // The saved folder disappears: saving something else still works.
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(with("chiefTeamsPerDay", json!(3)).is_ok(), "an unchanged projects folder is not checked again");
     }
 
     #[test]

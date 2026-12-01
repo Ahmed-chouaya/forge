@@ -48,12 +48,15 @@ struct Allow {
 const READ: &[&str] = &[
     "/api/repos", "/api/repos/{id}/runs", "/api/repos/{id}/runs/{run}", "/api/repos/{id}/config", "/api/repos/{id}/features", "/api/repos/{id}/rules", "/api/repos/{id}/debt",
     "/api/repos/{id}/method", "/api/repos/{id}/git", "/api/repos/{id}/schedules", "/api/repos/{id}/team", "/api/repos/{id}/backlog", "/api/repos/{id}/rule-ideas", "/api/presets",
-    "/api/schedules", "/api/models", "/api/settings", "/api/jobs", "/api/jobs/{id}", "/api/jobs/{id}/diff", "/api/chats", "/api/chats/{tid}",
+    "/api/schedules", "/api/models", "/api/settings", "/api/jobs", "/api/jobs/{id}", "/api/jobs/{id}/diff", "/api/chats", "/api/chats/{tid}", "/api/company",
 ];
 
-/// The orchestrator's writes (D2 a). Rules that need current state live in the route handlers (see `doc`).
+/// The routine actions the chief may create, in departments that allow them.
+const CHIEF_ROUTINES: &[&str] = &["research", "lead", "github"];
+
+/// The chief of staff's writes (D2 a). Rules that need current state live in the route handlers (see `doc`).
 const ALLOW: &[Allow] = &[
-    Allow { method: "POST", pattern: "/api/repos/{id}/team/chat", keys: Keys::Only(&["text"]), doc: "{text}: message the team lead (it sees \"From the orchestrator:\")" },
+    Allow { method: "POST", pattern: "/api/repos/{id}/team/chat", keys: Keys::Only(&["text"]), doc: "{text}: message the team lead (it sees it as from the chief of staff)" },
     Allow { method: "PUT", pattern: "/api/repos/{id}/team", keys: Keys::Only(&["running", "maxAgents"]), doc: "{running?: bool, maxAgents?: lower than now}: start or pause a team, or run fewer agents" },
     Allow { method: "POST", pattern: "/api/repos/{id}/team/meeting", keys: Keys::Any, doc: "{}: ask the lead for a report now" },
     Allow { method: "POST", pattern: "/api/repos/{id}/team/tasks/{tid}", keys: Keys::FieldIn("action", &["retry", "cancel"]), doc: "{action: \"retry\" | \"cancel\", note?}: retry a blocked task (once per task) or cancel one" },
@@ -63,6 +66,12 @@ const ALLOW: &[Allow] = &[
     Allow { method: "POST", pattern: "/api/schedules/{sid}/run", keys: Keys::Any, doc: "{}: run an automation now (only check, verify or discover automations)" },
     Allow { method: "POST", pattern: "/api/chats/{tid}/act", keys: Keys::FieldIn("action", &["plan", "research", "drop"]), doc: "{repo: id, idea: \"B3\", action: \"plan\" | \"research\" | \"drop\"}: act on a backlog idea" },
     Allow { method: "POST", pattern: "/api/repos/{id}/backlog", keys: Keys::Only(&["title", "note"]), doc: "{title, note}: add an idea to a project's backlog" },
+    Allow { method: "POST", pattern: "/api/projects", keys: Keys::Only(&["name", "brief", "models", "start"]), doc: "{name, brief, models?: {lead, worker, verifier}, start?: bool}: create a new project in the owner's projects folder with a team (counts against the new projects and new teams per 24 hours; never a path on the never-ship list)" },
+    Allow { method: "POST", pattern: "/api/repos", keys: Keys::Only(&["path"]), doc: "{path}: register an existing git repository inside the projects folder (counts as a new project; never one on the never-ship list)" },
+    Allow { method: "POST", pattern: "/api/repos/{id}/team", keys: Keys::Only(&["brief", "models", "start"]), doc: "{brief, models?, start?: bool}: start a team on a project that has none (counts against new teams per 24 hours)" },
+    Allow { method: "POST", pattern: "/api/repos/{id}/schedules", keys: Keys::FieldIn("action", CHIEF_ROUTINES), doc: "{id: \"\", repo: \"\", name, action: \"research\" | \"lead\" | \"github\", dept, prompt, at: \"HH:MM\" | everyHours: n, days: [0-6], label? (github), enabled}: add a routine in a department whose permission allows the action" },
+    Allow { method: "PUT", pattern: "/api/schedules/{sid}", keys: Keys::FieldIn("action", CHIEF_ROUTINES), doc: "the same full body: change a routine you created" },
+    Allow { method: "DELETE", pattern: "/api/schedules/{sid}", keys: Keys::Any, doc: "remove a routine you created" },
 ];
 
 /// Checks a request an agent makes against its allowlist. `matched` is axum's route pattern after routing.
@@ -168,6 +177,8 @@ async fn forge_api(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<V
         }
     }
     let body = args.get("body").filter(|b| !b.is_null());
+    // Before the call: a removed routine's name is gone afterwards.
+    let title = call_title(args);
     let (status, mut value) = call_api(jobs, Some(caller.clone()), &method, &resolved, body).await;
     name_repos(&mut value, &list_repos());
     if !(200..300).contains(&status) {
@@ -176,17 +187,36 @@ async fn forge_api(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<V
     }
     if method != "GET" {
         if let Some(thread) = &caller.thread {
-            orchestrator::add_card(thread, Card::action(&method, path, status, &call_title(args)));
+            let mut card = Card::action(&method, path, status, &title);
+            // A new project or repository: the card links to it.
+            if method == "POST" && (path == "/api/projects" || path == "/api/repos") {
+                card.repo = value["root"].as_str().unwrap_or_default().to_string();
+            }
+            orchestrator::add_card(thread, card);
         }
     }
     Ok(json!({ "status": status, "body": value }))
 }
 
 /// How a forge_api call reads on its card: `POST /api/repos/x/team/tasks/T1 retry` (the UI words it: web/src/ui/cardTitles.ts).
+/// Routines add their name (`POST /api/repos/x/schedules lead Docs check`), and a change or removal names the routine
+/// and its project from the stored routine (`DELETE /api/schedules/s1 Docs check in x`); a new project its name.
 fn call_title(args: &Value) -> String {
     let body = &args["body"];
-    let what = body["action"].as_str().or(body["kind"].as_str()).map(|a| format!(" {a}")).or(body["running"].as_bool().map(|r| format!(" running={r}"))).unwrap_or_default();
-    format!("{} {}{what}", args["method"].as_str().unwrap_or("GET").to_uppercase(), args["path"].as_str().unwrap_or(""))
+    let method = args["method"].as_str().unwrap_or("GET").to_uppercase();
+    let path = args["path"].as_str().unwrap_or("");
+    let mut what = body["action"].as_str().or(body["kind"].as_str()).map(|a| format!(" {a}")).or(body["running"].as_bool().map(|r| format!(" running={r}"))).unwrap_or_default();
+    if method == "POST" && path == "/api/projects" {
+        what = format!(" {}", body["name"].as_str().unwrap_or(""));
+    } else if method == "POST" && path.ends_with("/schedules") {
+        what.push_str(&format!(" {}", body["name"].as_str().unwrap_or("")));
+    } else if let Some(sid) = path.strip_prefix("/api/schedules/").filter(|s| !s.contains('/') && (method == "PUT" || method == "DELETE")) {
+        if let Some(s) = crate::sched::all().into_iter().find(|s| s.id == sid) {
+            let name = if method == "PUT" { body["name"].as_str().unwrap_or(&s.name).to_string() } else { s.name.clone() };
+            what.push_str(&format!(" {name} in {}", repo_name(&s.repo)));
+        }
+    }
+    format!("{method} {path}{what}")
 }
 
 /// The JSON values of `keys` in `current`, hashed: a proposal is applied only if they did not change since.
@@ -195,14 +225,16 @@ pub fn base_hash(current: &Value, keys: &[String]) -> String {
     format!("{:x}", Sha256::digest(Value::Array(picked).to_string().as_bytes()))
 }
 
-/// What a proposal changes: a project's config, method or features file, or its team (brief and models).
+/// What a proposal changes: a project's config, method or features file, its team (brief and models), or the
+/// company's departments.
 pub fn proposal_target(path: &str) -> Result<&'static str, String> {
     match path.rsplit('/').next().unwrap_or("") {
         "config" => Ok("config"),
         "features" => Ok("features"),
         "method" => Ok("method"),
         "team" => Ok("team"),
-        _ => Err("only a project's config, method, features, or the team's brief and models can be proposed".into()),
+        "company" => Ok("company"),
+        _ => Err("only a project's config, method, features, the team's brief and models, or the departments can be proposed".into()),
     }
 }
 
@@ -210,6 +242,9 @@ pub fn proposal_target(path: &str) -> Result<&'static str, String> {
 /// env and whether they are fenced) and `agent` (instructions given to every agent): one Apply would run a command
 /// unfenced or rewrite what agents are told. Method loosening stays proposable: the card shows it and the owner decides.
 fn proposable(kind: &str, patch: &serde_json::Map<String, Value>) -> Result<(), String> {
+    if kind == "company" && (patch.keys().any(|k| k != "departments") || !patch.get("departments").is_some_and(Value::is_array)) {
+        return Err("for the company, only departments (the whole list) can be proposed".into());
+    }
     if kind == "team" && patch.keys().any(|k| k != "brief" && k != "models") {
         return Err("for a team, only brief and models can be proposed".into());
     }
@@ -229,8 +264,8 @@ async fn propose(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Val
     let path = args["path"].as_str().unwrap_or("");
     let resolved = resolve_path(path)?;
     let segments: Vec<&str> = resolved.trim_start_matches("/api/repos/").split('/').collect();
-    if !resolved.starts_with("/api/repos/") || segments.len() != 2 {
-        return Err("propose takes /api/repos/<name>/config, …/method, …/features or …/team".into());
+    if resolved != "/api/company" && (!resolved.starts_with("/api/repos/") || segments.len() != 2) {
+        return Err("propose takes /api/repos/<name>/config, …/method, …/features, …/team, or /api/company (departments)".into());
     }
     let kind = proposal_target(&resolved)?;
     let patch = args["patch"].as_object().cloned().ok_or("patch must be an object of the keys to change")?;
@@ -263,7 +298,7 @@ async fn delegate(jobs: &SharedJobs, caller: &Caller, args: &Value) -> Result<Va
     }
     let title = args["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(task).chars().take(70).collect::<String>();
     let scratch = args["isolation"].as_str() == Some("scratch");
-    let prompt = format!("You are a read-only helper in Forge (started by the owner's orchestrator or a team lead), working in the repository {repo}. Do not edit, commit or build anything{}. Find out the following and answer concretely, with file paths and evidence:\n\n{task}\n\nEnd with a short summary of what you found.", if scratch { " outside this throwaway copy" } else { "" });
+    let prompt = format!("You are a read-only helper in Forge (started by the owner's chief of staff or a team lead), working in the repository {repo}. Do not edit, commit or build anything{}. Find out the following and answer concretely, with file paths and evidence:\n\n{task}\n\nEnd with a short summary of what you found.", if scratch { " outside this throwaway copy" } else { "" });
     let id = orchestrator::start_delegate(jobs, caller.thread.as_deref(), &repo, &format!("Helper: {title}"), prompt, args["model"].as_str().filter(|m| !m.is_empty()), scratch).map_err(|e| format!("{e:#}"))?;
     Ok(json!({ "delegate": id, "note": "It runs read-only; its result comes back to this chat as a delegate message. task_status shows progress." }))
 }
@@ -325,8 +360,8 @@ fn tool_list() -> Value {
     json!([
         {
             "name": "forge_api",
-            "description": format!("Call forge's own API, the same routes the owner's buttons use. Name repositories by folder name: /api/repos/Systms/team. Reads (GET): {}. Writes:\n{}\nEverything else is owner-only: use propose for config, method, features, or a team's brief and models.", READ.join(", "), writes.join("\n")),
-            "inputSchema": { "type": "object", "properties": { "method": { "type": "string", "enum": ["GET", "POST", "PUT"] }, "path": { "type": "string" }, "body": { "type": "object" } }, "required": ["method", "path"] }
+            "description": format!("Call forge's own API, the same routes the owner's buttons use. Name repositories by folder name: /api/repos/Systms/team. Reads (GET): {}. Writes:\n{}\nEverything else is owner-only: use propose for config, method, features, a team's brief and models, or the departments (/api/company).", READ.join(", "), writes.join("\n")),
+            "inputSchema": { "type": "object", "properties": { "method": { "type": "string", "enum": ["GET", "POST", "PUT", "DELETE"] }, "path": { "type": "string" }, "body": { "type": "object" } }, "required": ["method", "path"] }
         },
         {
             "name": "delegate",
@@ -345,7 +380,7 @@ fn tool_list() -> Value {
         },
         {
             "name": "propose",
-            "description": "Propose an owner-only change: the owner sees a card with the before and after and decides. path: /api/repos/<name>/config | method | features | team. patch: the top-level keys to set (for team, only brief or models; for config, never worktree or agent).",
+            "description": "Propose an owner-only change: the owner sees a card with the before and after and decides. path: /api/repos/<name>/config | method | features | team, or /api/company. patch: the top-level keys to set (for team, only brief or models; for config, never worktree or agent; for /api/company, only departments: the whole list, each {id, name, purpose, enabled, repos: \"all\" | [project paths], model, permission: \"research\" | \"plan\"}).",
             "inputSchema": { "type": "object", "properties": { "path": { "type": "string" }, "patch": { "type": "object" }, "why": { "type": "string" } }, "required": ["path", "patch", "why"] }
         }
     ])
@@ -504,8 +539,8 @@ mod tests {
     fn owner_only_routes_stay_owner_only() {
         let owner_only = [
             ("PUT", "/api/settings"), ("PUT", "/api/repos/{id}/config"), ("PUT", "/api/repos/{id}/method"), ("PUT", "/api/repos/{id}/features"), ("PUT", "/api/repos/{id}/gate"),
-            ("POST", "/api/repos/{id}/team/decisions/{did}"), ("POST", "/api/repos/{id}/team/keys/{name}"), ("POST", "/api/repos"), ("DELETE", "/api/repos/{id}"), ("PUT", "/api/remote"),
-            ("POST", "/api/repos/{id}/schedules"), ("PUT", "/api/schedules/{sid}"), ("POST", "/api/projects"), ("POST", "/api/uploads"), ("POST", "/api/repos/{id}/preset"), ("POST", "/api/leftovers/stop"),
+            ("POST", "/api/repos/{id}/team/decisions/{did}"), ("POST", "/api/repos/{id}/team/keys/{name}"), ("DELETE", "/api/repos/{id}"), ("PUT", "/api/remote"),
+            ("POST", "/api/uploads"), ("POST", "/api/repos/{id}/preset"), ("POST", "/api/leftovers/stop"), ("PUT", "/api/company"),
         ];
         for (m, p) in owner_only {
             assert!(allowed(m, p, &json!({})).is_err(), "{m} {p} must be owner-only");
@@ -525,6 +560,33 @@ mod tests {
         assert!(allowed("POST", "/api/repos/{id}/jobs", &json!({ "kind": "agent" })).is_err(), "agents start no agents");
         assert!(allowed("POST", "/api/repos/{id}/jobs", &json!({ "kind": "verify" })).is_ok());
         assert!(allowed("POST", "/api/repos/{id}/team/tasks/{tid}", &json!({ "action": "retry" })).is_ok());
+    }
+
+    #[test]
+    fn chief_body_rules_hold() {
+        assert!(allowed("POST", "/api/projects", &json!({ "name": "x", "brief": "b", "parent": "/etc" })).unwrap_err().contains("parent"), "the folder is the owner's");
+        assert!(allowed("POST", "/api/projects", &json!({ "name": "x", "brief": "b", "models": {}, "start": true })).is_ok());
+        assert!(allowed("POST", "/api/repos", &json!({ "path": "~/Projects/x", "force": true })).is_err());
+        assert!(allowed("POST", "/api/repos/{id}/team", &json!({ "brief": "b", "autoMerge": false })).is_err());
+        for action in ["agent", "verify", "check", "discover", "briefing"] {
+            assert!(allowed("POST", "/api/repos/{id}/schedules", &json!({ "action": action })).is_err(), "{action}");
+            assert!(allowed("PUT", "/api/schedules/{sid}", &json!({ "action": action })).is_err(), "{action}");
+        }
+        assert!(allowed("POST", "/api/repos/{id}/schedules", &json!({ "action": "lead", "dept": "docs" })).is_ok());
+        assert!(allowed("DELETE", "/api/schedules/{sid}", &Value::Null).is_ok());
+        // The parent plan's refusals: a budget raise, a department made directly, App settings proposed.
+        assert!(allowed("PUT", "/api/settings", &json!({ "dailyRepoUsd": 1000 })).is_err());
+        assert!(allowed("PUT", "/api/company", &json!({ "departments": [] })).is_err());
+        assert!(proposal_target("/api/settings").is_err());
+    }
+
+    #[test]
+    fn a_company_proposal_touches_only_departments() {
+        let patch = |v: Value| v.as_object().unwrap().clone();
+        assert!(proposable("company", &patch(json!({ "departments": [] }))).is_ok());
+        assert!(proposable("company", &patch(json!({ "departments": [], "created": [] }))).is_err());
+        assert!(proposable("company", &patch(json!({ "departments": { "id": "x" } }))).is_err(), "the whole list");
+        assert_eq!(proposal_target("/api/company"), Ok("company"));
     }
 
     #[test]

@@ -21,12 +21,13 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/chats"), ("POST", "/api/chats"), ("GET", "/api/chats/{tid}"), ("PUT", "/api/chats/{tid}"), ("POST", "/api/chats/{tid}/messages"), ("POST", "/api/chats/{tid}/act"),
     ("GET", "/api/repos/{id}/backlog"), ("POST", "/api/repos/{id}/backlog"), ("POST", "/api/proposals/{card}"), ("GET", "/api/stop-all"), ("POST", "/api/stop-all"), ("POST", "/api/start-all"),
     ("GET", "/api/jobs"), ("GET", "/api/jobs/{id}"), ("POST", "/api/jobs/{id}/cancel"), ("POST", "/api/jobs/{id}/review"), ("GET", "/api/jobs/{id}/diff"),
+    ("GET", "/api/company"), ("PUT", "/api/company"),
 ];
 
 const AGENT_READS: &[&str] = &[
     "/api/repos", "/api/repos/{id}/runs", "/api/repos/{id}/runs/{run}", "/api/repos/{id}/config", "/api/repos/{id}/features", "/api/repos/{id}/rules", "/api/repos/{id}/debt",
     "/api/repos/{id}/method", "/api/repos/{id}/git", "/api/repos/{id}/schedules", "/api/repos/{id}/team", "/api/repos/{id}/backlog", "/api/repos/{id}/rule-ideas", "/api/presets",
-    "/api/schedules", "/api/models", "/api/settings", "/api/jobs", "/api/jobs/{id}", "/api/jobs/{id}/diff", "/api/chats", "/api/chats/{tid}",
+    "/api/schedules", "/api/models", "/api/settings", "/api/jobs", "/api/jobs/{id}", "/api/jobs/{id}/diff", "/api/chats", "/api/chats/{tid}", "/api/company",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +48,12 @@ const AGENT_WRITES: &[(&str, &str, Rule)] = &[
     ("POST", "/api/schedules/{sid}/run", Rule::Any),
     ("POST", "/api/chats/{tid}/act", Rule::FieldIn("action", &["plan", "research", "drop"])),
     ("POST", "/api/repos/{id}/backlog", Rule::Only(&["title", "note"])),
+    ("POST", "/api/projects", Rule::Only(&["name", "brief", "models", "start"])),
+    ("POST", "/api/repos", Rule::Only(&["path"])),
+    ("POST", "/api/repos/{id}/team", Rule::Only(&["brief", "models", "start"])),
+    ("POST", "/api/repos/{id}/schedules", Rule::FieldIn("action", &["research", "lead", "github"])),
+    ("PUT", "/api/schedules/{sid}", Rule::FieldIn("action", &["research", "lead", "github"])),
+    ("DELETE", "/api/schedules/{sid}", Rule::Any),
 ];
 
 /// What the allowlist should decide, written independently of `tools::allowed`.
@@ -83,6 +90,7 @@ fn word() -> impl Strategy<Value = String> {
         3 => prop::sample::select(vec![
             "text", "running", "maxAgents", "title", "note", "action", "kind", "brief", "autoMerge", "models", "retry", "cancel", "check", "verify", "discover",
             "sendback", "approve", "plan", "research", "drop", "agent", "Retry", "verify ", "", "__proto__",
+            "name", "path", "parent", "start", "dept", "lead", "github", "briefing", "departments",
         ]).prop_map(String::from),
         1 => ".{0,12}",
     ]
