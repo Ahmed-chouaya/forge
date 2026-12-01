@@ -293,6 +293,12 @@ pub fn never_ship(repo: &Path) -> Option<String> {
     never_ship_list().into_iter().filter(|e| !is_path_entry(e)).find(|e| normalize_remote(e).is_some_and(|n| urls.contains(&n)))
 }
 
+/// The never-ship URL entry naming this remote URL (compared as `host/owner/repo`).
+pub fn never_ship_url(url: &str) -> Option<String> {
+    let n = normalize_remote(url)?;
+    never_ship_list().into_iter().filter(|e| !is_path_entry(e)).find(|e| normalize_remote(e).is_some_and(|x| x == n))
+}
+
 pub const EMPTY_NEVER_SHIP: &str = "your never-ship list is empty: add the repositories the chief must never touch in App settings (Chief of staff) before it creates anything";
 
 /// Forge cannot know which repositories are off limits while the owner listed none.

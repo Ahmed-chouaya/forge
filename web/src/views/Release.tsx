@@ -109,8 +109,10 @@ export function Release({ repo, reload }: RepoProps) {
     setRaise((r) => (r?.policy === policy ? { policy, check } : r))
   }
   const confirmRaise = async () => {
-    if (!raise?.check) return
-    const done = await act(() => put(`/api/repos/${repo.id}/ship`, { policy: raise.policy, confirmCreate: Boolean(raise.check?.create) }))
+    const check = raise?.check
+    if (!raise || !check) return
+    // A creation is confirmed for exactly the repository and the commit count the dialog showed.
+    const done = await act(() => put(`/api/repos/${repo.id}/ship`, { policy: raise.policy, confirmCreate: check.create ? { slug: check.create, commits: check.commits } : null }))
     if (done) setRaise(null)
   }
   const live = s.prs.filter((p) => p.state === "open" || p.state === "merged_on_github")

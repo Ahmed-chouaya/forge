@@ -1947,7 +1947,13 @@ pub(crate) fn ignored_clashes(repo: &Path, from: &str, to: &str) -> Result<Vec<S
     if !added.status.success() {
         bail!("{}", String::from_utf8_lossy(&added.stderr).trim());
     }
-    Ok(String::from_utf8_lossy(&added.stdout).split('\0').filter(|p| !p.is_empty() && repo.join(p).symlink_metadata().is_ok()).map(String::from).collect())
+    // A clash at the path itself, or at a parent that is not a real folder (an ignored file `data` where the change adds
+    // `data/seed.sql`, or a symlink): writing there would replace the owner's file or write through the link.
+    let clashes = |p: &str| {
+        let parts: Vec<&str> = p.split('/').collect();
+        (1..parts.len()).any(|n| repo.join(parts[..n].join("/")).symlink_metadata().is_ok_and(|m| !m.is_dir())) || repo.join(p).symlink_metadata().is_ok()
+    };
+    Ok(String::from_utf8_lossy(&added.stdout).split('\0').filter(|p| !p.is_empty() && clashes(p)).map(String::from).collect())
 }
 
 pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: bool) {
@@ -3020,6 +3026,34 @@ mod tests {
         assert!(e.contains("local.db") && e.contains("ignores"), "{e}");
         assert!(crate::store::git(root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_none());
         assert!(wt.is_dir(), "the task's checkout stays for the worker to fix");
+    }
+
+    #[test]
+    fn an_ignored_file_or_symlink_where_a_change_adds_a_folder_is_a_clash() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_main(root);
+        std::fs::write(root.join(".gitignore"), "data\nlinked\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        commit(root, &["-qm", "init"]);
+        let from = crate::store::git(root, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::create_dir_all(root.join("x/data")).unwrap();
+        std::fs::write(root.join("x/data/seed.sql"), "seed").unwrap();
+        std::fs::create_dir_all(root.join("ok")).unwrap();
+        std::fs::write(root.join("ok/new.txt"), "n").unwrap();
+        git_in(root, &["add", "-f", "x", "ok"]);
+        commit(root, &["-qm", "adds"]);
+        git_in(root, &["mv", "x/data", "data"]);
+        commit(root, &["-qm", "move"]);
+        let to = crate::store::git(root, &["rev-parse", "HEAD"]).unwrap();
+        git_in(root, &["checkout", "-q", &from]);
+        std::fs::write(root.join("data"), "the owner's data").unwrap();
+        assert_eq!(ignored_clashes(root, &from, &to).unwrap(), ["data/seed.sql"], "an ignored file named like a folder the change adds");
+        std::fs::remove_file(root.join("data")).unwrap();
+        std::os::unix::fs::symlink("/tmp", root.join("data")).unwrap();
+        assert_eq!(ignored_clashes(root, &from, &to).unwrap(), ["data/seed.sql"], "a symlinked parent");
+        std::fs::remove_file(root.join("data")).unwrap();
+        assert!(ignored_clashes(root, &from, &to).unwrap().is_empty());
     }
 
     #[test]

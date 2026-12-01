@@ -91,6 +91,8 @@ test("the gate blocks agents from changing what constrains them; rule tasks may 
   assert.match(problems(["src/billing/pay.ts"]).join(), /src\/billing\/pay\.ts/);
   assert.match(problems(["src/billing/pay.ts"], true).join(), /src\/billing\/pay\.ts/, "owner-protected paths hold even for rule tasks");
   assert.match(problems([".forge/review/lenses/tests.md"]).join(), /review\/lenses/, "agents cannot rewrite their own reviewers");
+  assert.match(problems([".forge/checks/.lint.sh"]).join(), /\.forge\/checks\/\.lint\.sh/, "a dot-named check script is the owner's too");
+  assert.match(problems([".forge/checks"]).join(), /changed files that constrain you: \.forge\/checks\./, "so is the checks folder replaced by a file or symlink");
   execFileSync("git", ["checkout", "--", "src/billing/pay.ts"], { cwd: root });
 
   writeFileSync(join(root, ".forge/baseline.json"), JSON.stringify({ createdAt: "", initialTotal: 1, counts: { "a.ts::x(r)": 2, "b.ts::new(rule)": 3 } }));

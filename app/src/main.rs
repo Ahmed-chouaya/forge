@@ -108,7 +108,7 @@ async fn list_repos_api(State(jobs): State<SharedJobs>) -> ApiResult {
             let spend = json!({ "today": today, "week": jobs.spent_since(r, jobs::day_start() - 6 * 86_400), "dailyLimit": settings["dailyRepoUsd"], "taskLimit": settings["maxTaskUsd"] });
             let team = team::load(r).map(|t| json!({ "running": t.running, "done": t.done, "decisions": t.decisions.iter().filter(|d| d.answer.is_none()).count(), "blocked": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Blocked && !x.awaiting_lead).count(), "review": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Review && x.pr.is_none()).count(), "pausedReason": t.paused_reason, "keys": t.keys.iter().filter(|k| !keys::is_set(&PathBuf::from(r).join(&k.file), &k.name)).count() }));
             let ship = match release::load(r) {
-                Ok(f) => json!({ "level": f.policy.level, "held": f.held, "slug": crate::store::git(&root, &["remote", "get-url", "origin"]).and_then(|u| company::github_slug(&u)) }),
+                Ok(f) => json!({ "level": f.policy.level, "held": f.held, "slug": crate::store::git(&root, &["config", "--get", "remote.origin.url"]).and_then(|u| company::github_slug(&u)) }),
                 Err(_) => json!({ "level": "local", "held": "the ship state cannot be read", "slug": null }),
             };
             json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)), "spend": spend, "team": team, "ship": ship })
@@ -897,7 +897,7 @@ fn ship_state(r: &str) -> anyhow::Result<Value> {
         "waiting": f.waiting,
         "followed": followed,
         "fetched": rev(&format!("refs/forge/github-fetched/{base}")),
-        "slug": crate::store::git(Path::new(r), &["remote", "get-url", "origin"]).and_then(|u| company::github_slug(&u)),
+        "slug": crate::store::git(Path::new(r), &["config", "--get", "remote.origin.url"]).and_then(|u| company::github_slug(&u)),
         "localForgeCommits": local_forge,
         "prs": prs,
         "waitingMerged": f.prs.iter().filter(|p| p.state == "merged_on_github").count(),
@@ -918,7 +918,7 @@ async fn get_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiResult
 struct ShipPut {
     policy: release::Ship,
     #[serde(default)]
-    confirm_create: bool,
+    confirm_create: Option<release::Confirm>,
 }
 
 async fn put_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body): Json<ShipPut>) -> ApiResult {
@@ -1157,6 +1157,9 @@ struct Review {
     /// Send back on another model ("runtime:model"); empty keeps the task's model.
     #[serde(default)]
     model: String,
+    /// Ship it above local: the commit the page showed (release::shown_commit_matches).
+    #[serde(default)]
+    sha: Option<String>,
 }
 
 async fn review_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath(id): UrlPath<String>, Json(body): Json<Review>) -> ApiResult {
@@ -1173,8 +1176,13 @@ async fn review_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath
                 return Err(ApiError(StatusCode::CONFLICT, "the agent is still working".into()));
             }
             if job.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()) {
-                let (j, jid) = (jobs.clone(), id.clone());
-                let msg = tokio::task::spawn_blocking(move || j.merge(&jid, false, true)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+                let (j, jid, shown) = (jobs.clone(), id.clone(), body.sha.clone());
+                let msg = tokio::task::spawn_blocking(move || {
+                    if !matches!(release::shipping(&job.repo), Ok(None)) {
+                        release::shown_commit_matches(&job, shown.as_deref())?;
+                    }
+                    j.merge(&jid, false, true)
+                }).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
                 return Ok(Json(json!({ "ok": true, "message": msg })));
             }
             jobs.set_review(&id, "approved")?;
@@ -1265,6 +1273,7 @@ fn task_diff(job: &crate::jobs::Job) -> Value {
         "exists": true,
         "branch": job.branch,
         "baseBranch": job.base_branch,
+        "head": git(&["rev-parse", "HEAD"]),
         "committed": git(&["diff", "--no-ext-diff", "--stat", &format!("{base}..HEAD")]).unwrap_or_default(),
         "uncommitted": git(&["diff", "--no-ext-diff", "--stat", "HEAD"]).unwrap_or_default(),
         "untracked": git(&["ls-files", "--others", "--exclude-standard"]).unwrap_or_default().lines().count(),

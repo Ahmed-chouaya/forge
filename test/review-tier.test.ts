@@ -33,6 +33,12 @@ test("touches: what waits for the owner before forge pushes", () => {
   assert.deepEqual(touches([".github/workflows/ci.yml"], [], ask, true), [], "ownedOnly ignores the ask list");
   assert.deepEqual(touches([".forge/runs/x"], [], ["**"], false), [], "forge's run records never count");
   assert.deepEqual(touches([".forge/baseline.json"], [], [], true), [".forge/baseline.json"], "recorded debt is the owner's");
+  // Dot names and a folder replaced by a file or symlink are matched too.
+  assert.deepEqual(touches([".github/workflows/.ci.yml"], [], ask, false), [".github/workflows/.ci.yml"]);
+  assert.deepEqual(touches(["src/auth/.env"], [], ask, false), ["src/auth/.env"]);
+  assert.deepEqual(touches([".forge/checks/.lint.sh", ".forge/checks"], [], [], true), [".forge/checks/.lint.sh", ".forge/checks"]);
+  assert.deepEqual(touches([".forge/runs/.x"], [], ["**"], false), []);
+  assert.deepEqual(touches(["src/pay/x.ts", "src/bill/y.ts", "src/z.ts"], ["src/{pay,bill}/**"], [], true), ["src/pay/x.ts", "src/bill/y.ts"]);
 });
 
 test("touches: the CLI form prints JSON for a commit range", () => {

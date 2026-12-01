@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, matchesGlob } from "node:path";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { loadConfig, loadFeatures, readJson, upgradeConfig, writeJson, type Feature, type ForgeConfig } from "./config.ts";
 import { check } from "./check.ts";
@@ -91,12 +91,39 @@ function readFeatures(text: string | null): Feature[] | null {
   }
 }
 
+const globRegex = new Map<string, RegExp>();
+
+/** Glob matching for the owner's protections: `*` and `**` also match dot names (`.github/**` covers
+ * `.github/workflows/.ci.yml`), and `X/**` covers `X` itself (a folder replaced by a symlink). `{a,b}` and `?` work. */
+export function protects(path: string, glob: string): boolean {
+  let re = globRegex.get(glob);
+  if (!re) {
+    let out = "";
+    let braces = 0;
+    for (let i = 0; i < glob.length; i++) {
+      const c = glob[i];
+      if (glob.startsWith("**/", i)) { out += "(?:.*/)?"; i += 2; }
+      else if (glob.startsWith("/**", i) && i + 3 === glob.length) { out += "(?:/.*)?"; i += 2; }
+      else if (glob.startsWith("**", i)) { out += ".*"; i += 1; }
+      else if (c === "*") out += "[^/]*";
+      else if (c === "?") out += "[^/]";
+      else if (c === "{") { out += "(?:"; braces++; }
+      else if (c === "}" && braces > 0) { out += ")"; braces--; }
+      else if (c === "," && braces > 0) out += "|";
+      else out += c.replace(/[.+^$()|[\]\\]/g, "\\$&");
+    }
+    re = new RegExp(`^${out}$`);
+    globRegex.set(glob, re);
+  }
+  return re.test(path);
+}
+
 export function protectionProblems(root: string, base: string, changed: string[], config: ForgeConfig, ruleTask: boolean, setupTask = false): string[] {
   const problems: string[] = [];
   const protectedGlobs = [...OWNED_BY_OWNER, ...(config.method.protect ?? [])];
   const mayEdit = ruleTask ? RULE_TASK_MAY_EDIT : setupTask ? SETUP_TASK_MAY_EDIT : [];
-  const allowed = (f: string) => mayEdit.some((g) => matchesGlob(f, g)) && !(config.method.protect ?? []).some((g) => matchesGlob(f, g));
-  const touched = changed.filter((f) => protectedGlobs.some((g) => matchesGlob(f, g)) && !allowed(f) && f !== ".forge/baseline.json");
+  const allowed = (f: string) => mayEdit.some((g) => protects(f, g)) && !(config.method.protect ?? []).some((g) => protects(f, g));
+  const touched = changed.filter((f) => protectedGlobs.some((g) => protects(f, g)) && !allowed(f) && f !== ".forge/baseline.json");
   if (touched.length) problems.push(`you changed files that constrain you: ${touched.join(", ")}. The rules, checks and method belong to the owner. Restore them (git checkout ${base} -- <file>) and fix the code instead; if a rule is wrong, say so in your summary.`);
 
   const baseConfig = atBase(root, base, "forge.json");

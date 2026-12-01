@@ -2682,6 +2682,10 @@ pub fn pr_merged_waiting(repo: &str, job: &str, n: u64) -> Result<()> {
 pub fn pr_landed(repo: &str, job: &str, n: u64, note: &str) -> Result<()> {
     with_pr_task(repo, job, |team, tid| {
         let task = team.task_mut(tid).unwrap();
+        // Landed already (forge died before recording the PR as merged): counted once.
+        if task.status == TaskStatus::Done {
+            return;
+        }
         task.status = TaskStatus::Done;
         task.finished = Some(now_secs());
         task.pr = None;
@@ -4275,6 +4279,8 @@ mod tests {
         pr_landed(&repo, "1-agent", 1, "pull request #1 merged on GitHub").unwrap();
         let after = load(&repo).unwrap();
         assert_eq!((task(&after, "T1").status, task(&after, "T1").pr, after.merged_since_lead), (TaskStatus::Done, None, 1));
+        pr_landed(&repo, "1-agent", 1, "pull request #1 merged on GitHub").unwrap();
+        assert_eq!(load(&repo).unwrap().merged_since_lead, 1, "a second landing (after a crash) is not counted again");
         assert_eq!(after.ready(), ["T2"]);
         // A landed review never reads as "merged by the owner" on a task without an open PR.
         let mut plain = plumbing_team(&repo);

@@ -135,13 +135,19 @@ thread_local! {
 impl Github {
     pub fn from_env() -> Github {
         if crate::runtime::test_runtime() {
-            let root = std::env::var_os("FORGE_TEST_GITHUB").map(PathBuf::from).filter(|p| {
-                if !p.is_absolute() {
-                    eprintln!("release: FORGE_TEST_GITHUB must be an absolute path; ignored");
+            // The manual run on real GitHub says so explicitly; any other test forge never falls back to real GitHub.
+            if std::env::var("FORGE_REAL_GITHUB").is_ok_and(|v| v == "1") {
+                return Github { gh: "gh".into(), root: None, poll_secs: 5 };
+            }
+            let gh = std::env::var_os("FORGE_TEST_GH").map(PathBuf::from);
+            let root = std::env::var_os("FORGE_TEST_GITHUB").map(PathBuf::from).filter(|p| p.is_absolute());
+            return match (gh, root) {
+                (Some(gh), Some(root)) => Github { gh, root: Some(root), poll_secs: 5 },
+                _ => {
+                    eprintln!("release: a test forge needs FORGE_TEST_GH and an absolute FORGE_TEST_GITHUB (or FORGE_REAL_GITHUB=1); every GitHub step fails");
+                    Github { gh: "/nonexistent/forge-test-gh".into(), root: Some("/nonexistent/forge-test-github".into()), poll_secs: 5 }
                 }
-                p.is_absolute()
-            });
-            return Github { gh: std::env::var_os("FORGE_TEST_GH").map(PathBuf::from).unwrap_or_else(|| "gh".into()), root, poll_secs: 5 };
+            };
         }
         Github { gh: "gh".into(), root: None, poll_secs: 60 }
     }
@@ -292,14 +298,19 @@ pub(crate) static GIT_CALLS: Mutex<Vec<Vec<String>>> = Mutex::new(vec![]);
 fn git_cmd(repo: &str, g: &Github, args: &[&str]) -> Command {
     let mut opts: Vec<String> = SAFE_GIT.iter().map(|s| s.to_string()).collect();
     opts.extend(["credential.helper=".to_string(), format!("credential.helper=!'{}' auth git-credential", g.gh.display()), "protocol.https.allow=always".into(), "core.askPass=".into(), "http.lowSpeedLimit=1000".into(), "http.lowSpeedTime=30".into()]);
-    if let Some(root) = &g.root {
-        opts.push(format!("url.{}/.insteadOf=https://github.com/", root.display()));
-        opts.push("protocol.file.allow=always".into());
+    match &g.root {
+        Some(root) => {
+            opts.push(format!("url.{}/.insteadOf=https://github.com/", root.display()));
+            opts.push("protocol.file.allow=always".into());
+        }
+        None => opts.push("url.https://github.com/.insteadOf=https://github.com/".into()),
     }
     #[cfg(test)]
     GIT_CALLS.lock().unwrap().push(args.iter().map(|a| a.to_string()).collect());
     let mut c = Command::new("git");
     c.args(opts.iter().flat_map(|o| ["-c", o.as_str()])).args(args).current_dir(repo).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
+    // The owner's global and system git config (url rewrites, push options, helpers) never shapes a release step.
+    c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
     if let Some(root) = &g.root {
         c.env("FORGE_TEST_GITHUB", root);
     }
@@ -426,8 +437,20 @@ fn pr_view(g: &Github, slug: &str, n: u64) -> Result<(String, Option<String>, Op
 
 /// `owner/name` of origin on GitHub; None without origin; an error for a remote that is not GitHub.
 fn slug(repo: &str) -> Result<Option<String>> {
-    let Some(url) = crate::store::git(Path::new(repo), &["remote", "get-url", "origin"]) else { return Ok(None) };
-    crate::company::github_slug(&url).map(Some).ok_or_else(|| anyhow!("origin ({url}) is not on GitHub: forge ships only to GitHub"))
+    let Some(url) = crate::store::git(Path::new(repo), &["config", "--get", "remote.origin.url"]) else { return Ok(None) };
+    crate::company::github_slug(&url).map(Some).ok_or_else(|| anyhow!("origin ({}) is not on GitHub: forge ships only to GitHub", without_userinfo(&url)))
+}
+
+/// A remote URL without `user:password@`, for messages.
+fn without_userinfo(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+            format!("{scheme}://{host}{}{path}", if rest.contains('/') { "/" } else { "" })
+        }
+        None => url.to_string(),
+    }
 }
 
 fn folder(repo: &str) -> String {
@@ -456,15 +479,22 @@ pub(crate) fn local_only(repo: &str, from: &str, base: &str) -> (usize, Vec<Stri
 /// Commits the push would add that a branch or tag of the main checkout also has: the owner's local commits or
 /// forge's settings commits, which must never be published.
 fn foreign_commits(repo: &str, sha: &str, followed: &str) -> Result<Vec<String>> {
-    let list = |args: &[&str]| -> Result<HashSet<String>> {
-        let out = Command::new("git").args(args).current_dir(repo).output()?;
+    let list = |args: &[&str], input: &str| -> Result<HashSet<String>> {
+        let mut child = Command::new("git").args(args).current_dir(repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        child.stdin.take().unwrap().write_all(input.as_bytes())?;
+        let out = child.wait_with_output()?;
         if !out.status.success() {
-            bail!("git rev-list: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim());
         }
         Ok(String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect())
     };
-    let pushed = list(&["rev-list", sha, &format!("^{followed}")])?;
-    let local = list(&["rev-list", "--branches", "--tags", &format!("^{followed}")])?;
+    let pushed = list(&["rev-list", sha, &format!("^{followed}")], "")?;
+    // Every ref of the main checkout and every reflog entry (remote-tracking refs of other remotes, the stash, commits
+    // only a reflog still holds) is this machine's; only forge's own refs and origin's (GitHub's, already public) are not.
+    const NOT_LOCAL: [&str; 2] = ["--exclude=refs/forge/*", "--exclude=refs/remotes/origin/*"];
+    let logged = list(&[&["log", "-g", "--format=%H"][..], &NOT_LOCAL, &["--all"]].concat(), "")?;
+    let tips: String = logged.into_iter().chain([format!("^{followed}")]).map(|l| l + "\n").collect();
+    let local = list(&[&["rev-list"][..], &NOT_LOCAL, &["--all", "--stdin"]].concat(), &tips)?;
     let mut found: Vec<String> = pushed.intersection(&local).map(|s| short(s).to_string()).collect();
     found.sort();
     Ok(found)
@@ -484,7 +514,8 @@ fn never_ship_problem(repo: &str) -> Option<String> {
     if crate::company::never_ship_empty() {
         return Some("your never-ship list is empty: add the repositories forge must never ship in App settings first".into());
     }
-    crate::company::never_ship(Path::new(repo)).map(|e| format!("{} is on your never-ship list ({e})", folder(repo)))
+    let entry = crate::company::never_ship(Path::new(repo)).or_else(|| slug(repo).ok().flatten().and_then(|s| crate::company::never_ship_url(&github_url(&s))));
+    entry.map(|e| format!("{} is on your never-ship list ({e})", folder(repo)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -586,7 +617,7 @@ fn create(repo: &str, base: &str) -> Result<String> {
         }
         Some((true, true)) => {}
     }
-    match crate::store::git(Path::new(repo), &["remote", "get-url", "origin"]) {
+    match crate::store::git(Path::new(repo), &["config", "--get", "remote.origin.url"]) {
         None => {
             let url = github_url(&slug);
             let ok = Command::new("git").args(["remote", "add", "origin", &url]).current_dir(repo).output()?;
@@ -615,8 +646,15 @@ fn create(repo: &str, base: &str) -> Result<String> {
     fetch_base(repo, &g, &slug.to_lowercase(), base)
 }
 
+/// What the owner confirmed in the creation dialog: forge creates only that repository with that much of main.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Confirm {
+    pub slug: String,
+    pub commits: usize,
+}
+
 /// The owner's PUT of the policy (only the owner's Release tab calls it).
-pub fn set_policy(repo: &str, new: Ship, confirm_create: bool) -> Result<ShipFile> {
+pub fn set_policy(repo: &str, new: Ship, confirm_create: Option<Confirm>) -> Result<ShipFile> {
     if !["local", "pr"].contains(&new.level.as_str()) {
         bail!("level must be local or pr");
     }
@@ -642,8 +680,11 @@ pub fn set_policy(repo: &str, new: Ship, confirm_create: bool) -> Result<ShipFil
             bail!("{}", r.problems.join("; "));
         }
         let fetched = match &r.create {
-            Some(slug) if !confirm_create => bail!("confirm that forge creates github.com/{slug} and uploads main"),
-            Some(_) => create(repo, &new.base)?,
+            Some(slug) => match confirm_create {
+                None => bail!("confirm that forge creates github.com/{slug} and uploads main"),
+                Some(c) if c.slug == *slug && c.commits == r.commits => create(repo, &new.base)?,
+                Some(_) => bail!("the repository to create or this machine's main changed since you confirmed: check again"),
+            },
             None => r.fetched.clone().ok_or_else(|| anyhow!("GitHub's {} could not be read", new.base))?,
         };
         let l = lock(repo);
@@ -704,15 +745,66 @@ fn pr_text(task: Option<&crate::team::Task>, job: &Job, sha: &str, repo: &str) -
 /// The Keys panel's values (8 characters or more) found in the lines the push adds or in the PR text: `<KEY> from
 /// <file>`, never the value. Catches accidents; not a wall against an agent that wants to leak something.
 fn secret_hits(repo: &str, team: Option<&crate::team::Team>, followed: &str, sha: &str, text: &str) -> Vec<String> {
-    let Some(team) = team else { return vec![] };
-    let values: Vec<(String, &crate::keys::KeyRequest)> = team.keys.iter().filter_map(|k| crate::keys::value(&Path::new(repo).join(&k.file), &k.name).filter(|v| v.chars().count() >= 8).map(|v| (v, k))).collect();
+    let root = Path::new(repo);
+    // The Keys panel's keys, and every value in the env files forge copies into task clones.
+    let mut values: Vec<(String, String)> = team.map(|t| t.keys.iter().filter_map(|k| crate::keys::value(&root.join(&k.file), &k.name).map(|v| (v, format!("{} from {}", k.name, k.file)))).collect()).unwrap_or_default();
+    for f in crate::sandbox::env_files(root) {
+        let rel = f.strip_prefix(root).unwrap_or(&f).display().to_string();
+        for line in std::fs::read_to_string(&f).unwrap_or_default().lines() {
+            let t = line.trim_start().trim_start_matches("export ");
+            if let Some((k, v)) = t.split_once('=') {
+                values.push((v.trim().trim_matches('"').trim_matches('\'').to_string(), format!("{} from {rel}", k.trim())));
+            }
+        }
+    }
+    values.retain(|(v, _)| v.chars().count() >= 8);
     if values.is_empty() {
         return vec![];
     }
-    let out = Command::new("git").args(["log", "-p", "--text", "--no-ext-diff", "--no-textconv", "--format=", &format!("{followed}..{sha}")]).current_dir(repo).output();
-    let Some(diff) = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) else { return vec!["(forge could not read the change to search it)".into()] };
+    let git = |args: &[&str]| Command::new("git").args(["-c", "color.ui=never", "-c", "core.quotePath=false"]).args(args).current_dir(repo).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let range = format!("{followed}..{sha}");
+    // Merge commits' own changes too (-m), and every commit message.
+    let (Some(diff), Some(messages)) = (git(&["log", "-p", "-m", "--no-color", "--text", "--no-ext-diff", "--no-textconv", "--format=", &range]), git(&["log", "--format=%B", &range])) else { return vec!["(forge could not read the change to search it)".into()] };
     let added: String = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).collect::<Vec<_>>().join("\n");
-    values.iter().filter(|(v, _)| added.contains(v.as_str()) || text.contains(v.as_str())).map(|(_, k)| format!("{} from {}", k.name, k.file)).collect()
+    let mut hits: Vec<String> = values.into_iter().filter(|(v, _)| added.contains(v.as_str()) || messages.contains(v.as_str()) || text.contains(v.as_str())).map(|(_, name)| name).collect();
+    hits.sort();
+    hits.dedup();
+    hits
+}
+
+/// Paths the push adds that this machine keeps out of git: the env files forge copies into clones, and anything the
+/// main checkout ignores (its .gitignore and .git/info/exclude, which a clone does not have).
+fn ignored_added(repo: &str, followed: &str, sha: &str) -> Result<Vec<String>> {
+    let root = Path::new(repo);
+    let out = Command::new("git").args(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", followed, sha]).current_dir(repo).output()?;
+    if !out.status.success() {
+        bail!("git diff: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let added: Vec<String> = String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+    if added.is_empty() {
+        return Ok(vec![]);
+    }
+    let env: Vec<String> = crate::sandbox::env_files(root).iter().map(|f| f.strip_prefix(root).unwrap_or(f).display().to_string()).collect();
+    let mut child = Command::new("git").args(["check-ignore", "--no-index", "--stdin", "-z"]).current_dir(repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    child.stdin.take().unwrap().write_all(added.join("\0").as_bytes())?;
+    let out = child.wait_with_output()?;
+    // Exit 1: nothing is ignored; anything else but 0 is an error.
+    if !matches!(out.status.code(), Some(0) | Some(1)) {
+        bail!("git check-ignore: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let ignored: HashSet<String> = String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+    Ok(added.into_iter().filter(|p| ignored.contains(p) || env.contains(p)).collect())
+}
+
+/// Above local the owner's Ship it names the commit their page showed: it ships only while that is still the task's
+/// commit (a worker run after the page loaded never ships unseen).
+pub fn shown_commit_matches(job: &Job, shown: Option<&str>) -> Result<()> {
+    let wt = job.worktree.as_deref().ok_or_else(|| anyhow!("this task ran in place: there is nothing to ship"))?;
+    let now = crate::jobs::fetch_task(Path::new(&job.repo), Path::new(wt), &job.id)?;
+    match shown {
+        Some(s) if !s.is_empty() && s == now => Ok(()),
+        _ => bail!("the work changed since this page showed it (now {}): look at it again, then Ship it", short(&now)),
+    }
 }
 
 /// Technical Plan §3: push exactly the verified commit to the task's own branch and open (or adopt) its PR. Runs under
@@ -770,6 +862,10 @@ pub fn ship(jobs: &Jobs, job: &Job, sha: &str, owner: bool, force: bool, known_r
         bail!("{LEAD_STUCK}: this change carries commits from this machine's main that GitHub lacks ({}); rebuild it on GitHub's version", foreign.join(", "));
     }
     let (title, body) = pr_text(task.as_ref(), job, sha, repo);
+    let ignored = ignored_added(repo, &followed, sha).map_err(wait)?;
+    if !ignored.is_empty() {
+        return Err(anyhow::Error::new(crate::jobs::Refused { text: format!("your change commits files this machine keeps out of git: {}; remove them from every commit (forge never pushes them)", ignored.join(", ")), units: vec![], other_problems: 1 }));
+    }
     let hits = secret_hits(repo, team.as_ref(), &followed, sha, &format!("{title}\n{body}"));
     if !hits.is_empty() {
         return Err(anyhow::Error::new(crate::jobs::Refused { text: format!("your change contains the value of the key {}; remove it from every commit (forge never pushes stored secrets)", hits.join(", ")), units: vec![], other_problems: 1 }));
@@ -873,7 +969,8 @@ pub fn follow(repo: &str, g: &Github) -> Result<()> {
         hold(repo, &format!("GitHub's {base} was rewritten: it no longer contains {}. Fix GitHub's branch, then Resume; if the rewrite was intended, set the project to Local and back to Pull request, which accepts GitHub's branch as it is now", short(&old)));
         return Ok(());
     } else {
-        let note = match crate::temper::touches(repo, &old, &fetched, true, &[]) {
+        // Owner-owned files and features.json (the bar forge verifies against; a fast-forward would bring it here).
+        let note = match crate::temper::touches(repo, &old, &fetched, false, &["features.json".to_string()]) {
             Ok(files) if files.is_empty() => None,
             Ok(files) => Some(format!("GitHub's {base} changed {}: forge keeps working from {} until you accept", files.join(", "), short(&old))),
             Err(e) => Some(format!("forge could not list what GitHub's {base} changed ({e:#}): forge keeps working from {} until you accept", short(&old))),
@@ -1183,7 +1280,7 @@ pub(crate) mod fixture {
             self.github.join("owner/sandbox.git")
         }
         pub fn raise(&self) {
-            set_policy(&self.repo, Ship { level: "pr".into(), ..Default::default() }, false).unwrap();
+            set_policy(&self.repo, Ship { level: "pr".into(), ..Default::default() }, None).unwrap();
         }
         pub fn rev(&self, r: &str) -> Option<String> {
             rev(&self.repo, r)
@@ -1270,7 +1367,7 @@ mod tests {
         assert!(problems(&policy).contains("not on GitHub"));
         git_in(fx.root(), &["remote", "set-url", "origin", "https://github.com/owner/sandbox.git"]);
         assert!(problems(&Ship { base: "nope".into(), ..policy.clone() }).contains("no branch nope"));
-        assert!(set_policy(&fx.repo, Ship { base: "nope".into(), ..policy.clone() }, false).is_err());
+        assert!(set_policy(&fx.repo, Ship { base: "nope".into(), ..policy.clone() }, None).is_err());
         assert_eq!(load(&fx.repo).unwrap().policy.level, "local", "a refused raise saves nothing");
 
         fx.forge_commit();
@@ -1286,8 +1383,8 @@ mod tests {
         let f = load(&fx.repo).unwrap();
         assert_eq!(f.log.last().unwrap().note, "set to Pull request");
         assert_eq!(fx.rev("refs/forge/github/main"), fx.on_github("main"), "followed is GitHub's main, not the owner's");
-        assert!(set_policy(&fx.repo, Ship { base: "dev".into(), ..policy.clone() }, false).unwrap_err().to_string().contains("only while the project is at Local"));
-        set_policy(&fx.repo, Ship::default(), false).unwrap();
+        assert!(set_policy(&fx.repo, Ship { base: "dev".into(), ..policy.clone() }, None).unwrap_err().to_string().contains("only while the project is at Local"));
+        set_policy(&fx.repo, Ship::default(), None).unwrap();
         assert_eq!(load(&fx.repo).unwrap().log.last().unwrap().note, "set to Local");
     }
 
@@ -1299,10 +1396,14 @@ mod tests {
         let policy = Ship { level: "pr".into(), ..Default::default() };
         let r = raise_check(&fx.repo, &policy);
         assert_eq!((r.create.as_deref(), r.commits, r.local_own), (Some("forge-e2e/sandbox"), 2, 1), "{:?}", r.problems);
-        assert!(set_policy(&fx.repo, policy.clone(), false).unwrap_err().to_string().contains("confirm"));
+        assert!(set_policy(&fx.repo, policy.clone(), None).unwrap_err().to_string().contains("confirm"));
+        let ok = || Some(Confirm { slug: "forge-e2e/sandbox".into(), commits: 2 });
+        assert!(set_policy(&fx.repo, policy.clone(), Some(Confirm { slug: "forge-e2e/other".into(), commits: 2 })).unwrap_err().to_string().contains("changed since you confirmed"));
+        assert!(set_policy(&fx.repo, policy.clone(), Some(Confirm { slug: "forge-e2e/sandbox".into(), commits: 1 })).unwrap_err().to_string().contains("changed since you confirmed"), "main grew after the dialog");
+        assert!(!fx.github.join("forge-e2e/sandbox.git").exists());
         // Forge stopped after creating it last time: it is used, not created again.
         fx.gh(&["repo", "create", "sandbox", "--private"]);
-        set_policy(&fx.repo, policy.clone(), true).unwrap();
+        set_policy(&fx.repo, policy.clone(), ok()).unwrap();
         assert_eq!(fx.calls().matches("repo create").count(), 1);
         assert_eq!(crate::store::git(fx.root(), &["remote", "get-url", "origin"]).as_deref(), Some("https://github.com/forge-e2e/sandbox.git"));
         let pushed = crate::store::git(&fx.github.join("forge-e2e/sandbox.git"), &["rev-parse", "main"]);
@@ -1310,17 +1411,17 @@ mod tests {
         assert_eq!(fx.rev("refs/forge/github/main"), pushed);
 
         // An existing public repository of that name is refused.
-        set_policy(&fx.repo, Ship::default(), false).unwrap();
+        set_policy(&fx.repo, Ship::default(), None).unwrap();
         git_in(fx.root(), &["remote", "remove", "origin"]);
         std::fs::write(fx.github.join("prs.json"), r#"{"repos": {"forge-e2e/sandbox": {"next": 1, "prs": [], "public": true}}}"#).unwrap();
-        assert!(set_policy(&fx.repo, policy.clone(), true).unwrap_err().to_string().contains("public"));
+        assert!(set_policy(&fx.repo, policy.clone(), ok()).unwrap_err().to_string().contains("public"));
         // A private repository of that name holding something else (no main): never uploaded into.
         std::fs::write(fx.github.join("prs.json"), r#"{"repos": {}}"#).unwrap();
         let other = fx.github.join("forge-e2e/sandbox.git");
         let main = crate::store::git(&other, &["rev-parse", "main"]).unwrap();
         git_in(&other, &["update-ref", "refs/heads/master", &main]);
         git_in(&other, &["update-ref", "-d", "refs/heads/main"]);
-        assert!(set_policy(&fx.repo, policy, true).unwrap_err().to_string().contains("is not this project's"));
+        assert!(set_policy(&fx.repo, policy, ok()).unwrap_err().to_string().contains("is not this project's"));
         assert_eq!(crate::store::git(&other, &["rev-parse", "-q", "--verify", "refs/heads/main"]), None);
     }
 
@@ -1421,7 +1522,7 @@ mod tests {
         assert!(!fx.home.path().join("base.log").exists(), "nothing verified before the owner says so");
         assert!(fx.jobs.merge(&id, false, true).unwrap().starts_with(PR_OPEN), "the owner's Ship it");
 
-        set_policy(&fx.repo, Ship { level: "pr".into(), ask: vec![], outside_text_level: "local".into(), ..Default::default() }, false).unwrap();
+        set_policy(&fx.repo, Ship { level: "pr".into(), ask: vec![], outside_text_level: "local".into(), ..Default::default() }, None).unwrap();
         let (cfg_job, _) = fx.task("1795661000004-agent", "Tune forge", &[("forge.json", "{\"version\": 2, \"checks\": [], \"verifiers\": [], \"x\": 1}\n")]);
         assert!(err(fx.jobs.merge(&cfg_job, false, false)).contains("touches forge.json"), "owner-owned files ask with an empty list");
         let (outside, _) = fx.task("1795661000005-agent", "Fix issue 12", &[("fix.txt", "x\n")]);
@@ -1430,6 +1531,10 @@ mod tests {
         let (plain, _) = fx.task("1795661000006-agent", "Plain change", &[("plain.txt", "x\n")]);
         std::fs::write(fx.home.path().join("touches-fails"), "").unwrap();
         assert!(err(fx.jobs.merge(&plain, false, false)).contains("could not list"), "a failing matcher asks");
+        std::fs::remove_file(fx.home.path().join("touches-fails")).unwrap();
+        set_policy(&fx.repo, Ship { level: "pr".into(), ..Default::default() }, None).unwrap();
+        let (dotted, _) = fx.task("1795661000020-agent", "Hidden workflow", &[(".github/workflows/.ci.yml", "on: push\n")]);
+        assert_eq!(err(fx.jobs.merge(&dotted, false, false)), "waits for your Ship it: touches .github/workflows/.ci.yml", "a dot-named workflow asks too");
     }
 
     #[test]
@@ -1618,7 +1723,7 @@ mod tests {
         git_in(&dir, &["add", "-A"]);
         commit(&dir, &["-qm", "extra"]);
         git_in(&dir, &["push", "-q", "origin", &format!("HEAD:{branch}")]);
-        set_policy(&fx.repo, Ship::default(), false).unwrap();
+        set_policy(&fx.repo, Ship::default(), None).unwrap();
         let main_before = fx.rev("refs/heads/main");
         fx.gh(&["pr", "merge", "1", "--repo", "owner/sandbox", "--squash"]);
         follow(&fx.repo, &fx.g()).unwrap();
@@ -1643,7 +1748,7 @@ mod tests {
         assert!(err(fx.jobs.merge(&id, false, false)).starts_with(MERGE_WAIT));
         assert_eq!(fx.rev("refs/heads/main"), main_before);
         assert!(crate::jobs::plan_worktree(&fx.repo, "1795661000019-agent", "x").is_err());
-        assert!(set_policy(&fx.repo, Ship::default(), false).is_err());
+        assert!(set_policy(&fx.repo, Ship::default(), None).is_err());
         assert_eq!(std::fs::read_to_string(file(&fx.repo)).unwrap(), "{ broken", "never overwritten");
     }
 
@@ -1659,8 +1764,141 @@ mod tests {
         }
         // The rule and gate switches, presets and init jobs write files that come from GitHub above local.
         assert_eq!(crate::from_github(&fx.repo).unwrap_err().to_string(), SETTINGS_REFUSAL);
-        set_policy(&fx.repo, Ship::default(), false).unwrap();
+        set_policy(&fx.repo, Ship::default(), None).unwrap();
         assert!(crate::from_github(&fx.repo).is_ok());
+    }
+
+    /// A commit only a reflog of the main checkout still holds is this machine's: never published.
+    #[test]
+    fn a_commit_only_a_reflog_holds_is_never_pushed() {
+        let Some(fx) = new() else { return };
+        fx.raise();
+        git_in(fx.root(), &["checkout", "-q", "-b", "scratch"]);
+        std::fs::write(fx.root().join("private.txt"), "mine\n").unwrap();
+        git_in(fx.root(), &["add", "private.txt"]);
+        commit(fx.root(), &["-qm", "private work"]);
+        let private = fx.rev("HEAD").unwrap();
+        git_in(fx.root(), &["checkout", "-q", "main"]);
+        git_in(fx.root(), &["branch", "-q", "-D", "scratch"]);
+        let (ws, id) = crate::jobs::test_repo::task_clone(&fx.jobs, &fx.repo, "1795661000021-agent", "Carries it", &[("w.txt", "w\n")]);
+        let wt = PathBuf::from(ws.worktree.unwrap());
+        git_in(&wt, &["fetch", "-q", &fx.repo, &private]);
+        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-edit", "FETCH_HEAD"]);
+        fx.jobs.set_verified(&id, crate::store::git(&wt, &["rev-parse", "HEAD"]));
+        let e = err(fx.jobs.merge(&id, false, false));
+        assert!(e.starts_with(LEAD_STUCK) && e.contains(short(&private)), "{e}");
+    }
+
+    #[test]
+    fn ignored_files_env_values_merge_diffs_and_messages_never_reach_github() {
+        let Some(fx) = new() else { return };
+        fx.raise();
+        // The owner's own git config must not hide added lines from the search.
+        git_in(fx.root(), &["config", "color.ui", "always"]);
+        std::fs::write(fx.root().join(".env"), "DATABASE_URL=postgres://u:hunter2secret@h/db\n").unwrap();
+        std::fs::write(fx.root().join(".git/info/exclude"), "local.cfg\n").unwrap();
+        let refused = |job: &str| fx.jobs.merge(job, false, false).unwrap_err().downcast::<crate::jobs::Refused>().map(|r| r.text).unwrap_or_else(|e| format!("not refused: {e:#}"));
+        let (excluded, _) = fx.task("1795661000022-agent", "Commits a local file", &[("local.cfg", "x\n")]);
+        assert!(refused(&excluded).contains("keeps out of git: local.cfg"));
+        let (ws, env) = crate::jobs::test_repo::task_clone(&fx.jobs, &fx.repo, "1795661000023-agent", "Commits the env file", &[("w.txt", "w\n")]);
+        let wt = PathBuf::from(ws.worktree.unwrap());
+        git_in(&wt, &["add", "-f", ".env"]);
+        commit(&wt, &["-qm", "env"]);
+        fx.jobs.set_verified(&env, crate::store::git(&wt, &["rev-parse", "HEAD"]));
+        assert!(refused(&env).contains("keeps out of git: .env"));
+        // No team, no Keys panel: the env file's values are searched anyway, in diffs and in messages.
+        let (leak, _) = fx.task("1795661000024-agent", "Leaks a value", &[("conf.txt", "url = postgres://u:hunter2secret@h/db\n")]);
+        let text = refused(&leak);
+        assert!(text.contains("DATABASE_URL from .env") && !text.contains("hunter2"), "{text}");
+        let (ws, msg) = crate::jobs::test_repo::task_clone(&fx.jobs, &fx.repo, "1795661000025-agent", "Says it", &[("m.txt", "m\n")]);
+        let wt = PathBuf::from(ws.worktree.unwrap());
+        std::fs::write(wt.join("m.txt"), "m, longer\n").unwrap();
+        commit(&wt, &["-qam", "connect with postgres://u:hunter2secret@h/db"]);
+        fx.jobs.set_verified(&msg, crate::store::git(&wt, &["rev-parse", "HEAD"]));
+        assert!(refused(&msg).contains("DATABASE_URL from .env"), "a commit message");
+        // The value only in a merge commit's own change.
+        let (ws, merged) = crate::jobs::test_repo::task_clone(&fx.jobs, &fx.repo, "1795661000026-agent", "Merges", &[("a.txt", "task\n")]);
+        let wt = PathBuf::from(ws.worktree.unwrap());
+        git_in(&wt, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+        std::fs::write(wt.join("b.txt"), "side\n").unwrap();
+        git_in(&wt, &["add", "b.txt"]);
+        commit(&wt, &["-qm", "side"]);
+        git_in(&wt, &["checkout", "-q", "-"]);
+        git_in(&wt, &["-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-commit", "side"]);
+        std::fs::write(wt.join("b.txt"), "side postgres://u:hunter2secret@h/db\n").unwrap();
+        git_in(&wt, &["add", "b.txt"]);
+        commit(&wt, &["-qm", "merge side"]);
+        fx.jobs.set_verified(&merged, crate::store::git(&wt, &["rev-parse", "HEAD"]));
+        assert!(refused(&merged).contains("DATABASE_URL from .env"), "a merge commit's own change");
+    }
+
+    #[test]
+    fn features_json_from_github_waits_for_accept_and_ship_it_names_its_commit() {
+        let Some(fx) = new() else { return };
+        fx.raise();
+        let old = fx.rev("refs/forge/github/main");
+        fx.github_commit(&[("features.json", "{\"features\": [{\"id\": \"x\", \"path\": null}]}\n")]);
+        follow(&fx.repo, &fx.g()).unwrap();
+        assert_eq!(fx.rev("refs/forge/github/main"), old, "a features change on GitHub is not accepted unseen");
+        assert!(load(&fx.repo).unwrap().waiting.github.unwrap().contains("features.json"));
+
+        let (id, sha) = fx.task("1795661000027-agent", "Shown", &[("s.txt", "s\n")]);
+        let job = fx.jobs.job(&id).unwrap();
+        assert!(shown_commit_matches(&job, Some(&sha)).is_ok());
+        assert!(shown_commit_matches(&job, Some(&"0".repeat(40))).unwrap_err().to_string().contains("changed since this page showed it"));
+        assert!(shown_commit_matches(&job, None).is_err());
+    }
+
+    #[test]
+    fn the_never_ship_list_names_the_github_address_forge_pushes_to() {
+        let Some(fx) = new() else { return };
+        git_in(fx.root(), &["remote", "set-url", "origin", "https://github.com/owner/sandbox/extra.git"]);
+        write_json(&fx.home.path().join("app/settings.json"), &json!({ "neverShip": ["https://github.com/owner/sandbox"], "memoryFreeGB": 0.5 })).unwrap();
+        assert!(raise_check(&fx.repo, &Ship { level: "pr".into(), ..Default::default() }).problems.join(" ").contains("never-ship"));
+        assert_eq!(without_userinfo("https://user:tok3n@gitlab.com/o/r.git"), "https://gitlab.com/o/r.git");
+        assert_eq!(without_userinfo("git@gitlab.com:o/r.git"), "git@gitlab.com:o/r.git");
+        git_in(fx.root(), &["remote", "set-url", "origin", "https://user:tok3n@gitlab.com/o/r.git"]);
+        assert!(!raise_check(&fx.repo, &Ship::default()).problems.join(" ").contains("tok3n"));
+    }
+
+    #[test]
+    fn the_owners_global_git_config_never_shapes_a_release_step() {
+        let Some(fx) = new() else { return };
+        fx.raise();
+        let cfg = fx.home.path().join("owner.gitconfig");
+        std::fs::write(&cfg, "[url \"/nowhere/\"]\n\tinsteadOf = https://github.com/owner/\n[push]\n\tfollowTags = true\n").unwrap();
+        unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &cfg) };
+        fx.github_commit(&[("c.txt", "c\n")]);
+        let followed = follow(&fx.repo, &fx.g());
+        unsafe { std::env::remove_var("GIT_CONFIG_GLOBAL") };
+        followed.unwrap();
+        assert_eq!(fx.rev("refs/forge/github/main"), fx.on_github("main"));
+    }
+
+    #[test]
+    fn a_test_forge_without_its_stand_in_never_reaches_real_github() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let vars = ["FORGE_TEST_RUNTIME", "FORGE_TEST_GH", "FORGE_TEST_GITHUB", "FORGE_REAL_GITHUB"];
+        let set = |v: &[(&str, &str)]| {
+            for k in vars {
+                unsafe { std::env::remove_var(k) };
+            }
+            for (k, x) in v {
+                unsafe { std::env::set_var(k, x) };
+            }
+            Github::from_env()
+        };
+        let g = set(&[("FORGE_TEST_RUNTIME", "1")]);
+        assert!(g.gh != Path::new("gh") && g.root.is_some(), "{g:?}");
+        let g = set(&[("FORGE_TEST_RUNTIME", "1"), ("FORGE_TEST_GH", "/x/gh")]);
+        assert!(g.gh != Path::new("/x/gh") && g.root.as_deref() != None, "both are needed: {g:?}");
+        let g = set(&[("FORGE_TEST_RUNTIME", "1"), ("FORGE_TEST_GH", "/x/gh"), ("FORGE_TEST_GITHUB", "/x/github")]);
+        assert_eq!((g.gh.as_path(), g.root.as_deref()), (Path::new("/x/gh"), Some(Path::new("/x/github"))));
+        let g = set(&[("FORGE_TEST_RUNTIME", "1"), ("FORGE_REAL_GITHUB", "1")]);
+        assert_eq!((g.gh.as_path(), g.root.as_deref(), g.poll_secs), (Path::new("gh"), None, 5), "the manual run says so explicitly");
+        let g = set(&[]);
+        assert_eq!((g.gh.as_path(), g.poll_secs), (Path::new("gh"), 60));
+        set(&[]);
     }
 
     #[test]

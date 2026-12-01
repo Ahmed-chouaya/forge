@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { matchesGlob } from "node:path";
 import { loadConfig } from "./config.ts";
-import { OWNED_BY_OWNER } from "./gate.ts";
+import { OWNED_BY_OWNER, protects } from "./gate.ts";
 
 export type Tier = "skip" | "lite" | "full";
 
@@ -37,7 +37,7 @@ export function reviewTier(mainCheckout: string, base: string, head: string): Ti
  * `extra` globs (a ship policy's ask list) unless `ownedOnly`. Forge's own run records never count. */
 export function touches(paths: string[], protect: string[], extra: string[], ownedOnly: boolean): string[] {
   const globs = [...OWNED_BY_OWNER, ...protect, ...(ownedOnly ? [] : extra)];
-  return paths.filter((p) => p && !matchesGlob(p, ".forge/runs/**") && !matchesGlob(p, ".forge/evidence/**") && globs.some((g) => matchesGlob(p, g)));
+  return paths.filter((p) => p && !protects(p, ".forge/runs/**") && !protects(p, ".forge/evidence/**") && globs.some((g) => protects(p, g)));
 }
 
 export function touchedPaths(mainCheckout: string, base: string, head: string, extra: string[], ownedOnly: boolean): string[] {

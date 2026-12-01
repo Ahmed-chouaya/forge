@@ -1322,9 +1322,11 @@ suite: existing tests must stay green). Goldfish diff review. Commit locally.
 
 #### 19. The manual run on real GitHub (owner present; not part of the build's checks)
 
-*   **Where:** a throwaway forge, never the deployed app: `FORGE_HOME=$(mktemp -d) FORGE_TEST_RUNTIME=1 cargo run
-    --release -- --port 4599` with **no** `FORGE_TEST_GH` and **no** `FORGE_TEST_GITHUB`, so Release uses the real
-    `gh` and real GitHub while agents stay scripted (no model cost). It polls GitHub every 5 seconds.
+*   **Where:** a throwaway forge, never the deployed app: `FORGE_HOME=$(mktemp -d) FORGE_TEST_RUNTIME=1
+    FORGE_REAL_GITHUB=1 cargo run --release -- --port 4599` with **no** `FORGE_TEST_GH` and **no**
+    `FORGE_TEST_GITHUB`, so Release uses the real `gh` and real GitHub while agents stay scripted (no model cost). It
+    polls GitHub every 5 seconds. (As built: a test forge without `FORGE_REAL_GITHUB=1` and without both stand-in
+    variables fails every GitHub step instead of falling back to real GitHub.)
 *   **Credentials:** the owner's token comes through the secret request tool with file delivery; the forge process
     gets `GH_TOKEN="$(cat <file>)"` in its own environment only. It never appears in chat, logs or the evidence. The
     file is deleted after the run and the owner revokes the token.
@@ -1385,7 +1387,7 @@ company plan"; the others "Owner decision (taken by default, reversible)".
 ## Build notes (2026-12-01)
 
 Built in three phases on branch `worktree-agent-a470d6a349e165fb4`; the owner decisions OD1 to OD14 were taken as
-written. Proof: `cargo test` (220 tests, 12 of them Release's unit tests on a bare repository and the fake `gh`, 2 team
+written. Proof: `cargo test` (227 tests, 18 of them Release's unit tests on a bare repository and the fake `gh`, 2 team
 tests), `node --test test/*.test.ts` (86), both TypeScript projects, `release.e2e.ts` (CUJ 1 to 4 on the fake runtime
 and the fake GitHub) and the full e2e suite; evidence in `forge-company-c2a/evidence/`. The manual run of item 19 waits
 for the owner's token.
@@ -1405,6 +1407,29 @@ for the owner's token.
     offers no Ship it or Discard; the board's "Ship it or send it back" line follows the ship level; open-PR rows show
     the task id and title (`Pr.title`, new) and their GitHub links are named per PR; `release.e2e.ts` removes its bare
     repository and clone, and rewrites the committed evidence only with `FORGE_E2E_EVIDENCE=1`.
+*   **Security review fixes** (a fresh reviewer of the whole diff; each has a test that fails without it):
+    - the owner's protections match like a shell glob that also covers dot names and the folder itself (`protects` in
+      `src/gate.ts`, used by the ask list, `follow`'s check and the gate): `.github/**` covers
+      `.github/workflows/.ci.yml`, `.forge/checks/**` covers `.forge/checks` replaced by a symlink;
+    - the local-commit check reads every ref and every reflog of the main checkout except forge's own and
+      `refs/remotes/origin/*` (GitHub's, already public);
+    - forge refuses a push that adds a file the main checkout ignores (its `.gitignore`, `.git/info/exclude`) or an env
+      file it copies into clones, and the secret search covers every value in those env files (not only the Keys
+      panel's), merge commits' own changes, commit messages, and ignores the owner's `color.ui`;
+    - `follow` also waits for Accept when GitHub changes `features.json` (the bar). `CLAUDE.md` and `AGENTS.md` are
+      not included: they are ordinary project files every PR may change, and the gate already reviews them;
+    - Ship it sends the commit the run page showed (`sha` in the approve body, `head` in the job diff); above local
+      a different commit is refused;
+    - the ignored-file clash check also refuses a change that adds a file under a path that is an ignored file or a
+      symlink in the owner's checkout;
+    - a test forge (`FORGE_TEST_RUNTIME=1`) without both `FORGE_TEST_GH` and an absolute `FORGE_TEST_GITHUB` fails
+      every GitHub step; the manual run sets `FORGE_REAL_GITHUB=1` (item 19 updated);
+    - the never-ship list is also checked against the GitHub address forge pushes to; origin URLs lose their
+      `user:password@` in messages; a PR landing twice (after a crash) counts once; the creation confirm names the
+      repository and the commit count the dialog showed (`confirmCreate: { slug, commits }`);
+    - release git ignores the owner's global and system git config (`GIT_CONFIG_GLOBAL=/dev/null`,
+      `GIT_CONFIG_NOSYSTEM=1`, an identity `url.https://github.com/.insteadOf`), and reads origin with `git config`
+      rather than `remote get-url`, so url rewrites cannot redirect a push.
 *   `ASK_WAIT` and `LEAD_STUCK` are the prefixes without the colon ("waits for your Ship it", "goes back to the
     lead"); the texts the owner reads are as in "Exact strings".
 *   `Raise` also returns `commits` (with `create`) and `localOtherCount` (the list holds at most 10).

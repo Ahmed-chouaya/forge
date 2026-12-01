@@ -90,6 +90,7 @@ export type JobDiff = {
   committed?: string
   uncommitted?: string
   untracked?: number
+  head?: string | null
   commits?: { sha: string; subject: string; when: string; author: string }[]
 }
 export type Step = Record<string, unknown>
