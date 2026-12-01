@@ -1046,6 +1046,11 @@ impl Jobs {
         // One merge at a time per repository: the team loop and the owner's buttons share the main checkout.
         let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
         let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
+        // A setup fix is never merged: its checks would run its own dev with the gate off (FORGE_TASK_KIND=plumbing).
+        // Forge copies only its dev, after a review and a proof on main.
+        if job.kind == "plumbing" {
+            bail!("a setup-fix run is never merged: forge applies only its dev, after the review and its proof on main");
+        }
         let (Some(worktree), Some(branch)) = (job.worktree.clone(), job.branch.clone()) else { bail!("this task ran in place: there is nothing to merge") };
         // Its HEAD would be half-done work, and the cleanup after the merge would kill that job.
         if let Some(busy) = self.busy_in(&job) {
@@ -1178,7 +1183,7 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// Runs one forge CLI command in forge's checkout (fenced through FORGE_WRAP).
-pub type Cli<'a> = &'a dyn Fn(&[&str]) -> std::io::Result<std::process::Output>;
+pub type Cli<'a> = &'a dyn Fn(&[&str], &[(&str, &str)]) -> std::io::Result<std::process::Output>;
 
 /// Forge's own checkout of `sha` (D9, and the main checks and proofs of plumbing.rs): memory admission and the
 /// browser-check lock test (busy is a MERGE_WAIT error, never a wait), a detached worktree under `~/.forge/merge/`
@@ -1228,7 +1233,7 @@ fn in_checkout<T>(repo: &Path, dir: &Path, sha: &str, kind: &str, known_red: &[S
         env.extend(wrap_env()?);
         env.extend(lock_env(0.0));
         let (prog, cli) = forge_cli();
-        run(&|args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output())
+        run(&|args: &[&str], extra: &[(&str, &str)]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).envs(extra.iter().copied()).output())
     })();
     // Nothing of the check (a service, a dev server a killed CLI left) outlives it.
     stop_processes_in(dir);
@@ -1249,18 +1254,18 @@ pub fn last_line(out: &std::process::Output) -> Option<String> {
 /// `forge gate --merge`, in forge's checkout. Failures on `known_red` units (a fixer's own) are ignored.
 fn verify_and_gate(job: &Job, sha: &str, known_red: &[String]) -> Result<()> {
     let (result, grew) = forge_checkout(Path::new(&job.repo), &job.id, sha, &job.kind, false, known_red, |_| Ok(()), |cli| {
-        let verify = cli(&["verify", "--changed", "--json"])?;
+        let verify = cli(&["verify", "--changed", "--json"], &[])?;
         // 75: no room for the browser part after all (an agent took the lock meanwhile, or memory ran short).
         if verify.status.code() == Some(75) {
             bail!("{MERGE_WAIT}: {}", last_line(&verify).unwrap_or_else(|| "no room for the browser part".into()));
         }
+        let mut units: Vec<String> = vec![];
+        let mut lines: Vec<String> = vec![];
         if !verify.status.success() {
             let tail = |b: &[u8]| String::from_utf8_lossy(b).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
             // No JSON (a crashed CLI): the reason is in its output.
             let Ok(run) = serde_json::from_slice::<Value>(&verify.stdout) else { bail!("forge verified the work itself and it failed:\n{}\n{}", tail(&verify.stdout), tail(&verify.stderr)) };
             let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
-            let mut units = vec![];
-            let mut lines = vec![];
             for r in run["results"].as_array().into_iter().flatten().filter(|r| r["ok"] != true) {
                 let (id, viewport) = (r["id"].as_str().unwrap_or("?"), r["viewport"].as_str().unwrap_or(""));
                 let unit = format!("{id}--{viewport}");
@@ -1270,23 +1275,31 @@ fn verify_and_gate(job: &Job, sha: &str, known_red: &[String]) -> Result<()> {
                 lines.push(format!("FAIL {id} ({viewport}) {}", strs(&r["problems"]).join("; ")));
                 units.push(unit);
             }
-            if !units.is_empty() {
-                return Err(anyhow::Error::new(Refused { text: format!("forge verified the work itself and it failed:\n{}", lines.join("\n")), units, other_problems: 0 }));
-            }
             let problems = strs(&run["problems"]);
-            if !problems.is_empty() {
+            if units.is_empty() && !problems.is_empty() {
                 bail!("forge verified the work itself and it failed:\n{}", problems.join("\n"));
             }
         }
-        let out = cli(&["gate", "--merge"])?;
+        // The gate runs whatever verify found, so another problem (a weakened feature, more debt, an inline disable)
+        // is never hidden behind a unit main fails too. The failed features are counted as units already, not again
+        // as "not verified".
+        let red: Vec<String> = known_red.iter().chain(&units).cloned().collect();
+        let red = red.join(",");
+        let env = [("FORGE_KNOWN_RED", red.as_str())];
+        let out = cli(&["gate", "--merge"], if red.is_empty() { &[] } else { &env })?;
+        let mut text = if units.is_empty() { vec![] } else { vec![format!("forge verified the work itself and it failed:\n{}", lines.join("\n"))] };
+        let mut other_problems = 0;
         if !out.status.success() {
             let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
             let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
-            let units: Vec<String> = v["failedChecks"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(|c| format!("check:{c}"))).collect();
-            let other_problems = v["otherProblems"].as_u64().map(|n| n as usize).unwrap_or(1);
-            return Err(anyhow::Error::new(Refused { text: format!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n")), units, other_problems }));
+            units.extend(v["failedChecks"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(|c| format!("check:{c}"))));
+            other_problems = v["otherProblems"].as_u64().map(|n| n as usize).unwrap_or(1);
+            text.push(format!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n")));
         }
-        Ok(())
+        if text.is_empty() {
+            return Ok(());
+        }
+        Err(anyhow::Error::new(Refused { text: text.join("\n\n"), units, other_problems }))
     });
     result.map_err(|e| if grew && !e.to_string().starts_with(MERGE_WAIT) { with_oom(e) } else { e })
 }
@@ -3499,6 +3512,44 @@ mod tests {
         assert!(!checkout.exists(), "forge's checkout is removed after the check");
         let expect = format!("RUNS={repo_s} TASK=1 WRAP=set PUSHBLOCK=set PWD={}", checkout.display());
         assert!(runs.contains(&format!("verify --changed {expect}")) && runs.contains(&format!("gate --merge {expect}")), "{runs}");
+    }
+
+    /// A failed unit and a gate problem together: the gate still runs (with the failed features known red, so they are
+    /// not counted twice), and the refusal carries both, so a task that also weakened the bar is never held.
+    #[test]
+    fn forge_s_check_runs_the_gate_even_when_verify_failed_units() {
+        if crate::sandbox::available().is_err() {
+            return;
+        }
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let (_repo, _repo_s, _ws, jobs, id) = repo_with_task("1795660777099-agent");
+        let log = home.path().join("cli.log");
+        let cli = home.path().join("forge-cli.sh");
+        let gate_flag = home.path().join("gate-fails");
+        std::fs::write(&cli, format!(
+            "#!/bin/sh\necho \"$1 KNOWN=$FORGE_KNOWN_RED\" >> {log}\ncase $1 in\n verify) echo '{{\"id\":\"r\",\"ok\":false,\"problems\":[],\"results\":[{{\"id\":\"home\",\"viewport\":\"desktop\",\"ok\":false,\"problems\":[\"sign-in failed\"]}}]}}'; exit 1;;\n gate) [ -f {flag} ] && {{ echo '{{\"problems\":[\"you changed feature home existing steps.\"],\"failedChecks\":[],\"otherProblems\":1}}'; exit 1; }}; exit 0;;\nesac\n",
+            log = log.display(), flag = gate_flag.display())).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&cli).status().unwrap();
+        unsafe { std::env::set_var("FORGE_CLI", &cli) };
+        std::fs::write(&gate_flag, "").unwrap();
+        let both = jobs.merge(&id, false, true).unwrap_err().downcast::<Refused>().unwrap();
+        std::fs::remove_file(&gate_flag).unwrap();
+        let units_only = jobs.merge(&id, false, true).unwrap_err().downcast::<Refused>().unwrap();
+        unsafe { std::env::remove_var("FORGE_CLI") };
+        assert_eq!((both.units.clone(), both.other_problems), (vec!["home--desktop".to_string()], 1), "{}", both.text);
+        assert!(both.text.contains("FAIL home (desktop) sign-in failed") && both.text.contains("existing steps"), "{}", both.text);
+        assert_eq!((units_only.units.clone(), units_only.other_problems), (vec!["home--desktop".to_string()], 0));
+        assert!(std::fs::read_to_string(&log).unwrap().contains("gate KNOWN=home--desktop"));
+    }
+
+    #[test]
+    fn a_setup_fix_run_is_never_merged() {
+        let jobs = Jobs::default();
+        jobs.put(Job { id: "9-plumbing".into(), repo: "/r".into(), kind: "plumbing".into(), worktree: Some("/w".into()), branch: Some("forge/x".into()), ..Default::default() });
+        let err = jobs.merge("9-plumbing", false, true).unwrap_err().to_string();
+        assert!(err.contains("never merged"), "{err}");
     }
 
     /// T6: the team loop's merge and the owner's Approve for the same task at the same moment: merged once, verified

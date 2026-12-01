@@ -42,6 +42,10 @@ pub struct Cache {
     /// An OOM kill during a main check: this repository's main checks and proofs wait until then.
     #[serde(default)]
     pub paused_until: Option<i64>,
+    /// The last accepted proof, with the key and candidate it was made for: a setup fix waiting to apply is not
+    /// proven again while neither changed.
+    #[serde(default)]
+    pub proof: Option<(Key, Value, Proof)>,
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -79,7 +83,15 @@ pub fn key(repo: &str) -> Result<Key> {
     }
     let mut bar = serde_json::to_vec(&config)?;
     bar.extend(std::fs::read(root.join("features.json")).unwrap_or_default());
-    Ok(Key { main, bar: sha(&bar), dev: sha(&serde_json::to_vec(&dev)?) })
+    // The env files the Keys panel writes change how the app runs too: a new key value is a new key.
+    let mut plumbing = serde_json::to_vec(&dev)?;
+    let mut envs = crate::sandbox::env_files(root);
+    envs.sort();
+    for f in envs {
+        plumbing.extend(f.to_string_lossy().as_bytes());
+        plumbing.extend(std::fs::read(&f).unwrap_or_default());
+    }
+    Ok(Key { main, bar: sha(&bar), dev: sha(&plumbing) })
 }
 
 fn features(repo: &str) -> Vec<Value> {
@@ -299,7 +311,7 @@ fn cli_runner(repo: &str) -> impl Fn(&[&str], &RunKind) -> (Result<Value>, bool)
             Ok(())
         };
         crate::jobs::forge_checkout(root, label, &sha, task_kind, heavy, &[], prepare, |cli| {
-            let out = cli(args)?;
+            let out = cli(args, &[])?;
             if out.status.code() == Some(75) {
                 bail!("{MERGE_WAIT}: {}", crate::jobs::last_line(&out).unwrap_or_else(|| "no room for the browser part".into()));
             }
@@ -376,7 +388,7 @@ pub fn evidence_from(repo: &str, results: &[UnitResult]) -> String {
 }
 
 /// The proof of a candidate `dev`: the unchanged bar's page-opening units on main, with the candidate and the current.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Proof {
     pub key: Key,
     /// The units' results with the candidate.
@@ -398,6 +410,9 @@ pub fn prove_with(cache: &mut Cache, key: Key, ids: &[String], candidate: &Value
     }
     if let Some(until) = cache.paused_until.filter(|u| *u > now) {
         bail!("{MERGE_WAIT}: forge's main checks pause after a memory kill until {}", crate::jobs::local_time(until));
+    }
+    if let Some((_, _, proof)) = cache.proof.as_ref().filter(|(k, c, _)| *k == key && c == candidate) {
+        return Ok(proof.clone());
     }
     if cache.key != key {
         cache.units.clear();
@@ -423,7 +438,11 @@ pub fn prove_with(cache: &mut Cache, key: Key, ids: &[String], candidate: &Value
     let regressions: Vec<String> = failed.iter().filter(|r| cache.units.get(&r.unit).is_none_or(|c| c.ok)).map(|r| r.unit.clone()).collect();
     let fixed: Vec<String> = units.iter().filter(|u| results.iter().any(|r| r.unit == **u || feature_of(&r.unit) == Some(u.as_str())) && state(u, &results)).cloned().collect();
     let accepted = regressions.is_empty() && !fixed.is_empty();
-    Ok(Proof { key, results, fixed, regressions, accepted })
+    let proof = Proof { key: key.clone(), results, fixed, regressions, accepted };
+    if accepted {
+        cache.proof = Some((key, candidate.clone(), proof.clone()));
+    }
+    Ok(proof)
 }
 
 /// The proof in forge's checkout of main (see prove_with), the cache saved around it.
@@ -439,8 +458,26 @@ pub fn prove(repo: &str, candidate: &Value, units: &[String]) -> Result<Proof> {
             c.units.clear();
         }
         c.units.extend(cache.units.clone());
+        c.proof = cache.proof.clone();
     })?;
     result
+}
+
+/// The apply conditions that need no proof (forge died after applying; the owner changed `dev` or is editing
+/// forge.json): checked before a proof, so a fix that cannot apply is never proven again and again.
+pub fn precheck(repo: &str, candidate: &Value, base: &str) -> Result<Option<Applied>> {
+    let root = Path::new(repo);
+    let owner = read_json(&root.join("forge.json"))?;
+    if owner["dev"] == *candidate {
+        return Ok(Some(Applied::AlreadyApplied));
+    }
+    if json_at(root, base).is_none_or(|b| b["dev"] != owner["dev"]) {
+        return Ok(Some(Applied::SetupChanged));
+    }
+    if !crate::store::tracked_clean(root, "forge.json") {
+        return Ok(Some(Applied::OwnerEditing));
+    }
+    Ok(None)
 }
 
 #[derive(Debug, PartialEq)]
@@ -550,7 +587,9 @@ pub fn static_problems(candidate: &Value, current: &Value, worktree_env: &Value)
     if services.is_some_and(|s| !s.as_array().is_some_and(|a| a.iter().all(|e| e["name"].is_string() && e["command"].is_string()))) {
         problems.push("dev.services must be a list of { name, command }".into());
     }
-    let known = format!("{current}{worktree_env}");
+    // Whole host:port tokens (localhost:80 is not localhost:8000). shortcut: a text rule a renamed host gets around;
+    // the fence (only the owner's allowed local ports) is the real control, this only names a new endpoint early.
+    let known = loopback_endpoints(&format!("{current}{worktree_env}"));
     let commands = command.into_iter().chain(services.and_then(|s| s.as_array()).into_iter().flatten().filter_map(|s| s["command"].as_str()));
     for c in commands {
         for e in loopback_endpoints(c) {
@@ -659,25 +698,33 @@ pub fn request_check(repo: &str) {
     let _ = update(repo, |c| c.pending_check = true);
 }
 
-/// Called on every pass of the team loop: runs each due full main check in the repository's background thread.
-pub fn run_pending(jobs: &SharedJobs) {
+/// A due full check that the team loop runs here: only for a repository without a team. A team's full check is one
+/// more item of its own background work (team::step_and_merge), after its board was stepped, so it can never take
+/// the slot the board needs (a heavy check waiting for memory would otherwise starve it).
+pub fn lone_check_due(repo: &str) -> bool {
+    load(repo).pending_check && crate::team::load(repo).is_none()
+}
+
+/// Called on every pass of the team loop: runs each due full main check of a repository without a team.
+pub fn run_pending(_jobs: &SharedJobs) {
     for repo in crate::store::list_repos() {
-        if !load(&repo).pending_check || !crate::team::claim_background(&repo) {
+        if !lone_check_due(&repo) || !crate::team::claim_background(&repo) {
             continue;
         }
-        let jobs = jobs.clone();
         tokio::task::spawn_blocking(move || {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| full_check(&jobs, &repo)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| full_check(&repo, &main_check)));
             crate::team::release_background(&repo);
         });
     }
 }
 
-fn full_check(_jobs: &SharedJobs, repo: &str) {
+/// Every feature and check on main (day one, after a `dev` change). A team that runs gets a setup-fix task for red
+/// units; a wait (memory, the browser-check lock) keeps the check due.
+pub fn full_check(repo: &str, check: &dyn Fn(&str, &[String], Option<i64>) -> Result<Vec<UnitResult>>) {
     let lock = crate::jobs::merge_lock(Path::new(repo));
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let units = all_units(repo);
-    match main_check(repo, &units, Some(now_secs())) {
+    match check(repo, &units, Some(now_secs())) {
         Ok(results) => {
             let _ = update(repo, |c| c.pending_check = false);
             let red: Vec<String> = results.iter().filter(|r| !r.ok).map(|r| r.unit.clone()).collect();
@@ -755,7 +802,14 @@ mod tests {
         assert_ne!(one.dev, two.dev);
         changed["checks"] = json!([{ "name": "x", "command": "true", "format": "exit" }]);
         write_json(&dir.path().join("forge.json"), &changed).unwrap();
-        assert_ne!(key(&r).unwrap().bar, two.bar);
+        let three = key(&r).unwrap();
+        assert_ne!(three.bar, two.bar);
+        // A value the Keys panel writes into a git-ignored env file is part of the plumbing.
+        std::fs::write(dir.path().join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(dir.path().join(".env"), "API_KEY=one\n").unwrap();
+        let with_env = key(&r).unwrap();
+        std::fs::write(dir.path().join(".env"), "API_KEY=two\n").unwrap();
+        assert_ne!(key(&r).unwrap().dev, with_env.dev);
     }
 
     #[test]
@@ -812,6 +866,7 @@ mod tests {
         assert!(static_problems(&dev(json!(3), "http://[::1]:3000"), &current, &json!({})).join("").contains("must be strings"));
         assert!(ok("node api.mjs --db postgres://127.0.0.1:5432/app").join("").contains("`127.0.0.1:5432` is a new endpoint"));
         assert!(ok("node front.mjs {port:dev} --api http://127.0.0.1:8000").is_empty(), "an endpoint the current dev has");
+        assert!(ok("node api.mjs --db http://127.0.0.1:80").join("").contains("`127.0.0.1:80` is a new endpoint"), "a whole host:port, not a prefix of 127.0.0.1:8000");
         assert!(static_problems(&dev(json!("db localhost:6379"), "http://127.0.0.1:1"), &current, &json!({ "REDIS": "localhost:6379" })).is_empty(), "or worktree.env");
         // Systms' dev (docs/designs/dev-services/evidence/systms-services.md).
         let systms = json!({
@@ -857,8 +912,16 @@ mod tests {
         let p = prove_with(&mut cache, k.clone(), &ids, &cand, &units(&["home"]), 0, &run(&["home"], false)).unwrap();
         assert!(p.accepted, "today fails with both: no regression; home is fixed");
         assert_eq!(*calls.borrow(), ["verify home today --json candidate", "verify today --json current"]);
-        let p = prove_with(&mut Cache::default(), k, &ids, &cand, &units(&["home"]), 0, &run(&[], false)).unwrap();
+        let p = prove_with(&mut Cache::default(), k.clone(), &ids, &cand, &units(&["home"]), 0, &run(&[], false)).unwrap();
         assert!(!p.accepted && p.fixed.is_empty(), "nothing turns green: refused");
+        // An accepted proof is kept per key and candidate: waiting to apply never proves it again.
+        calls.borrow_mut().clear();
+        let again = prove_with(&mut cache, k.clone(), &ids, &cand, &units(&["home"]), 0, &run(&["home"], false)).unwrap();
+        assert!(again.accepted && calls.borrow().is_empty(), "{:?}", calls.borrow());
+        let mut other = k;
+        other.main = "moved".into();
+        prove_with(&mut cache, other, &ids, &cand, &units(&["home"]), 0, &run(&["home"], false)).unwrap();
+        assert!(!calls.borrow().is_empty(), "a new key proves again");
     }
 
     fn git_ok(dir: &Path, args: &[&str]) {

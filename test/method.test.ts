@@ -137,6 +137,7 @@ test("the gate refuses an agent weakening features.json or the scripts behind ch
   refused([schedule, { ...today, skip: "later" }], /today's skip/, "a new skip");
   refused([schedule, { ...today, path: "/elsewhere" }], /today's path/, "a changed path");
   refused("{ not json", /deleted features.json or made it unreadable/, "invalid JSON");
+  refused([schedule, today, { ...schedule, steps: [steps[0]] }], /feature schedule more than once/, "a weaker copy under the same id");
   // T89 (Systms 31fe704): the step that required a placed time also accepted the empty state.
   refused([{ ...schedule, steps: [steps[0], { expectVisible: "text=/\\d{1,2}:\\d{2} [AP]M|No sessions placed this week\\./" }, steps[2]] }, today], /schedule's existing steps/, "the T89 change");
   rmSync(join(root, "features.json"));

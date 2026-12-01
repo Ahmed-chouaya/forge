@@ -64,6 +64,9 @@ const FEATURE_FIELDS = ["path", "paths", "auth", "source", "verifier", "skip"] a
 export function featureProblems(base: Feature[], head: Feature[] | null): string[] {
   if (head === null) return ["you deleted features.json or made it unreadable."];
   const problems: string[] = [];
+  // A second, weaker copy under an existing id would pass the per-feature comparison below.
+  const dupes = [...new Set(head.map((f) => f.id).filter((id, i, all) => all.indexOf(id) !== i))];
+  if (dupes.length) problems.push(`you listed feature ${dupes.join(", ")} more than once.`);
   for (const b of base) {
     const h = head.find((f) => f.id === b.id);
     if (!h) {

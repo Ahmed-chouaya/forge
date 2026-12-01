@@ -452,6 +452,27 @@ mod file_tests {
         assert_eq!(team::load(&root_str(&proj)).unwrap().max_agents, 2);
     }
 
+    #[tokio::test]
+    async fn only_the_owner_lets_a_setup_fix_run_after_the_setup_kept_breaking() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, proj) = home_with_project();
+        let root = root_str(&proj);
+        team::create(&root, "a brief that is long enough to be accepted", team::Models::default(), false).unwrap();
+        team::with_team(&root, |t| {
+            let note = format!("{} (T1, T2, this one): the owner decides", team::OD5_MARK);
+            t.tasks.push(team::Task { id: "T3".into(), kind: "plumbing".into(), status: team::TaskStatus::Blocked, note: Some(note), ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let agent = tools::Caller { thread: None, owner_turn: true, lead_repo: None };
+        let (status, body) = tools::call_api(&jobs, Some(agent), "POST", "/api/repos/0/team/tasks/T3", Some(&json!({ "action": "retry" }))).await;
+        assert!(status >= 400 && body.to_string().contains("waits for the owner"), "{status} {body}");
+        let (status, body) = tools::call_api(&jobs, None, "POST", "/api/repos/0/team/tasks/T3", Some(&json!({ "action": "retry" }))).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(team::load(&root).unwrap().tasks[0].status, team::TaskStatus::Todo);
+    }
+
     fn git_out(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&std::process::Command::new("git").args(args).current_dir(dir).output().unwrap().stdout).trim().to_string()
     }
@@ -1559,6 +1580,10 @@ async fn task_action(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPat
                     anyhow::bail!("{tid} was replaced by {r}: its work continues there");
                 }
                 if caller.is_some() {
+                    // OD5: the setup kept breaking, so only the owner lets another setup fix run.
+                    if task.note.as_deref().is_some_and(|n| n.starts_with(team::OD5_MARK)) {
+                        anyhow::bail!("{tid} waits for the owner: forge's setup needed fixing 3 times in 7 days");
+                    }
                     if task.orchestrator_retries > 0 {
                         anyhow::bail!("the orchestrator already retried {tid} once; the owner decides now");
                     }
@@ -1566,6 +1591,8 @@ async fn task_action(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPat
                 }
                 task.status = team::TaskStatus::Todo;
                 task.attempts = 0;
+                // A setup-fix task looks at main again first.
+                task.main_checked = false;
                 task.note = None;
                 task.verify_tries = 0;
                 if !body.note.trim().is_empty() {

@@ -121,6 +121,9 @@ pub struct Task {
     /// The units a `plumbing` (setup-fix) task owns.
     #[serde(default)]
     pub units: Vec<String>,
+    /// A setup-fix task's first look at main found its units still red: its agent starts in a free slot.
+    #[serde(default)]
+    pub main_checked: bool,
     /// A failure waiting for forge's check of main before it is held or counted.
     #[serde(default)]
     pub pending: Option<Pending>,
@@ -885,6 +888,8 @@ pub enum Work {
     MainCheck { task: String, kind: Check },
     /// A reviewed setup fix: forge proves its `dev` on main, then applies it.
     Prove { task: String },
+    /// A due full check of main (day one, a `dev` change), after the board was stepped.
+    FullCheck,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -903,6 +908,7 @@ pub trait Ops {
     fn merge(&self, job: &str, known_red: &[String]) -> Result<String>;
     fn prove(&self, repo: &str, candidate: &Value, units: &[String]) -> Result<crate::plumbing::Proof>;
     fn apply(&self, repo: &str, proof: &crate::plumbing::Proof, candidate: &Value, base: &str, msg: &str) -> Result<crate::plumbing::Applied>;
+    fn precheck(&self, repo: &str, candidate: &Value, base: &str) -> Result<Option<crate::plumbing::Applied>>;
 }
 
 struct Prod(SharedJobs);
@@ -916,6 +922,9 @@ impl Ops for Prod {
     }
     fn apply(&self, repo: &str, proof: &crate::plumbing::Proof, candidate: &Value, base: &str, msg: &str) -> Result<crate::plumbing::Applied> {
         crate::plumbing::apply(repo, proof, candidate, base, msg)
+    }
+    fn precheck(&self, repo: &str, candidate: &Value, base: &str) -> Result<Option<crate::plumbing::Applied>> {
+        crate::plumbing::precheck(repo, candidate, base)
     }
     fn merge(&self, job: &str, known_red: &[String]) -> Result<String> {
         self.0.merge_known_red(job, false, false, known_red)
@@ -1815,7 +1824,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Work> {
                     match parse_verdict(&text) {
                         Some(Ruling::Pass) => verifier_passed(team, &tid, &v, &mut merges),
                         // A setup-fix task's verifier is its review: SETUP counts as FAIL there.
-                        Some(Ruling::Setup(names)) if t.kind != "plumbing" => setup_verdict(team, &tid, &v, &names, &mut merges),
+                        Some(Ruling::Setup(names)) if t.kind != "plumbing" => setup_verdict(team, &tid, &v, &names),
                         Some(Ruling::Fail | Ruling::Setup(_)) => reject(team, &tid, "verifier", Jobs::summary_of(&v).unwrap_or_default(), Some(v.id.clone())),
                         None => {
                             let task = team.task_mut(&tid).unwrap();
@@ -1916,7 +1925,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Work> {
     }
     for tid in team.ready() {
         // A setup-fix task's first turn is forge's check of main (no agent, no slot).
-        if team.tasks.iter().any(|t| t.id == tid && t.kind == "plumbing" && t.attempts == 0 && t.worker_job.is_none()) {
+        if team.tasks.iter().any(|t| t.id == tid && t.kind == "plumbing" && t.attempts == 0 && t.worker_job.is_none() && !t.main_checked) {
             merges.push(Work::MainCheck { task: tid, kind: Check::Start });
             continue;
         }
@@ -1957,16 +1966,14 @@ fn setup_units(repo: &str, names: &[String]) -> Vec<String> {
 }
 
 /// The verifier blames forge's setup: the task waits for main's result (Work::MainCheck) before it is held or counted.
-/// A fixer's own units are its job, so they are neither held nor counted.
-fn setup_verdict(team: &mut Team, tid: &str, v: &Job, names: &[String], merges: &mut Vec<Work>) {
+/// A fixer's own units are its job: never held on them, and its verifier must PASS it (a SETUP naming only them is a
+/// FAIL).
+fn setup_verdict(team: &mut Team, tid: &str, v: &Job, names: &[String]) {
     let owned = fixer_units(team, tid);
     let mine = |u: &String| owned.iter().any(|o| o == u || o.split("--").next() == u.split("--").next());
     let named = setup_units(&team.repo, names);
     let units: Vec<String> = named.iter().filter(|u| !mine(u)).cloned().collect();
     if units.is_empty() {
-        if !named.is_empty() && !owned.is_empty() {
-            return verifier_passed(team, tid, v, merges);
-        }
         return reject(team, tid, "verifier", Jobs::summary_of(v).unwrap_or_default(), Some(v.id.clone()));
     }
     team.task_mut(tid).unwrap().pending = Some(Pending { by: "verifier".into(), notes: Jobs::summary_of(v).unwrap_or_default(), job: Some(v.id.clone()), units: units.clone(), other_problems: 0 });
@@ -2181,6 +2188,7 @@ fn run_work(jobs: &SharedJobs, repo: &str, w: Work, ops: &dyn Ops) {
         Work::Merge { task, job } => merge(jobs, repo, &task, &job, ops),
         Work::MainCheck { task, kind } => main_check_work(jobs, repo, &task, kind, ops),
         Work::Prove { task } => prove_work(jobs, repo, &task, ops),
+        Work::FullCheck => crate::plumbing::full_check(repo, &|r, u, s| ops.main_check(r, u, s)),
     }
 }
 
@@ -2234,15 +2242,26 @@ fn prove_work(jobs: &SharedJobs, repo: &str, tid: &str, ops: &dyn Ops) {
     let outcome = candidate_dev(&w).and_then(|candidate| {
         let lock = crate::jobs::merge_lock(Path::new(repo));
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let proof = ops.prove(repo, &candidate, &t.units)?;
-        if !proof.accepted {
-            return Ok((proof, None, candidate));
-        }
+        let base = w.base.as_deref().unwrap_or("HEAD");
         let why = match crate::plumbing::read_answer(&job_text(&w)) {
             crate::plumbing::Answer::Changed(why) if !why.trim().is_empty() => why.lines().next().unwrap_or("").chars().take(120).collect::<String>(),
             _ => crate::plumbing::summary_line(&current, &candidate),
         };
-        let applied = ops.apply(repo, &proof, &candidate, w.base.as_deref().unwrap_or("HEAD"), &format!("forge: setup fixed ({tid}): {why}"))?;
+        let msg = format!("forge: setup fixed ({tid}): {why}");
+        // What makes apply refuse needs no proof: decided first, so a fix that cannot apply is never proven again.
+        match ops.precheck(repo, &candidate, base)? {
+            Some(crate::plumbing::Applied::AlreadyApplied) => {
+                let applied = ops.apply(repo, &crate::plumbing::Proof::default(), &candidate, base, &msg)?;
+                return Ok((crate::plumbing::Proof::default(), Some(applied), candidate));
+            }
+            Some(refused) => return Ok((crate::plumbing::Proof::default(), Some(refused), candidate)),
+            None => {}
+        }
+        let proof = ops.prove(repo, &candidate, &t.units)?;
+        if !proof.accepted {
+            return Ok((proof, None, candidate));
+        }
+        let applied = ops.apply(repo, &proof, &candidate, base, &msg)?;
         Ok((proof, Some(applied), candidate))
     });
     let _ = with_team(repo, |team| {
@@ -2278,8 +2297,21 @@ fn prove_work(jobs: &SharedJobs, repo: &str, tid: &str, ops: &dyn Ops) {
 }
 
 fn merge(jobs: &SharedJobs, repo: &str, tid: &str, job: &str, ops: &dyn Ops) {
-    let known_red = load(repo).map(|t| fixer_units(&t, tid)).unwrap_or_default();
-    let result = ops.merge(job, &known_red);
+    // A fixer's failures are ignored only on the units main fails right now (it may be green again by now).
+    let owned = load(repo).map(|t| fixer_units(&t, tid)).unwrap_or_default();
+    let known_red: Result<Vec<String>> = if owned.is_empty() {
+        Ok(vec![])
+    } else {
+        let lock = crate::jobs::merge_lock(Path::new(repo));
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        ops.main_check(repo, &owned, None).map(|results| owned.iter().filter(|u| !crate::plumbing::state(u, &results)).cloned().collect())
+    };
+    let result = match known_red {
+        Ok(red) => ops.merge(job, &red),
+        // Busy: wait (no try). Any other error: judged with nothing ignored.
+        Err(e) if e.to_string().starts_with(crate::jobs::MERGE_WAIT) => Err(e),
+        Err(_) => ops.merge(job, &[]),
+    };
     let _ = with_team(repo, |team| {
         let Some(task) = team.task_mut(tid) else { return Ok(()) };
         match result {
@@ -2322,7 +2354,7 @@ fn work_units(team: &Team, tid: &str, kind: Check) -> Option<(Vec<String>, Optio
     match kind {
         Check::Pending => t.pending.as_ref().map(|p| (p.units.clone(), None)),
         Check::Release => (t.status == TaskStatus::Todo && !t.held.is_empty() && team.waits_for(t).is_empty()).then(|| (t.held.clone(), None)),
-        Check::Start => (t.kind == "plumbing" && t.status == TaskStatus::Todo && t.attempts == 0 && t.worker_job.is_none() && team.waits_for(t).is_empty()).then(|| (t.units.clone(), Some(t.created))),
+        Check::Start => (t.kind == "plumbing" && t.status == TaskStatus::Todo && t.attempts == 0 && t.worker_job.is_none() && !t.main_checked && team.waits_for(t).is_empty()).then(|| (t.units.clone(), Some(t.created))),
     }
 }
 
@@ -2397,8 +2429,9 @@ fn main_checked(jobs: &SharedJobs, team: &mut Team, tid: &str, kind: Check, unit
         }
         Check::Start if !crate::plumbing::affects_dev(&team.repo, &red) => stuck_for_lead(team, tid, "only checks or command verifiers fail on main; replace this task with a code fix, or cancel it if the failure was temporary".into()),
         Check::Start => {
-            team.event(format!("{tid}: main still fails {}; forge's setup-fix agent starts", red.join(", ")), None);
-            start_worker(jobs, team, tid);
+            // Its agent starts through the slot loop (agents at once, a running team), like any task.
+            team.task_mut(tid).unwrap().main_checked = true;
+            team.event(format!("{tid}: main still fails {}; forge's setup-fix agent starts in the next free slot", red.join(", ")), None);
         }
     }
 }
@@ -2460,7 +2493,7 @@ pub fn add_setup_task(team: &mut Team, units: &[String], evidence: &str) -> Stri
         if crate::plumbing::affects_dev(repo, units) { format!("Fix forge's setup: main fails {}", units.join(", ")) } else { format!("Main fails check {}", units.iter().map(|u| u.trim_start_matches("check:")).collect::<Vec<_>>().join(", ")) }
     };
     let repo = team.repo.clone();
-    if let Some(t) = team.tasks.iter_mut().find(|t| t.kind == "plumbing" && t.status == TaskStatus::Todo && t.worker_job.is_none() && t.pending.is_none()) {
+    if let Some(t) = team.tasks.iter_mut().find(|t| t.kind == "plumbing" && ((t.status == TaskStatus::Todo && t.worker_job.is_none() && t.pending.is_none()) || (t.status == TaskStatus::Blocked && t.note.as_deref().is_some_and(|n| n.starts_with(OD5_MARK))))) {
         for u in units {
             if !t.units.contains(u) {
                 t.units.push(u.clone());
@@ -2474,7 +2507,7 @@ pub fn add_setup_task(team: &mut Team, units: &[String], evidence: &str) -> Stri
     team.next_task += 1;
     let deps: Vec<String> = team.tasks.iter().filter(|t| t.kind == "plumbing" && t.worker_job.is_some() && !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled)).map(|t| t.id.clone()).collect();
     let week = now_secs() - 7 * 86_400;
-    let recent: Vec<String> = team.tasks.iter().filter(|t| t.kind == "plumbing" && t.finished.is_some_and(|f| f >= week) && t.note.as_deref() != Some("main passes now")).map(|t| t.id.clone()).collect();
+    let recent: Vec<String> = team.tasks.iter().filter(|t| t.kind == "plumbing" && t.finished.is_some_and(|f| f >= week) && t.note.as_deref() != Some("main passes now") && !(t.status == TaskStatus::Cancelled && t.replaced_by.is_none())).map(|t| t.id.clone()).collect();
     let keeps_breaking = recent.len() >= 2;
     let note = keeps_breaking.then(|| format!("{OD5_MARK} ({}, this one): the owner decides", recent.join(", ")));
     team.tasks.push(Task {
@@ -2498,7 +2531,7 @@ pub fn add_setup_task(team: &mut Team, units: &[String], evidence: &str) -> Stri
 }
 
 /// The note that marks a setup-fix task waiting for the owner because the setup keeps breaking (OD5).
-const OD5_MARK: &str = "Forge's setup needed fixing 3 times in 7 days";
+pub(crate) const OD5_MARK: &str = "Forge's setup needed fixing 3 times in 7 days";
 
 /// A finished worker run goes to verification: the branch is brought up to date with main, the commit recorded, the
 /// review tier decided. A conflict sends it back to its worker without a try.
@@ -2587,11 +2620,21 @@ pub(crate) fn release_background(repo: &str) {
     MERGING.lock().unwrap().remove(repo);
 }
 
+/// One pass of a team, then its background work: what the pass decided, and a due full check of main last, so a
+/// full check waiting for memory never keeps the board from being stepped.
+fn queued_work(jobs: &SharedJobs, repo: &str) -> Vec<Work> {
+    let mut work = step_safely(jobs, repo);
+    if crate::plumbing::load(repo).pending_check {
+        work.push(Work::FullCheck);
+    }
+    work
+}
+
 fn step_and_merge(jobs: &SharedJobs, repo: &str) {
     if !claim_background(repo) {
         return;
     }
-    let work = step_safely(jobs, repo);
+    let work = queued_work(jobs, repo);
     if work.is_empty() {
         return release_background(repo);
     }
@@ -3324,10 +3367,14 @@ mod tests {
         merge: Box<dyn Fn(&str, &[String]) -> Result<String>>,
         prove: Box<dyn Fn(&Value) -> Result<crate::plumbing::Proof>>,
         apply: Box<dyn Fn() -> Result<crate::plumbing::Applied>>,
+        precheck: Box<dyn Fn() -> Option<crate::plumbing::Applied>>,
         calls: std::cell::RefCell<Vec<String>>,
     }
 
     impl Ops for Fake {
+        fn precheck(&self, _repo: &str, _candidate: &Value, _base: &str) -> Result<Option<crate::plumbing::Applied>> {
+            Ok((self.precheck)())
+        }
         fn prove(&self, _repo: &str, candidate: &Value, _units: &[String]) -> Result<crate::plumbing::Proof> {
             self.calls.borrow_mut().push(format!("prove {}", candidate["command"].as_str().unwrap_or("")));
             (self.prove)(candidate)
@@ -3353,6 +3400,7 @@ mod tests {
             merge: Box::new(|_, _| Ok("merged".into())),
             prove: Box::new(|_| Ok(crate::plumbing::Proof { accepted: true, fixed: vec!["home".into()], ..Default::default() })),
             apply: Box::new(|| Ok(crate::plumbing::Applied::Committed("abc".into()))),
+            precheck: Box::new(|| None),
             calls: Default::default(),
         }
     }
@@ -3550,14 +3598,23 @@ mod tests {
         let t3 = team.task_mut("T2").unwrap();
         (t3.status, t3.worker_job, t3.verify_job, t3.tier, t3.jobs) = (TaskStatus::Verifying, Some("1-agent".into()), Some("2-verify-agent".into()), Some("skip".into()), vec!["1-agent".into(), "2-verify-agent".into()]);
         assert_eq!(fixer_units(&team, "T2"), ["home--page"]);
+        // A SETUP naming only its own unit is not a pass: a fixer's verifier must PASS it.
+        let mut setup = team.clone();
         jobs.put(job("2-verify-agent", "verify-agent", "the fallback works; home still fails at sign-in\nVERDICT: SETUP home", None));
+        assert!(step(&jobs, &mut setup).is_empty());
+        assert_eq!(task(&setup, "T2").attempts, 1);
+
+        jobs.put(job("2-verify-agent", "verify-agent", "the fallback works\nVERDICT: PASS", None));
         let work = step(&jobs, &mut team);
-        assert_eq!(work, [Work::Merge { task: "T2".into(), job: "1-agent".into() }], "neither held nor rejected for its own unit");
-        save(&team).unwrap();
-        let fake = main_fails(&[]);
-        run_work(&jobs, &repo, work[0].clone(), &fake);
-        assert_eq!(*fake.calls.borrow(), ["merge 1-agent known_red=home--page"]);
-        assert_eq!(task(&load(&repo).unwrap(), "T2").status, TaskStatus::Done);
+        assert_eq!(work, [Work::Merge { task: "T2".into(), job: "1-agent".into() }]);
+        // Main still fails home: its merge ignores failures there. Main passes it again: nothing is ignored.
+        for (red, expect) in [(&["home--page"][..], "merge 1-agent known_red=home--page"), (&[][..], "merge 1-agent known_red=")] {
+            save(&team).unwrap();
+            let fake = main_fails(if red.is_empty() { &[] } else { &["home--page"] });
+            run_work(&jobs, &repo, work[0].clone(), &fake);
+            assert_eq!(fake.calls.borrow().last().map(String::as_str), Some(expect), "{:?}", fake.calls.borrow());
+            assert_eq!(task(&load(&repo).unwrap(), "T2").status, TaskStatus::Done);
+        }
     }
 
     #[test]
@@ -3580,11 +3637,14 @@ mod tests {
         let (t, replan) = start(&["check:mobile-test"], main_fails(&["check:mobile-test"]));
         assert!(t.status == TaskStatus::Blocked && t.awaiting_lead && replan && t.attempts == 0, "only a check fails: the lead replaces it with a code fix");
         assert!(t.note.unwrap().contains("only checks or command verifiers fail on main"));
-        // Page-opening units still red: the setup-fix agent starts (here it cannot: the repository has no git, so the
-        // start fails and the task stays Todo without a try).
+        // Page-opening units still red: the agent is not started from the background (no slot, maybe a paused team);
+        // the task is marked checked and the slot loop starts it like any task.
         let (t, _) = start(&["home"], main_fails(&["home"]));
-        assert!(t.status == TaskStatus::Todo && t.attempts == 0, "{t:?}");
-        assert!(load(&repo).unwrap().events.iter().any(|e| e.text.contains("forge's setup-fix agent starts")));
+        assert!(t.status == TaskStatus::Todo && t.attempts == 0 && t.main_checked && t.worker_job.is_none(), "{t:?}");
+        let mut after = load(&repo).unwrap();
+        assert!(after.paused_reason.is_none() && after.events.iter().any(|e| e.text.contains("starts in the next free slot")), "{:?}", after.events);
+        after.running = false;
+        assert!(step(&jobs, &mut after).is_empty(), "no second look at main, and no agent while the team is paused");
         let broken = Fake { check: Box::new(|_| Err(anyhow::anyhow!("no JSON"))), ..main_fails(&[]) };
         let (t, _) = start(&["home"], broken);
         assert!(t.status == TaskStatus::Blocked && t.note.unwrap().contains("forge could not check main: no JSON"));
@@ -3596,17 +3656,22 @@ mod tests {
         let (_home, repo, _jobs) = plumbing_home();
         let mut team = plumbing_team(&repo);
         let fix = |id: &str, status: TaskStatus, note: Option<&str>| Task { id: id.into(), kind: "plumbing".into(), status, finished: Some(now_secs() - 86_400), note: note.map(String::from), ..Default::default() };
-        team.tasks.push(fix("T1", TaskStatus::Cancelled, Some("Replaced by T2: the lead re-planned this work.")));
+        team.tasks.push(Task { replaced_by: Some("T2".into()), ..fix("T1", TaskStatus::Cancelled, Some("Replaced by T2: the lead re-planned this work.")) });
         team.tasks.push(fix("T3", TaskStatus::Done, Some("main passes now")));
-        team.next_task = 4;
+        team.tasks.push(fix("T5", TaskStatus::Cancelled, Some("Cancelled by the lead: temporary")));
+        team.next_task = 6;
         let id = add_setup_task(&mut team, &["home".into()], "");
-        assert_eq!(task(&team, &id).status, TaskStatus::Todo, "a download blip that passed again does not count");
-        team.task_mut(&id).unwrap().status = TaskStatus::Cancelled;
+        assert_eq!(task(&team, &id).status, TaskStatus::Todo, "a blip that passed again, and a fix cancelled without a replacement, do not count");
+        team.task_mut(&id).unwrap().status = TaskStatus::Done;
         team.task_mut(&id).unwrap().finished = Some(now_secs());
         let id = add_setup_task(&mut team, &["home".into()], "");
         let t = task(&team, &id);
         assert_eq!(t.status, TaskStatus::Blocked);
-        assert!(t.note.unwrap().starts_with(&format!("{OD5_MARK} (T1, T4, this one)")) && !t.awaiting_lead);
+        assert!(t.note.unwrap().starts_with(&format!("{OD5_MARK} (T1, T6, this one)")) && !t.awaiting_lead);
+        // Later holds extend the owner's waiting fix instead of piling up more.
+        assert_eq!(add_setup_task(&mut team, &["today".into()], "e"), id);
+        assert_eq!(team.tasks.iter().filter(|t| t.kind == "plumbing" && t.status == TaskStatus::Blocked).count(), 1);
+        assert_eq!(task(&team, &id).units, ["home", "today"]);
     }
 
     #[test]
@@ -3754,10 +3819,42 @@ mod tests {
             let t2 = task(&after, "T2");
             assert_eq!((t2.status, t2.attempts), (TaskStatus::Merging, 0), "reprove={reprove}: waits without a try");
         }
+        // What makes apply refuse is checked before the heavy proof: the owner editing waits, a changed setup is a try.
+        let (after, fake) = run(Fake { precheck: Box::new(|| Some(Applied::OwnerEditing)), ..main_fails(&[]) });
+        assert!(!fake.calls.borrow().iter().any(|c| c.starts_with("prove")), "{:?}", fake.calls.borrow());
+        assert_eq!((task(&after, "T2").status, task(&after, "T2").attempts), (TaskStatus::Merging, 0));
+        let (after, fake) = run(Fake { precheck: Box::new(|| Some(Applied::SetupChanged)), ..main_fails(&[]) });
+        assert!(fake.calls.borrow().is_empty() && task(&after, "T2").attempts == 1, "{:?}", fake.calls.borrow());
         let (mut after, fake) = run(main_fails(&[]));
         assert!(fake.calls.borrow().iter().any(|c| c == "apply forge: setup fixed (T2): start server.mjs"), "{:?}", fake.calls.borrow());
         assert_eq!(task(&after, "T2").status, TaskStatus::Done);
         assert!(after.events.iter().any(|e| e.text.starts_with("Forge fixed its setup (T2): dev command now `node server.mjs {port:dev}`")), "{:?}", after.events);
         assert_eq!(step(&jobs, &mut after), [Work::MainCheck { task: "T1".into(), kind: Check::Release }], "the held task gets its release check");
+    }
+
+    #[test]
+    fn a_due_full_check_runs_after_the_board_is_stepped_and_never_takes_its_slot() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, repo, jobs) = plumbing_home();
+        let mut team = plumbing_team(&repo);
+        team.tasks.push(Task { id: "T1".into(), kind: "agent".into(), held: vec!["home".into()], deps: vec!["T2".into()], created: now_secs(), ..Default::default() });
+        team.tasks.push(Task { id: "T2".into(), kind: "plumbing".into(), status: TaskStatus::Done, created: now_secs(), ..Default::default() });
+        team.next_task = 3;
+        save(&team).unwrap();
+        crate::plumbing::request_check(&repo);
+        assert!(!crate::plumbing::lone_check_due(&repo), "a team's full check is not run by the global loop (it would claim the board's slot)");
+        assert_eq!(queued_work(&jobs, &repo), [Work::MainCheck { task: "T1".into(), kind: Check::Release }, Work::FullCheck], "the board is stepped first, the full check queued last");
+        let busy = Fake { check: Box::new(|_| Err(anyhow::anyhow!("{}: only 3.0 GiB of memory free", crate::jobs::MERGE_WAIT))), ..main_fails(&[]) };
+        run_work(&jobs, &repo, Work::FullCheck, &busy);
+        assert!(crate::plumbing::load(&repo).pending_check, "a wait keeps it due");
+        with_team(&repo, |t| {
+            t.running = true;
+            Ok(())
+        })
+        .unwrap();
+        run_work(&jobs, &repo, Work::FullCheck, &main_fails(&["today"]));
+        assert!(!crate::plumbing::load(&repo).pending_check);
+        let t = load(&repo).unwrap();
+        assert!(t.tasks.iter().any(|x| x.kind == "plumbing" && x.units.iter().any(|u| u.starts_with("today"))), "red units on a running team get a setup-fix task");
     }
 }
