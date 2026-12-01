@@ -952,11 +952,16 @@ async fn resume_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiRes
     .await?))
 }
 
-async fn accept_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiResult {
+#[derive(Deserialize)]
+struct ShipAccept {
+    sha: String,
+}
+
+async fn accept_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body): Json<ShipAccept>) -> ApiResult {
     ship_owner_only(&caller)?;
     let r = root_str(&repo(id)?);
     Ok(Json(blocking(move || {
-        release::accept_github(&r)?;
+        release::accept_github(&r, &body.sha)?;
         ship_state(&r)
     })
     .await?))

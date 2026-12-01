@@ -50,4 +50,9 @@ test("touches: the CLI form prints JSON for a commit range", () => {
   const run = (...a: string[]) => JSON.parse(execFileSync("node", [join(import.meta.dirname, "../bin/forge.js"), "review-tier", "--touches", ...a], { cwd: dir, encoding: "utf8" }));
   assert.deepEqual(run("--owned-only", "HEAD~1", "HEAD", "--", ".github/**"), ["forge.json"]);
   assert.deepEqual(run("HEAD~1", "HEAD", "--", ".github/**").sort(), [".github/workflows/ci.yml", "forge.json"]);
+  // A name git would quote (non-ASCII, a quote) is still matched.
+  writeFileSync(join(dir, ".github/workflows/é\".yml"), "on: push\n");
+  git("add", "-A");
+  git("commit", "-qm", "odd name");
+  assert.deepEqual(run("HEAD~1", "HEAD", "--", ".github/**"), [".github/workflows/é\".yml"]);
 });

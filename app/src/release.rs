@@ -51,6 +51,9 @@ pub struct Waiting {
     pub github: Option<String>,
     #[serde(default)]
     pub main: Option<String>,
+    /// The GitHub commit `github` is about: Accept accepts exactly this one, never a newer fetch the owner did not see.
+    #[serde(default, rename = "githubSha")]
+    pub github_sha: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -334,7 +337,8 @@ enum Pushed {
 
 /// A normal push (never forced): GitHub refuses it unless it only adds to the branch.
 fn push(repo: &str, g: &Github, slug: &str, refspec: &str) -> Result<Pushed> {
-    let out = git_cmd(repo, g, &["push", "--porcelain", "--no-verify", &github_url(slug), refspec]).output()?;
+    // Nothing from the owner's push config rides along: no tags, no submodules, no signing.
+    let out = git_cmd(repo, g, &["-c", "push.gpgSign=false", "push", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", &github_url(slug), refspec]).output()?;
     let text = String::from_utf8_lossy(&out.stdout);
     if let Some(line) = text.lines().find(|l| l.starts_with('!')) {
         return Ok(Pushed::Rejected(line.split('\t').nth(2).unwrap_or(line).trim().to_string()));
@@ -345,8 +349,9 @@ fn push(repo: &str, g: &Github, slug: &str, refspec: &str) -> Result<Pushed> {
     Ok(Pushed::Ok)
 }
 
-// shortcut: gh has no timeout here (git has its low-speed limit); add one if a hung gh is ever seen holding a merge
+/// gh with forge's environment (the owner's login). Killed after two minutes: a ship holds the repository's merge lock.
 fn gh(g: &Github, args: &[&str], stdin: Option<&str>) -> Result<String> {
+    use std::io::Read;
     let mut c = Command::new(&g.gh);
     c.args(args).env("GH_PROMPT_DISABLED", "1").stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(root) = &g.root {
@@ -356,11 +361,35 @@ fn gh(g: &Github, args: &[&str], stdin: Option<&str>) -> Result<String> {
     if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
         input.write_all(text.as_bytes())?;
     }
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        bail!("gh {}: {}", args.iter().take(2).copied().collect::<Vec<_>>().join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    // Output is read on threads so a large answer never blocks gh while forge waits for it to exit.
+    let (mut so, mut se) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let out_t = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = so.read_to_string(&mut s);
+        s
+    });
+    let err_t = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = se.read_to_string(&mut s);
+        s
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("gh {} did not answer within 2 minutes", args.iter().take(2).copied().collect::<Vec<_>>().join(" "));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let (out, err) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
+    if !status.success() {
+        bail!("gh {}: {}", args.iter().take(2).copied().collect::<Vec<_>>().join(" "), err.trim());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.trim().to_string())
 }
 
 /// (private, empty) of a GitHub repository; None when it does not exist.
@@ -379,9 +408,10 @@ fn pr_number(url: &str) -> Result<u64> {
     url.trim().rsplit('/').next().and_then(|n| n.parse().ok()).ok_or_else(|| anyhow!("gh printed no pull request address: {url}"))
 }
 
-fn pr_open_for(g: &Github, slug: &str, branch: &str) -> Result<Option<(u64, String)>> {
-    let v: Value = serde_json::from_str(&gh(g, &["pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--json", "number,url"], None)?)?;
-    Ok(v.as_array().and_then(|a| a.first()).and_then(|p| Some((p["number"].as_u64()?, p["url"].as_str()?.to_string()))))
+/// The open PR from forge's own branch in this repository (a fork's branch of the same name is not ours), with its head.
+fn pr_open_for(g: &Github, slug: &str, branch: &str) -> Result<Option<(u64, String, String)>> {
+    let v: Value = serde_json::from_str(&gh(g, &["pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--json", "number,url,headRefOid,isCrossRepository"], None)?)?;
+    Ok(v.as_array().into_iter().flatten().filter(|p| p["isCrossRepository"] == false).find_map(|p| Some((p["number"].as_u64()?, p["url"].as_str()?.to_string(), p["headRefOid"].as_str()?.to_string()))))
 }
 
 /// (state, head, merge commit) of a PR as GitHub reports it now.
@@ -526,6 +556,9 @@ fn create(repo: &str, base: &str) -> Result<String> {
     let g = Github::current();
     let login = gh(&g, &["api", "user", "--jq", ".login"], None)?;
     let name = folder(repo);
+    if name.starts_with('-') || login.starts_with('-') || name.is_empty() {
+        bail!("forge cannot create a repository named {login}/{name}: rename the folder");
+    }
     let slug = format!("{login}/{name}");
     let not_ours = || anyhow!("github.com/{slug} already exists and is not this project's: rename the folder or add its address as origin yourself");
     match repo_view(&g, &slug)? {
@@ -538,12 +571,14 @@ fn create(repo: &str, base: &str) -> Result<String> {
             step_end(repo, &id, "done", "");
         }
         Some((false, _)) => bail!("github.com/{slug} already exists and is public: forge creates only private repositories; add its address as origin yourself if it is this project"),
+        // Not empty: only this project's own earlier upload (its base an ancestor of local main) is continued.
         Some((true, false)) => {
-            if remote_branch(repo, &g, &slug, base)?.is_some() {
-                fetch_base(repo, &g, &slug, base)?;
-                if !is_ancestor(repo, &fetched_ref(base), &format!("refs/heads/{base}")) {
-                    return Err(not_ours());
-                }
+            if remote_branch(repo, &g, &slug, base)?.is_none() {
+                return Err(not_ours());
+            }
+            fetch_base(repo, &g, &slug, base)?;
+            if !is_ancestor(repo, &fetched_ref(base), &format!("refs/heads/{base}")) {
+                return Err(not_ours());
             }
         }
         Some((true, true)) => {}
@@ -596,6 +631,9 @@ pub fn set_policy(repo: &str, new: Ship, confirm_create: bool) -> Result<ShipFil
         bail!("the base branch can change only while the project is at Local");
     }
     if cur.policy.level == "local" && new.level == "pr" {
+        // No local merge may land while the merge point moves to GitHub.
+        let merges = crate::jobs::merge_lock(Path::new(repo));
+        let _merging = merges.lock().unwrap_or_else(|e| e.into_inner());
         let r = raise_check(repo, &new);
         if !r.ok {
             bail!("{}", r.problems.join("; "));
@@ -734,7 +772,7 @@ pub fn ship(jobs: &Jobs, job: &Job, sha: &str, owner: bool, force: bool, known_r
         return Err(anyhow::Error::new(crate::jobs::Refused { text: format!("your change contains the value of the key {}; remove it from every commit (forge never pushes stored secrets)", hits.join(", ")), units: vec![], other_problems: 1 }));
     }
     crate::jobs::verify_and_gate(job, sha, known_red, &github_ref(&base))?;
-    let branch = job.branch.clone().ok_or_else(|| anyhow!("this task has no branch"))?;
+    let branch = job.branch.clone().filter(|b| b.starts_with("forge/") && *b != base).ok_or_else(|| anyhow!("forge pushes only to its own forge/… branch, and this task has none"))?;
     let g = Github::current();
     let s = Step { job: Some(job.id.clone()), task: task.as_ref().map(|t| t.id.clone()), sha: Some(sha.to_string()), branch: Some(branch.clone()), ..step("push") };
     if remote_branch(repo, &g, &slug, &branch).map_err(wait)?.as_deref() != Some(sha) {
@@ -752,10 +790,11 @@ pub fn ship(jobs: &Jobs, job: &Job, sha: &str, owner: bool, force: bool, known_r
         }
     }
     let (number, url) = match pr_open_for(&g, &slug, &branch).map_err(wait)? {
-        Some((n, u)) => {
+        Some((n, u, head)) if head == sha => {
             with_ship(repo, |f| record(f, Step { number: Some(n), ..step("pr") }.with(&s), "adopted", &u))?;
             (n, u)
         }
+        Some((n, _, head)) => bail!("{LEAD_STUCK}: pull request #{n} from {branch} shows commit {} on GitHub, not the verified {}; forge adopts only its own exact commit", short(&head), short(sha)),
         None => {
             let id = step_started(repo, step("pr").with(&s))?;
             match gh(&g, &["pr", "create", "--repo", &slug, "--head", &branch, "--base", &base, "--title", &title, "--body-file", "-"], Some(&body)).and_then(|u| Ok((pr_number(&u)?, u))) {
@@ -801,10 +840,11 @@ impl Step {
 // ---------------------------------------------------------------------------------------------------------------
 // Following GitHub.
 
-fn set_waiting(repo: &str, github: Option<Option<String>>, main: Option<Option<String>>) {
+/// `github`: Some((note, sha)) to set, Some(None) to clear; `main` likewise.
+fn set_waiting(repo: &str, github: Option<Option<(String, String)>>, main: Option<Option<String>>) {
     let _ = with_ship(repo, |f| {
         if let Some(gw) = github {
-            f.waiting.github = gw;
+            (f.waiting.github, f.waiting.github_sha) = gw.map_or((None, None), |(n, s)| (Some(n), Some(s)));
         }
         if let Some(mw) = main {
             f.waiting.main = mw;
@@ -837,8 +877,8 @@ pub fn follow(repo: &str, g: &Github) -> Result<()> {
         };
         match note {
             Some(n) => {
-                if f.waiting.github.as_deref() != Some(n.as_str()) {
-                    set_waiting(repo, Some(Some(n)), None);
+                if f.waiting.github.as_deref() != Some(n.as_str()) || f.waiting.github_sha.as_deref() != Some(fetched.as_str()) {
+                    set_waiting(repo, Some(Some((n, fetched.clone()))), None);
                 }
             }
             None => {
@@ -847,7 +887,7 @@ pub fn follow(repo: &str, g: &Github) -> Result<()> {
                 // Accepted only if nothing moved it meanwhile (an Accept); the next look decides again otherwise.
                 if rev(repo, &github_ref(&base)).as_deref() == Some(old.as_str()) && crate::store::git(Path::new(repo), &["update-ref", &github_ref(&base), &fetched, &old]).is_some() {
                     edit(repo, |f| {
-                        f.waiting.github = None;
+                        (f.waiting.github, f.waiting.github_sha) = (None, None);
                         record(f, Step { sha: Some(fetched.clone()), ..step("follow") }, "done", &format!("followed {}", short(&fetched)));
                     })?;
                 }
@@ -996,21 +1036,25 @@ pub fn resume(repo: &str) -> Result<()> {
     Ok(())
 }
 
-/// The owner accepts GitHub's newer base (shown while `waiting.github` is set).
-pub fn accept_github(repo: &str) -> Result<()> {
+/// The owner accepts GitHub's newer base: exactly `sha`, the commit the banner they saw was about.
+pub fn accept_github(repo: &str, sha: &str) -> Result<()> {
     let f = load(repo)?;
     let base = f.policy.base.clone();
     {
         let l = lock(repo);
         let _held = l.lock().unwrap_or_else(|e| e.into_inner());
+        let now = load(repo)?;
+        if now.waiting.github_sha.as_deref() != Some(sha) {
+            bail!("GitHub's {base} changed again since this page loaded: look at the new notice, then accept");
+        }
         let old = rev(repo, &github_ref(&base)).ok_or_else(|| anyhow!("{NO_FOLLOWED}"))?;
-        let fetched = rev(repo, &fetched_ref(&base)).ok_or_else(|| anyhow!("forge has fetched nothing from GitHub yet"))?;
+        let fetched = rev(repo, sha).ok_or_else(|| anyhow!("forge has no copy of {}", short(sha)))?;
         if !is_ancestor(repo, &old, &fetched) {
             bail!("GitHub's {base} no longer contains forge's version {}: nothing was accepted", short(&old));
         }
         crate::store::git(Path::new(repo), &["update-ref", &github_ref(&base), &fetched, &old]).ok_or_else(|| anyhow!("could not record GitHub's {base}"))?;
         edit(repo, |f| {
-            f.waiting.github = None;
+            (f.waiting.github, f.waiting.github_sha) = (None, None);
             record(f, Step { sha: Some(fetched.clone()), ..step("accept") }, "done", &format!("the owner accepted GitHub's {base} at {}", short(&fetched)));
         })?;
     }
@@ -1025,8 +1069,7 @@ pub fn accept_github(repo: &str) -> Result<()> {
 pub fn accept_preview(repo: &str) -> Option<String> {
     let f = load(repo).ok()?;
     f.waiting.github.as_ref()?;
-    let base = &f.policy.base;
-    let (own, others) = local_only(repo, &fetched_ref(base), base);
+    let (own, others) = local_only(repo, f.waiting.github_sha.as_deref()?, &f.policy.base);
     let n = own + others.len();
     Some(if n > 0 {
         format!("Your main has {n} commit(s) GitHub lacks, so GitHub's forge.json will not reach your main: forge keeps your forge.json and features.json, and uses GitHub's check scripts and linter configs.")
@@ -1267,7 +1310,15 @@ mod tests {
         set_policy(&fx.repo, Ship::default(), false).unwrap();
         git_in(fx.root(), &["remote", "remove", "origin"]);
         std::fs::write(fx.github.join("prs.json"), r#"{"repos": {"forge-e2e/sandbox": {"next": 1, "prs": [], "public": true}}}"#).unwrap();
-        assert!(set_policy(&fx.repo, policy, true).unwrap_err().to_string().contains("public"));
+        assert!(set_policy(&fx.repo, policy.clone(), true).unwrap_err().to_string().contains("public"));
+        // A private repository of that name holding something else (no main): never uploaded into.
+        std::fs::write(fx.github.join("prs.json"), r#"{"repos": {}}"#).unwrap();
+        let other = fx.github.join("forge-e2e/sandbox.git");
+        let main = crate::store::git(&other, &["rev-parse", "main"]).unwrap();
+        git_in(&other, &["update-ref", "refs/heads/master", &main]);
+        git_in(&other, &["update-ref", "-d", "refs/heads/main"]);
+        assert!(set_policy(&fx.repo, policy, true).unwrap_err().to_string().contains("is not this project's"));
+        assert_eq!(crate::store::git(&other, &["rev-parse", "-q", "--verify", "refs/heads/main"]), None);
     }
 
     #[test]
@@ -1519,7 +1570,10 @@ mod tests {
 
         fx.forge_commit();
         assert!(accept_preview(&fx.repo).unwrap().contains("keeps your forge.json"));
-        accept_github(&fx.repo).unwrap();
+        let seen = load(&fx.repo).unwrap().waiting.github_sha.unwrap();
+        assert_eq!(Some(seen.as_str()), fx.on_github("main").as_deref());
+        assert!(accept_github(&fx.repo, old.as_deref().unwrap()).is_err(), "only the commit the owner saw is accepted");
+        accept_github(&fx.repo, &seen).unwrap();
         assert_eq!(fx.rev("refs/forge/github/main"), fx.on_github("main"));
         assert_eq!(load(&fx.repo).unwrap().waiting.github, None);
         assert_ne!(fx.rev("refs/heads/main"), fx.on_github("main"), "main with a forge commit stays");

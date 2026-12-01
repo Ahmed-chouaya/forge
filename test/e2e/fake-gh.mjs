@@ -63,8 +63,8 @@ if (key === 'auth status') {
   repo(slug).prs.push({ number, head: branch, base, title, body: readFileSync(0, 'utf8'), state: 'OPEN', headRefOid: sha, mergeCommit: null });
   save();
   console.log(url(slug, number));
-} else if (key === 'pr list' && flag('--state') === 'open' && flag('--json') === 'number,url') {
-  console.log(JSON.stringify(repo(slug).prs.filter((p) => p.state === 'OPEN' && p.head === flag('--head')).map((p) => ({ number: p.number, url: url(slug, p.number) }))));
+} else if (key === 'pr list' && flag('--state') === 'open' && flag('--json') === 'number,url,headRefOid,isCrossRepository') {
+  console.log(JSON.stringify(repo(slug).prs.filter((p) => p.state === 'OPEN' && p.head === flag('--head')).map((p) => ({ number: p.number, url: url(slug, p.number), headRefOid: head(slug, p.head), isCrossRepository: false }))));
 } else if (key === 'pr view' && flag('--json') === 'state,headRefOid,mergeCommit,url') {
   const p = pr(slug);
   const sha = p.state === 'OPEN' ? head(slug, p.head) ?? p.headRefOid : p.headRefOid;

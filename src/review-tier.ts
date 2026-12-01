@@ -42,6 +42,7 @@ export function touches(paths: string[], protect: string[], extra: string[], own
 
 export function touchedPaths(mainCheckout: string, base: string, head: string, extra: string[], ownedOnly: boolean): string[] {
   const config = loadConfig(mainCheckout);
-  const names = execFileSync("git", ["-C", mainCheckout, "diff", "--name-only", "--no-renames", `${base}...${head}`], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  return touches(names.split("\n"), config.method.protect ?? [], extra, ownedOnly);
+  // -z: without it git quotes unusual names ("\303\251.yml"), which would slip past every glob.
+  const names = execFileSync("git", ["-C", mainCheckout, "diff", "--name-only", "--no-renames", "-z", `${base}...${head}`], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return touches(names.split("\0"), config.method.protect ?? [], extra, ownedOnly);
 }
