@@ -124,7 +124,7 @@ function Changes({ job }: { job: Job }) {
   )
 }
 
-function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () => void }) {
+function Review({ repoId, job, reload, shipLevel }: { repoId: number; job: Job; reload: () => void; shipLevel?: string }) {
   const [note, setNote] = useState("")
   const [model, setModel] = useState(job.model ?? "")
   const [error, setError] = useState<string | null>(null)
@@ -132,7 +132,11 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [refused, setRefused] = useState(false)
   const isolated = Boolean(job.worktree)
-  const done = Boolean(job.review?.startsWith("merged")) || job.review === "discarded" || job.review === "approved"
+  // An open or landed pull request: Discard would remove the checkout of an open PR.
+  const review = job.review ?? ""
+  const onGithub = /^pr #\d+ closed$/.test(review) ? "Pull request closed on GitHub" : /^pr #\d+$/.test(review) ? "Pull request open on GitHub" : review.startsWith("landed") ? "Landed on GitHub" : null
+  const done = Boolean(job.review?.startsWith("merged")) || job.review === "discarded" || job.review === "approved" || Boolean(onGithub)
+  const ships = shipLevel === "pr"
   const act = async (action: string) => {
     setError(null)
     setMessage(null)
@@ -153,10 +157,11 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
   return (
     <div className="grid gap-3 border-t border-line pt-4">
       <span className="text-label text-muted uppercase">Your review</span>
+      {onGithub && <p role="status" className="text-muted">{onGithub}</p>}
       <Textarea label="Note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should change? Send back continues this agent's session; Make a rule turns the note into a lint rule for every future agent." />
       {!done && job.sessionId && <ModelPicker label="Send back on" value={model} onChange={setModel} hint="Another model or runtime picks up the same worktree with a handoff of what this agent did." />}
       <div className="flex flex-wrap gap-2">
-        {!done && <Button size="sm" onClick={() => void act("approve")}>{isolated ? `Merge into ${job.baseBranch ?? "base"}` : "Approve"}</Button>}
+        {!done && <Button size="sm" onClick={() => void act("approve")}>{ships && isolated ? "Ship it" : isolated ? `Merge into ${job.baseBranch ?? "base"}` : "Approve"}</Button>}
         {!done && <Button variant="secondary" size="sm" disabled={!note.trim() || !job.sessionId} onClick={() => void act("sendback")}>Send back</Button>}
         <Button variant="ghost" size="sm" disabled={!note.trim()} onClick={() => void act("rule")}>Make a rule</Button>
         {!done && !confirmDiscard && <Button variant="ghost" size="sm" onClick={() => (isolated ? setConfirmDiscard(true) : void act("dismiss"))}>{isolated ? "Discard" : "Dismiss"}</Button>}
@@ -169,12 +174,12 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
       </div>
       {message && <p role="status" className="text-success">{message}</p>}
       {error && <pre className="border border-danger/50 bg-danger/10 p-3 text-label whitespace-pre-wrap text-danger [overflow-wrap:anywhere]">{error}</pre>}
-      {refused && <Button variant="ghost" size="sm" className="justify-self-start text-danger" onClick={() => void act("force-merge")}>Merge anyway as the owner</Button>}
+      {refused && !ships && <Button variant="ghost" size="sm" className="justify-self-start text-danger" onClick={() => void act("force-merge")}>Merge anyway as the owner</Button>}
     </div>
   )
 }
 
-function AgentPanel({ repoId, job, reload, onClose }: { repoId: number; job: Job; reload: () => void; onClose: () => void }) {
+function AgentPanel({ repoId, job, reload, onClose, shipLevel }: { repoId: number; job: Job; reload: () => void; onClose: () => void; shipLevel?: string }) {
   return (
     <div className="grid gap-4">
       <div className="flex items-start justify-between gap-3">
@@ -195,7 +200,7 @@ function AgentPanel({ repoId, job, reload, onClose }: { repoId: number; job: Job
         </>
       )}
       <Changes job={job} />
-      <Review repoId={repoId} job={job} reload={reload} />
+      <Review repoId={repoId} job={job} reload={reload} shipLevel={shipLevel} />
     </div>
   )
 }
@@ -301,7 +306,7 @@ export function Runs({ repo, jobs, reload, item }: RepoProps) {
   const waitingReview = tasks.filter((t) => t.status !== "running" && !t.review).length
   const branchLabel = { all: "All branches", main: `Only ${s.branch ?? "this branch"}`, agents: "Only agent branches" }[branch]
   const detail = selectedJob ? (
-    <AgentPanel repoId={repo.id} job={selectedJob} reload={reload} onClose={close} />
+    <AgentPanel repoId={repo.id} job={selectedJob} reload={reload} onClose={close} shipLevel={repo.ship?.level} />
   ) : item ? (
     <RunPanel key={item} repoId={repo.id} runId={item} onClose={close} />
   ) : liveJob ? (

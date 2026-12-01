@@ -53,7 +53,7 @@ function TeamRows({ repo, lit }: { repo: Repo; lit: boolean }) {
   const link = href.repo(repo.id, "team")
   const open = team.decisions.filter((d) => !d.answer)
   const keys = (team.keys ?? []).filter((k) => !k.isSet)
-  const rest = [team.tasks.filter((t) => t.status === "blocked").length, team.tasks.filter((t) => t.status === "review").length]
+  const rest = [team.tasks.filter((t) => t.status === "blocked").length, team.tasks.filter((t) => t.status === "review" && !t.pr).length]
   return (
     <>
       {open.map((d, i) => (

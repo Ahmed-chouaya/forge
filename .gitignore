@@ -18,6 +18,7 @@ web/node_modules/
 .e2e/logs/
 .e2e/videos/
 .e2e/forge-home/
+.e2e/github/
 .e2e/forge-home.locks/
 test/e2e/fake/tmp-*
 .claude/worktrees/

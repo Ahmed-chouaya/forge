@@ -298,21 +298,22 @@ function card(repoId: number, team: TeamT, task: TeamTask, selected: boolean) {
   const glyph: GlyphState = { todo: waits.length ? "waiting" : "idle", working: "building", verifying: "verifying", merging: "verifying", review: "waiting", blocked: task.awaitingLead ? "thinking" : "stuck", done: "done", cancelled: "idle" }[task.status] as GlyphState
   // A setup-fix task can be stuck before its tries are used (it needs code, or the owner's decision).
   const tries = task.kind === "plumbing" && task.attempts < team.maxAttempts ? undefined : `${team.maxAttempts} of ${team.maxAttempts}`
-  const tag = task.kind === "setup" ? "setup" : task.status === "blocked" ? tries : task.status === "review" ? "review" : task.attempts > 0 ? `try ${task.attempts + 1} of ${team.maxAttempts}` : undefined
+  const tag = task.kind === "setup" ? "setup" : task.status === "blocked" ? tries : task.status === "review" ? (task.pr ? `PR #${task.pr}` : "review") : task.attempts > 0 ? `try ${task.attempts + 1} of ${team.maxAttempts}` : undefined
   const note: [string, "muted" | "flame" | "danger" | "spark"] | undefined =
     task.status === "blocked" ? (task.awaitingLead ? ["The lead is deciding what to do with it", "flame"] : [stuckReason(task), "danger"])
     : task.status === "merging" ? ["Forge is checking and merging", "flame"]
-    : task.status === "review" ? ["Passed: waits for your review", "spark"]
+    : task.status === "review" && task.pr ? [task.note || `Pull request #${task.pr} open`, "muted"]
+    : task.status === "review" ? [task.note || "Passed: waits for your review", "spark"]
     : task.status === "verifying" && task.round ? ["With the Sparks", "muted"]
     : task.status === "verifying" && !task.verifyJob ? ["Waiting for a verifier", "muted"]
     : (task.status === "working" || task.status === "verifying") && live?.status === "running" && live.last ? [live.last, "muted"]
     : task.held?.length && task.note ? [task.note, "muted"]
     : waits.length ? [`Starts after ${waits.join(", ")}`, "muted"]
     : task.note ? [task.note, "muted"] : undefined
-  return <TaskCard key={task.id} id={task.id} glyph={glyph} tag={tag} tagTone={task.status === "blocked" && !task.awaitingLead ? "danger" : task.status === "review" ? "spark" : undefined} title={task.title} note={note?.[0]} noteTone={note?.[1]} selected={selected} href={href.repo(repoId, "team", task.id)} />
+  return <TaskCard key={task.id} id={task.id} glyph={glyph} tag={tag} tagTone={task.status === "blocked" && !task.awaitingLead ? "danger" : task.status === "review" && !task.pr ? "spark" : undefined} title={task.title} note={note?.[0]} noteTone={note?.[1]} selected={selected} href={href.repo(repoId, "team", task.id)} />
 }
 
-function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTask; team: TeamT; reload: () => void }) {
+function TaskView({ repoId, task, team, reload, slug, ships }: { repoId: number; task: TeamTask; team: TeamT; reload: () => void; slug?: string | null; ships?: boolean }) {
   const [note, setNote] = useState("")
   const { error, act } = useAct(reload)
   const action = (a: string) => act(() => post(`/api/repos/${repoId}/team/tasks/${encodeURIComponent(task.id)}`, { action: a, note }))
@@ -373,7 +374,8 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
           })}
         </div>
       )}
-      {task.status === "review" && task.workerJob && <p className="text-muted">Auto-merge is off: <a className="text-flame hover:underline" href={href.repo(repoId, "runs", task.workerJob)}>review the work</a>.</p>}
+      {task.pr && slug && <p className="text-muted"><a className="text-flame hover:underline" href={`https://github.com/${slug}/pull/${task.pr}`} target="_blank" rel="noreferrer">Pull request #{task.pr} on GitHub</a></p>}
+      {task.status === "review" && !task.pr && task.workerJob && <p className="text-muted">{ships ? "Ship it or send it back" : "Auto-merge is off"}: <a className="text-flame hover:underline" href={href.repo(repoId, "runs", task.workerJob)}>review the work</a>.</p>}
       {(canRetry || canCancel) && (
         <div className="grid gap-2 border-t border-line pt-4">
           {canRetry && <Textarea label="Note for the worker" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What to do differently this time" />}
@@ -527,7 +529,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
         <SplitView
           main={board}
           detailLabel={selected ? "Task details" : "Team panel"}
-          detail={selected ? <TaskView key={selected.id} repoId={repo.id} task={selected} team={team} reload={reload} /> : <Panel repoId={repo.id} team={team} reload={reload} />}
+          detail={selected ? <TaskView key={selected.id} repoId={repo.id} task={selected} team={team} reload={reload} slug={repo.ship?.slug} ships={repo.ship?.level === "pr"} /> : <Panel repoId={repo.id} team={team} reload={reload} />}
         />
       </div>
     </FileLinks.Provider>

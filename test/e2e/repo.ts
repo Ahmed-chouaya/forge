@@ -22,6 +22,33 @@ export function makeRepo(name: string, files: Record<string, string> = {}, paren
   return dir;
 }
 
+// The e2e forge's stand-in for GitHub (e2e.config.ts): bare repositories under .e2e/github, the fake gh.
+export const githubRoot = new URL('../../.e2e/github', import.meta.url).pathname;
+
+/** Runs the fake gh against the e2e GitHub folder. */
+export function fakeGh(...args: string[]): string {
+  mkdirSync(githubRoot, { recursive: true });
+  return execFileSync(new URL('fake-gh.mjs', import.meta.url).pathname, args, { env: { ...process.env, FORGE_TEST_GITHUB: githubRoot }, encoding: 'utf8' });
+}
+
+/** `forge-e2e/<name>` on the fake GitHub: a bare copy of `repo`, which gets it as origin. */
+export function githubRepo(name: string, repo: string): string {
+  fakeGh('reset', `forge-e2e/${name}`);
+  const bare = join(githubRoot, 'forge-e2e', `${name}.git`);
+  rmSync(bare, { recursive: true, force: true });
+  mkdirSync(join(githubRoot, 'forge-e2e'), { recursive: true });
+  execFileSync('git', ['clone', '-q', '--bare', repo, bare]);
+  execFileSync('git', ['remote', 'add', 'origin', `https://github.com/forge-e2e/${name}.git`], { cwd: repo });
+  return bare;
+}
+
+/** Commits everything in `repo` when anything changed. */
+export function commitAll(repo: string) {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  git('add', '-A');
+  if (git('status', '--porcelain')) git('commit', '-qm', 'forge agent files');
+}
+
 export type SetupTask = { id: string; status: string; attempts: number; held?: string[]; kind: string; verdicts: { by: string; pass: boolean; notes: string }[] };
 
 // server.mjs <port>: the app forge should start for its checks.

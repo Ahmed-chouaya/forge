@@ -1,8 +1,8 @@
 # Forge company Phase C2a: Release I, pull requests
 
 *   **Author:** Ahmed Chouaya (with Claude)
-*   **Status:** Draft, EGM review done 2026-12-01 (five stages plus one Stage 9 re-review,
-    `.egm/c2a/consolidated_review_report.md`); waits for the owner
+*   **Status:** Built 2026-12-01 (see Build notes); EGM review done 2026-12-01 (five stages plus one Stage 9
+    re-review, `.egm/c2a/consolidated_review_report.md`); the manual run on real GitHub waits for the owner
 *   **Date:** 2026-12-01
 *   **Builds on:** [forge-company.md](forge-company.md) (approved 2026-11-27: Phase C2a under "Detailed Implementation
     Plan", Technical Plan §3 "Release and operations", Q2 and Q3), [forge-company-c1.md](forge-company-c1.md) (built
@@ -1379,6 +1379,53 @@ lists it for the owner's end-of-run review instead of building a one-off.
 
 OD1 to OD14 under Open Questions. OD4, OD11, OD12, OD13 and OD14 are marked "Owner decision: changes the approved
 company plan"; the others "Owner decision (taken by default, reversible)".
+
+--------------------------------------------------------------------------------
+
+## Build notes (2026-12-01)
+
+Built in three phases on branch `worktree-agent-a470d6a349e165fb4`; the owner decisions OD1 to OD14 were taken as
+written. Proof: `cargo test` (220 tests, 12 of them Release's unit tests on a bare repository and the fake `gh`, 2 team
+tests), `node --test test/*.test.ts` (86), both TypeScript projects, `release.e2e.ts` (CUJ 1 to 4 on the fake runtime
+and the fake GitHub) and the full e2e suite; evidence in `forge-company-c2a/evidence/`. The manual run of item 19 waits
+for the owner's token.
+
+### Deviations
+
+*   **Goldfish diff review fixes beyond the plan** (Phase 1): the matcher lists changed names with `git diff -z`
+    (without it git quotes unusual names, which slipped past every glob); forge adopts an open PR only when it is not
+    from a fork and its head is the verified commit (`gh pr list --json number,url,headRefOid,isCrossRepository`;
+    otherwise the task goes to the lead); pushes add `--no-follow-tags --recurse-submodules=no -c push.gpgSign=false`;
+    **Accept takes exactly the commit the banner showed** (`waiting.githubSha`, `POST /ship/accept` with `{ sha }`), so
+    a newer fetch the owner did not see is never accepted; repository creation refuses a non-empty private repository
+    without the base branch; `gh` is killed after 2 minutes; raising the level holds the merge lock; forge pushes only
+    to a `forge/…` branch that is not the base.
+*   **Phase 2 review fixes**: a late raise check never reopens a closed dialog; every policy save carries all edits on
+    screen (two quick saves never undo each other); a closed PR's run page reads "Pull request closed on GitHub" and
+    offers no Ship it or Discard; the board's "Ship it or send it back" line follows the ship level; open-PR rows show
+    the task id and title (`Pr.title`, new) and their GitHub links are named per PR; `release.e2e.ts` removes its bare
+    repository and clone, and rewrites the committed evidence only with `FORGE_E2E_EVIDENCE=1`.
+*   `ASK_WAIT` and `LEAD_STUCK` are the prefixes without the colon ("waits for your Ship it", "goes back to the
+    lead"); the texts the owner reads are as in "Exact strings".
+*   `Raise` also returns `commits` (with `create`) and `localOtherCount` (the list holds at most 10).
+*   `Jobs::merge` refuses a job whose review starts with `landed` before anything else ("this task is already on
+    GitHub").
+*   The unit fixture uses a stand-in forge CLI: the real `review-tier` (so `temper::touches` is the real matcher), and
+    `verify`/`gate` that pass and record `FORGE_BASE`. Real verify and gate on a shipping task are covered by the e2e
+    test.
+*   The video is recorded by `release.e2e.ts` itself (not by hand over the MCP server; run it with
+    `FORGE_E2E_EVIDENCE=1` to rewrite the evidence) and also shows the `waiting.github` banner and Accept; the Release
+    screenshots show that banner.
+*   A landed task's note reads "Landed: pull request #N merged on GitHub".
+
+### Not tested
+
+*   Real GitHub and real `gh` (by design: the manual run of item 19).
+*   The second setup fix above local (`prove_work` compares with `HEAD` above local; no test).
+*   The in-place refusal for a team worker with `isolation: inplace` (tested for a solo agent and a rule job), and the
+    five ship routes refusing an agent caller (enforced in each handler and by the tool server's allowlist, which has
+    no ship route; no dedicated test).
+*   `gh` hanging (the 2-minute kill), and network failures other than `gh` exiting non-zero.
 
 --------------------------------------------------------------------------------
 

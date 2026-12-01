@@ -12,7 +12,13 @@ export type Stats = {
 }
 export type Spend = { today: number; week: number; dailyLimit: number; taskLimit: number }
 export type TeamBrief = { running: boolean; done: boolean; decisions: number; blocked: number; review: number; pausedReason: string | null; keys?: number }
-export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null; spend: Spend; team: TeamBrief | null }
+export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null; spend: Spend; team: TeamBrief | null; ship?: { level: "local" | "pr"; held?: string | null; slug?: string | null } }
+// Release (company C2a): a repository's ship policy and what forge did on GitHub.
+export type Ship = { level: "local" | "pr"; base: string; ask: string[]; outsideTextLevel: "pr" | "local" }
+export type Pr = { number: number; url: string; branch: string; sha: string; job: string; task: string | null; title?: string; state: "open" | "merged_on_github" | "merged" | "closed"; mergedHead: string | null; opened: number }
+export type ShipStep = { id: string; at: number; kind: string; job: string | null; task: string | null; sha: string | null; branch: string | null; number: number | null; status: "started" | "done" | "failed" | "adopted"; note: string }
+export type ShipState = { policy: Ship; held: string | null; waiting: { github: string | null; main: string | null; githubSha?: string | null }; followed: string | null; fetched: string | null; slug: string | null; localForgeCommits: number; prs: Pr[]; waitingMerged: number; acceptPreview: string | null; log: ShipStep[]; started: number }
+export type Raise = { ok: boolean; slug: string | null; create: string | null; commits: number; localOwn: number; localOther: string[]; localOtherCount: number; inProgress: number; problems: string[] }
 export type Violation = { file: string; line: number; rule: string; message: string }
 export type FeatureResult = {
   id: string
@@ -164,6 +170,8 @@ export type TeamTask = {
   note?: string | null
   // Planned from outside text (an intake run): its source, such as "GitHub issues #12 #13".
   outside?: string | null
+  // Above level local: its pull request is open on GitHub.
+  pr?: number | null
   created: number
   finished: number | null
 }

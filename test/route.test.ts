@@ -15,6 +15,8 @@ test("old repo tabs open the new ones and the address is rewritten", () => {
 test("new routes stay as they are", () => {
   assert.deepEqual(parseRoute("#/r/0"), { page: "repo", repo: 0, tab: "team", item: undefined });
   assert.deepEqual(parseRoute("#/r/2/team/done"), { page: "repo", repo: 2, tab: "team", item: "done" });
+  assert.deepEqual(parseRoute("#/r/1/release"), { page: "repo", repo: 1, tab: "release", item: undefined });
+  assert.equal(canonicalHash("#/r/1/release"), null);
   assert.equal(canonicalHash("#/r/2/team/done"), null);
   assert.equal(canonicalHash("#/r/0"), null);
   assert.deepEqual(parseRoute("#/c/x"), { page: "chat", id: "x" });

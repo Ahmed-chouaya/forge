@@ -1,0 +1,11 @@
+Full e2e suite (npm run test:e2e), 2026-12-01, fresh .e2e/forge-home, fake runtime and fake GitHub only.
+Run before the Phase 2 review fixes; release.e2e.ts was run again alone after them (1 passed, evidence regenerated).
+
+ Test Files  19 passed (19)
+      Tests  28 passed (28)
+   Duration  553.07s (9m 13s)
+
+ release.e2e.ts > a project ships by pull request: PRs open, land when merged, and workflow or settings changes wait for the owner 86.95s
+ (the 18 other files: company, delegate, dev-services x3, fence, leftovers, new-ui x3, orchestrator-queue,
+  orchestrator-tools, proposal, pyre x5, setup-fix, setup-hold, setup-refused, smoke, stop-all,
+  team-review-settings, trusted-merge, verify-origin x2: all passed)

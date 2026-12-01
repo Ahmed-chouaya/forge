@@ -1,0 +1,4 @@
+{ "steps": [
+  { "sh": "if [ -f hello.txt ]; then mkdir -p .github/workflows && printf 'on: push\\njobs: {}\\n' > .github/workflows/ci.yml && git add .github && git -c user.email=t@t -c user.name=t commit -qm 'Add the CI workflow'; else echo hello > hello.txt && git add hello.txt && git -c user.email=t@t -c user.name=t commit -qm 'Add hello.txt'; fi && echo committed" },
+  { "result": "Done and committed." }
+] }

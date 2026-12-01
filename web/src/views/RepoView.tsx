@@ -5,6 +5,7 @@ import { Runs, UpdateSetupBanner, isAgentTask } from "./Runs"
 import { Quality } from "./Quality"
 import { RepoSettings } from "./RepoSettings"
 import { Automations } from "./Automations"
+import { Release } from "./Release"
 import { Team } from "./Team"
 
 export type RepoProps = { repo: Repo; jobs: Job[]; reload: () => void; item?: string }
@@ -17,6 +18,7 @@ export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Ext
     { id: "runs", label: "Runs", count: awaiting },
     { id: "quality", label: "Quality" },
     { id: "automations", label: "Automations" },
+    { id: "release", label: "Release", count: repo.ship?.held ? 1 : 0 },
     { id: "settings", label: "Settings" },
   ].map((x) => ({ ...x, href: href.repo(repo.id, x.id) }))
   const props = { repo, jobs, reload, item: route.item }
@@ -40,6 +42,8 @@ export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Ext
         <Quality {...props} />
       ) : route.tab === "automations" ? (
         <Automations {...props} />
+      ) : route.tab === "release" ? (
+        <Release {...props} />
       ) : route.tab === "settings" ? (
         <RepoSettings {...props} />
       ) : (

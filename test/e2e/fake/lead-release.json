@@ -1,0 +1,4 @@
+{ "steps": [
+  { "text": "Reading the brief." },
+  { "resultSh": "if [ ! -f hello.txt ] && ! git for-each-ref --count=1 refs/forge/tasks | grep -q .; then printf 'Two small tasks.\\n```forge-plan\\n{\"report\": \"Planned two tasks.\", \"tasks\": [{\"key\": \"hello\", \"title\": \"Add hello.txt\", \"description\": \"Create hello.txt with the word hello.\", \"acceptance\": [\"hello.txt exists\"], \"kind\": \"agent\"}, {\"key\": \"ci\", \"title\": \"Add the CI workflow\", \"description\": \"Add .github/workflows/ci.yml.\", \"acceptance\": [\"the workflow file exists\"], \"kind\": \"agent\", \"deps\": [\"hello\"]}], \"done\": false}\\n```\\n'; else printf 'Nothing new.\\n```forge-plan\\n{\"report\": \"Work is under way.\", \"tasks\": [], \"done\": false}\\n```\\n'; fi" }
+] }

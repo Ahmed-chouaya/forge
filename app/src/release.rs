@@ -66,6 +66,9 @@ pub struct Pr {
     pub job: String,
     #[serde(default)]
     pub task: Option<String>,
+    /// The task's (or solo job's) title, for the Release tab.
+    #[serde(default)]
+    pub title: String,
     /// "open" | "merged_on_github" (merged, not yet inside `followed`) | "merged" | "closed"
     pub state: String,
     #[serde(default)]
@@ -820,7 +823,7 @@ pub fn ship(jobs: &Jobs, job: &Job, sha: &str, owner: bool, force: bool, known_r
             p.sha = sha.to_string();
             p.job = job.id.clone();
         }
-        None => f.prs.push(Pr { number, url: url.clone(), branch: branch.clone(), sha: sha.to_string(), job: job.id.clone(), task: task.as_ref().map(|t| t.id.clone()), state: "open".into(), merged_head: None, opened: now_secs() }),
+        None => f.prs.push(Pr { number, url: url.clone(), branch: branch.clone(), sha: sha.to_string(), job: job.id.clone(), task: task.as_ref().map(|t| t.id.clone()), title: task.as_ref().map_or_else(|| job.title.clone(), |t| t.title.clone()), state: "open".into(), merged_head: None, opened: now_secs() }),
     })?;
     jobs.set_review(&job.id, &format!("pr #{number}"))?;
     Ok(opened(number, &url))

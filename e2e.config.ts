@@ -18,7 +18,9 @@ export default {
         // FORGE_TEST_RUNTIME enables the scripted test agent (models named fake:<script>, test/e2e/fake/*.json).
         // FORGE_TEST_LEFTOVERS names the processes leftovers.e2e.ts treats as forge's own (the test forge is no systemd service).
         // FAKE_OWNER_CREDENTIAL stands for a secret in forge's own environment; verify-origin.e2e.ts proves no worker reaches it.
-        env: { FORGE_HOME: new URL('.e2e/forge-home', import.meta.url).pathname, FORGE_TEST_RUNTIME: '1', FAKE_OWNER_CREDENTIAL: 'forge-e2e-canary-41d7', FORGE_TEST_LEFTOVERS: new URL('.e2e/leftovers.json', import.meta.url).pathname },
+        // FORGE_TEST_GH and FORGE_TEST_GITHUB: release.e2e.ts's stand-in for GitHub (the fake gh and a folder of bare
+        // repositories that https://github.com/ maps onto); nothing reaches real GitHub.
+        env: { FORGE_HOME: new URL('.e2e/forge-home', import.meta.url).pathname, FORGE_TEST_RUNTIME: '1', FAKE_OWNER_CREDENTIAL: 'forge-e2e-canary-41d7', FORGE_TEST_LEFTOVERS: new URL('.e2e/leftovers.json', import.meta.url).pathname, FORGE_TEST_GH: new URL('test/e2e/fake-gh.mjs', import.meta.url).pathname, FORGE_TEST_GITHUB: new URL('.e2e/github', import.meta.url).pathname },
         startupTimeout: 600_000,
         log: '.e2e/logs/app.log',
       },
