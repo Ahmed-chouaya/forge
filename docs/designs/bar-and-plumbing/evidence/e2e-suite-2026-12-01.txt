@@ -1,0 +1,12 @@
+Bar and plumbing (Phases 1, 2a, 2b): the whole e2e suite on a throwaway forge (scripted fake agents, throwaway repositories
+in /tmp, its own FORGE_HOME), 2026-12-01. No videos: the e2e config records none for passing tests; this is the
+runner's summary. Not run on the real Systms (needs the owner's go).
+
+  setup-hold.e2e.ts    a broken setup holds the task without a try, and the task merges once the setup is fixed   55.65s
+  setup-fix.e2e.ts     forge fixes its own setup and the held task merges with no try spent                     44.97s
+  setup-refused.e2e.ts a setup fix that would loosen the bar is refused                                         32.10s
+  dev-services.e2e.ts  a service that cannot start holds the merge and names its reason                         28.58s
+  (and the 22 other tests of the suite)
+
+ Test Files  17 passed (17)
+      Tests  26 passed (26)

@@ -118,7 +118,10 @@ test("a service that exits before it answers fails the run with its output and l
   const config = JSON.parse(readFileSync(join(root, "forge.json"), "utf8"));
   config.dev.services.push({ name: "x", command: 'echo broken-migration; node -e "process.exit(3)" {port:x}' });
   writeFileSync(join(root, "forge.json"), JSON.stringify(config));
-  await assert.rejects(verify(root, { ids: [] }), (e: Error) => /service x exited before it answered on port \d+ \(exit 3\):\nbroken-migration/.test(e.message));
+  // A start failure is every page-opening unit failing with the reason, in a recorded run (bar-and-plumbing.md).
+  const run = (await verify(root, { ids: [] }))!;
+  assert.ok(!run.ok && run.results.length > 0);
+  for (const r of run.results) assert.match(r.problems.join(), /did not start: service x exited before it answered on port \d+ \(exit 3\):\nbroken-migration/);
   assert.equal(await answers(devPort), false, "the dev server is stopped");
   assert.equal(await answers(Number(readFileSync(join(root, "api-port.txt"), "utf8"))), false, "the service started before it is stopped");
 });

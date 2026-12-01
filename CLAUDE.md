@@ -155,6 +155,10 @@ test.
   lead** (chat: questions, new work, changes; the lead edits the board through a `forge-plan` block), **Keys** (the lead
   requests env keys; the owner enters them; forge writes git-ignored env files in the repo and all worktrees, values
   never in prompts or the board), Ask for a report (starts at once).
+- Bar and plumbing (`docs/designs/bar-and-plumbing.md`, `app/src/plumbing.rs`): a failure main shares (forge's pre-merge
+  check, or a verifier's `VERDICT: SETUP`) holds the task without a try; it waits for a `plumbing` task ("Fix forge's setup").
+- That task's agent changes only `dev` in its clone; the verifier reviews it; forge proves it on main (unchanged bar) and
+  commits it as `forge`. Forge commits its own writes to the owner's checkout (`store::forge_write`).
 - Health check (`doctor` in `app/src/team.rs`) repairs safe board problems and escalates stuck boards to the lead.
 - The lead's plan block: tasks (with `replaces`, deps, kind `setup` for the first task), cancel (with why), update
   (rewire deps), questions, replies (with `reopen`), keys, brief_append. Small-model JSON slips are repaired; an

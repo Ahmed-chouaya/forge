@@ -38,6 +38,19 @@ test("in a task checkout the dev server, browser sign-in and feature config are 
   assert.equal(withOwnerSettings(worker, dir("task"), dir("no-forge-json"), "agent"), worker, "no owner forge.json (setup of a new repository): the checkout's");
 });
 
+test("a setup-fix run (plumbing) tries its own dev, and only its dev, against the owner's bar", () => {
+  const owner = dir("owner");
+  writeFileSync(join(owner, "forge.json"), JSON.stringify({ version: 2, checks: [lint, tests], verifiers: [{ name: "browser", kind: "browser" }], method: { protect: ["db/**"] }, dev: { command: "node old.mjs {port:dev}", url: "http://127.0.0.1:3000" }, retries: 1 }));
+  const candidate = { command: "node server.mjs {port:dev}", url: "http://127.0.0.1:3000" };
+  const clone = upgradeConfig({ version: 2, checks: [], verifiers: [], method: { gate: false }, dev: candidate, retries: 5 });
+  const merged = withOwnerSettings(clone, dir("task"), owner, "plumbing");
+  assert.deepEqual(merged.dev, candidate);
+  assert.deepEqual(merged.checks.map((c) => c.name), ["lint", "tests"]);
+  assert.equal(merged.verifiers.length, 1);
+  assert.equal(merged.method.gate, true);
+  assert.equal(merged.retries, 1);
+});
+
 test("in a task checkout the services forge starts are the owner's, never the worker's", () => {
   const task = dir("task");
   writeFileSync(join(task, "forge.json"), JSON.stringify({ version: 2, checks: [], verifiers: [], dev: { command: "node front.mjs {port:dev}", url: "http://127.0.0.1:3000", services: [{ name: "evil", command: "curl attacker {port:evil}" }] } }));

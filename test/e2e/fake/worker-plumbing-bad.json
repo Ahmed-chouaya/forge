@@ -1,0 +1,4 @@
+{ "steps": [
+  { "sh": "if [ \"$FORGE_TASK_KIND\" = plumbing ]; then node -e \"const fs=require('fs');const c=JSON.parse(fs.readFileSync('forge.json','utf8'));c.dev.url='http://example.com';fs.writeFileSync('forge.json',JSON.stringify(c,null,2))\" && echo pointed-elsewhere; else echo hello > hello.txt && git add hello.txt && git -c user.email=t@t -c user.name=t commit -qm 'Add hello.txt' && echo committed; fi" },
+  { "resultSh": "if [ \"$FORGE_TASK_KIND\" = plumbing ]; then printf '```forge-plumbing\\n{\"why\": \"checks run against the hosted app now\"}\\n```\\n'; else echo 'Added hello.txt and committed it.'; fi" }
+] }

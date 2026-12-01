@@ -8,7 +8,7 @@ import { lookup } from "node:dns/promises";
 import { fillPorts, forgeHome, loadConfig, loadDotenv, loadFeatures, readJson, withPortOverride, writeJson, type Feature, type ForgeConfig, type Step, type Verifier } from "./config.ts";
 import { evidenceDir, gitInfo, newRunId, recordRun } from "./runs.ts";
 import { addressRefusal, affectedFiles, devUrl, featureAffected, isLoopbackHost, requestRefusal } from "./features.ts";
-import { takeCheckLock } from "./lock.ts";
+import { NoRoom, takeCheckLock } from "./lock.ts";
 
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } } as const;
 const AUTH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
@@ -478,6 +478,15 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
       await runUnits(served, config, (u) => (u.verifier.kind === "browser" ? verifyFeature(browser!, u.feature, u.viewport as keyof typeof VIEWPORTS, config, dir, u.feature.auth ? storageState : undefined, runPorts) : verifyWithCommand(root, u.feature, u.verifier, config, dir, runPorts)), results);
       for (const r of running) if (exitOf(r.child) !== null) problems.push(`service ${r.name} stopped during the check (exit ${exitOf(r.child)}); its log: ${r.log}`);
       if (server && exitOf(server) !== null) problems.push(`the dev server stopped during the check (exit ${exitOf(server)})`);
+    } catch (e) {
+      if (e instanceof NoRoom) throw e;
+      // A start failure is a failed result of every page-opening unit, recorded like any other (no throw, no lost run).
+      const logs = (configured.dev?.services ?? []).map((s) => join(dir, "services", `${s.name}.log`)).filter((f) => existsSync(f));
+      const why = `the dev server, a service or the browser did not start: ${e instanceof Error ? e.message : String(e)}${logs.length ? ` (service logs: ${logs.join(", ")})` : ""}`;
+      for (const u of served) {
+        if (results.some((r) => r.id === u.feature.id && r.viewport === u.viewport)) continue;
+        results.push({ id: u.feature.id, viewport: u.viewport, verifier: u.verifier.name, ok: false, status: null, finalUrl: "", ms: 0, problems: [why], warnings: [], consoleErrors: [], pageErrors: [], failedRequests: [], evidence: [], screenshot: null, video: null });
+      }
     } finally {
       process.off("SIGTERM", onTerm);
       process.off("SIGINT", onInt);

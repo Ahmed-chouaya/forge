@@ -66,18 +66,22 @@ test("forge's own check starts the project's services and merges", async ({ app,
   rmSync(repo, { recursive: true, force: true });
 });
 
-test('a service that cannot start refuses the merge with its reason', async ({ app, request }) => {
+// Main has the same broken service, so the task is held (no try) and forge's setup-fix task carries the reason.
+test('a service that cannot start holds the merge and names its reason', { timeout: 600_000 }, async ({ app, request }) => {
   const repo = servicesRepo('forge-e2e-services-broken', 'echo broken-migration; exit 3 # {port:api}');
   const id = await team(app, request, repo);
-  let refused: Task['verdicts'][number] | undefined;
-  for (let i = 0; i < 120 && !refused; i++) {
+  type Held = Task & { kind: string; held?: string[]; attempts: number; description: string };
+  let tasks: Held[] = [];
+  const done = () => tasks.some((t) => t.kind === 'agent' && t.held?.length) && tasks.some((t) => t.kind === 'plumbing' && t.description.includes('broken-migration'));
+  for (let i = 0; i < 150 && !done(); i++) {
     await new Promise((r) => setTimeout(r, 2000));
-    const body = (await (await request.get(`${app.baseUrl}/api/repos/${id}/team`)).json()) as { team?: { tasks: Task[] } };
-    refused = body.team?.tasks[0]?.verdicts.find((v) => v.by === 'gate' && !v.pass);
+    tasks = ((await (await request.get(`${app.baseUrl}/api/repos/${id}/team`)).json()) as { team?: { tasks: Held[] } }).team?.tasks ?? [];
   }
   await request.put(`${app.baseUrl}/api/repos/${id}/team`, { json: { running: false }, headers });
-  expect(refused?.notes).toContain('service api exited before it answered');
-  expect(refused?.notes).toContain('broken-migration');
+  const held = tasks.find((t) => t.kind === 'agent' && t.held?.length);
+  expect(held?.attempts, JSON.stringify(tasks)).toBe(0);
+  const fix = tasks.find((t) => t.kind === 'plumbing' && t.description.includes('broken-migration'));
+  expect(fix?.description).toContain('service api exited before it answered');
   expect(existsSync(join(repo, 'hello.txt'))).toBe(false);
   expect(inMerge()).toEqual([]);
   rmSync(repo, { recursive: true, force: true });

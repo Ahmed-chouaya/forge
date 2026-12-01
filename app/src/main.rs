@@ -3,6 +3,7 @@ mod jobs;
 mod keys;
 mod mine;
 mod orchestrator;
+mod plumbing;
 mod runtime;
 mod sandbox;
 mod sched;
@@ -112,6 +113,10 @@ async fn add_repo(State(jobs): State<SharedJobs>, Json(body): Json<AddRepo>) -> 
     } else {
         None
     };
+    // Day one: forge checks every feature and check on main once, so a broken setup shows at once.
+    if root.join("forge.json").exists() {
+        plumbing::request_check(&top);
+    }
     Ok(Json(json!({ "id": id, "root": top, "job": job })))
 }
 
@@ -514,7 +519,7 @@ async fn get_config(UrlPath(id): UrlPath<usize>) -> ApiResult {
 }
 
 /// Writes to a project's settings files, and a proposal's compare-and-write, take turns (`decide_proposal`).
-static CONFIG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static CONFIG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Taken unless the request comes from a proposal being applied, which already holds it.
 async fn config_lock(held: &Option<axum::Extension<tools::Internal>>) -> Option<tokio::sync::MutexGuard<'static, ()>> {
@@ -525,7 +530,11 @@ async fn put_config(held: Option<axum::Extension<tools::Internal>>, UrlPath(id):
     let _lock = config_lock(&held).await;
     let root = repo(id)?;
     validate_config(&body)?;
+    let old_dev = read_json(&root.join("forge.json")).ok().map(|c| c["dev"].clone());
     write_owner_file(&root, "forge.json", &body, "forge: settings saved (forge.json)").await?;
+    if old_dev.is_some_and(|d| d != body["dev"]) {
+        plumbing::request_check(&root_str(&root));
+    }
     Ok(Json(body))
 }
 
@@ -1569,6 +1578,7 @@ async fn task_action(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPat
                     anyhow::bail!("wait for the current step to finish, or stop its agent first");
                 }
                 task.status = team::TaskStatus::Cancelled;
+                task.finished = Some(store::now_secs());
                 discard = task.worker_job.clone();
             }
             other => anyhow::bail!("unknown action {other}"),

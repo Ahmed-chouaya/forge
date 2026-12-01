@@ -239,10 +239,30 @@ pub const MEMORY_WAIT: &str = "forge waits for free memory";
 
 /// Why forge must not start an agent or a check now: `MemAvailable` (whole machine, also inside a fence) is below the
 /// owner's `memoryFreeGB`. An unreadable meminfo never blocks.
-pub fn memory_wait(meminfo: &str, s: &Value) -> Option<String> {
+/// `heavy` (a full main check or a proof, about 5 GB for Systms) also needs FULL_CHECK_GB more on the machine and, when
+/// forge's cgroup (`memory.max`, `memory.current`) is known, that much room inside forge's own limit.
+pub fn memory_wait(meminfo: &str, s: &Value, heavy: bool, cgroup: Option<(u64, u64)>) -> Option<String> {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if let Some((max, current)) = cgroup.filter(|_| heavy) {
+        let room = max.saturating_sub(current) as f64 / GIB;
+        if room < FULL_CHECK_GB {
+            return Some(format!("only {room:.1} GiB of room left inside forge's memory limit (a full check needs {FULL_CHECK_GB} GiB)"));
+        }
+    }
     let kb: f64 = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()?;
-    let (free, need) = (kb / 1024.0 / 1024.0, s["memoryFreeGB"].as_f64().unwrap_or(2.0));
-    (free < need).then(|| format!("only {free:.1} GiB of memory free (forge starts agents and checks from {need} GiB)"))
+    let (free, base) = (kb / 1024.0 / 1024.0, s["memoryFreeGB"].as_f64().unwrap_or(2.0));
+    let need = if heavy { base + FULL_CHECK_GB } else { base };
+    (free < need).then(|| format!("only {free:.1} GiB of memory free (forge starts {} from {need} GiB)", if heavy { "a full check" } else { "agents and checks" }))
+}
+
+// shortcut: the measured Systms full-check peak (5.1 GB, 2026-11-28); make it per repository if other projects differ much
+const FULL_CHECK_GB: f64 = 5.0;
+
+/// Forge's cgroup `memory.max` and `memory.current` (None outside its service, or with no limit).
+fn cgroup_memory() -> Option<(u64, u64)> {
+    let dir = forge_cgroup_dir()?;
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok()?.trim().parse::<u64>().ok();
+    Some((read("memory.max")?, read("memory.current")?))
 }
 
 fn meminfo() -> String {
@@ -703,7 +723,7 @@ impl Jobs {
         }
         // Unlike the weekly share, verifiers and reviewers wait too: they run the heaviest checks.
         if !owner_chat {
-            if let Some(why) = memory_wait(&meminfo(), &settings) {
+            if let Some(why) = memory_wait(&meminfo(), &settings, false, None) {
                 bail!("{MEMORY_WAIT}: {why}");
             }
         }
@@ -719,7 +739,7 @@ impl Jobs {
             Some(settings["maxTaskUsd"].as_f64().unwrap_or(10.0).min(remaining).min(spec.max_usd.unwrap_or(f64::MAX)))
         };
         let instructions = read_json(&Path::new(repo).join("forge.json")).ok().and_then(|c| c["agent"]["instructions"].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
-        let isolate = settings["isolation"] != "inplace" && !spec.in_place;
+        let isolate = (settings["isolation"] != "inplace" || kind == "plumbing") && !spec.in_place;
         let reuse = parent.filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
         if matches!(kind, "verify-agent" | "review-agent") && reuse.is_none() {
             bail!("the work to verify is gone (its worktree was removed)");
@@ -1017,6 +1037,11 @@ impl Jobs {
     ///    records that run where only forge writes, and runs the gate there (D9). Agents' own runs never count.
     /// 4. That exact commit is merged with hooks off.
     pub fn merge(&self, id: &str, force: bool, owner: bool) -> Result<String> {
+        self.merge_known_red(id, force, owner, &[])
+    }
+
+    /// `known_red`: units main already fails that this task (a fixer) owns; forge's own check ignores their failures.
+    pub fn merge_known_red(&self, id: &str, force: bool, owner: bool, known_red: &[String]) -> Result<String> {
         let repo_lock = merge_lock(Path::new(&self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?.repo));
         // One merge at a time per repository: the team loop and the owner's buttons share the main checkout.
         let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1067,7 +1092,7 @@ impl Jobs {
             bail!("{branch} has no commits that {target} does not already have");
         }
         if !force {
-            self.verify_and_gate(&job, &sha)?;
+            verify_and_gate(&job, &sha, known_red)?;
         }
         // Held for seconds, through `git merge`: forge's own writes into the checkout never land in the middle of it.
         let checkout = checkout_lock(repo);
@@ -1106,74 +1131,6 @@ impl Jobs {
         Ok(format!("merged {branch} into {target}"))
     }
 
-    /// Forge's own verification of `sha` (D9): a detached checkout made from the main repository (its .git, the
-    /// owner's config), dependencies copied from the task's clone, `forge verify --changed` recorded in the repository's
-    /// runs, then `forge gate --merge`. Every command the repository defines runs fenced (FORGE_WRAP).
-    fn verify_and_gate(&self, job: &Job, sha: &str) -> Result<()> {
-        // The merge path never waits: short memory or a busy browser check means try again on the next pass.
-        if let Some(why) = memory_wait(&meminfo(), &app_settings()) {
-            bail!("{MERGE_WAIT}: {why}");
-        }
-        let lock = std::fs::File::open(init_locks()?)?;
-        if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
-            bail!("{MERGE_WAIT}: the browser-check lock is busy");
-        }
-        drop(lock);
-        let repo = Path::new(&job.repo);
-        let dir = merge_dir(repo, &job.id);
-        // A verify from before a forge restart (its CLI outlives forge) must not keep running beside this one.
-        stop_processes_in(&dir);
-        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.parent().unwrap())?;
-        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach"]).arg(&dir).arg(sha).current_dir(repo).output()?;
-        if !out.status.success() {
-            bail!("could not make forge's verification checkout: {}", String::from_utf8_lossy(&out.stderr).trim());
-        }
-        let ws = Workspace { cwd: dir.to_string_lossy().into_owned(), worktree: Some(dir.to_string_lossy().into_owned()), branch: None, base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
-        let oom_before = forge_oom_count();
-        let result = (|| -> Result<()> {
-            fill_checkout(repo, &dir, &ws, &|_| {})?;
-            let merge_base = crate::store::git(repo, &["merge-base", "HEAD", sha]).unwrap_or_else(|| sha.to_string());
-            let mut env = agent_env_for(&job.repo, &ws, &job.kind);
-            env.retain(|(k, _)| k != "FORGE_RUNS_ROOT" && k != "FORGE_BASE");
-            env.extend([("FORGE_RUNS_ROOT".to_string(), job.repo.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
-            env.retain(|(k, _)| !k.starts_with("FORGE_CHECK_") && k != "FORGE_MEMORY_FREE_GB");
-            env.extend(wrap_env()?);
-            env.extend(lock_env(0.0));
-            let (prog, cli) = forge_cli();
-            let run = |args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(&dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output();
-            let verify = run(&["verify", "--changed"])?;
-            // 75: no room for the browser part after all (an agent took the lock meanwhile, or memory ran short); the
-            // CLI's last line says which.
-            if verify.status.code() == Some(75) {
-                let why = String::from_utf8_lossy(&verify.stdout).lines().rev().find(|l| !l.trim().is_empty()).map(String::from).unwrap_or_else(|| "no room for the browser part".into());
-                bail!("{MERGE_WAIT}: {why}");
-            }
-            if !verify.status.success() {
-                // A thrown error (a dev server or service that never answered) is on stderr.
-                let tail = |b: &[u8]| String::from_utf8_lossy(b).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-                bail!("forge verified the work itself and it failed:\n{}\n{}", tail(&verify.stdout), tail(&verify.stderr));
-            }
-            let out = run(&["gate", "--merge"])?;
-            if !out.status.success() {
-                let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
-                let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
-                bail!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n"));
-            }
-            Ok(())
-        })();
-        // Nothing of the check (a service, a dev server a killed CLI left) outlives it.
-        stop_processes_in(&dir);
-        if let Some(cmd) = worktree_hook(repo, "teardown") {
-            let _ = run_hook(&cmd, &dir, &ws, repo);
-        }
-        let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
-        let _ = std::fs::remove_dir_all(&dir);
-        let grew = forge_oom_count().zip(oom_before).is_some_and(|(after, before)| after > before);
-        result.map_err(|e| if grew && !e.to_string().starts_with(MERGE_WAIT) { anyhow!("{e:#}\n\n{OOM_SENTENCE}") } else { e })
-    }
-
     pub fn discard(&self, id: &str) -> Result<()> {
         let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
         if let (Some(worktree), Some(branch)) = (&job.worktree, &job.branch) {
@@ -1202,8 +1159,150 @@ impl Jobs {
     }
 }
 
+/// Forge's own pre-merge check refused a task: the units that failed (`<id>--<viewport>` from its verify step,
+/// `check:<name>` for the gate's failed checks) and how many other problems the gate found. Team code holds a task
+/// whose units all fail on main too (plumbing::decide).
+#[derive(Debug)]
+pub struct Refused {
+    pub text: String,
+    pub units: Vec<String>,
+    pub other_problems: usize,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Runs one forge CLI command in forge's checkout (fenced through FORGE_WRAP).
+pub type Cli<'a> = &'a dyn Fn(&[&str]) -> std::io::Result<std::process::Output>;
+
+/// Forge's own checkout of `sha` (D9, and the main checks and proofs of plumbing.rs): memory admission and the
+/// browser-check lock test (busy is a MERGE_WAIT error, never a wait), a detached worktree under `~/.forge/merge/`
+/// filled from the owner's checkout, `prepare`, then `run` with a fenced forge CLI. The bool: forge's cgroup counted an
+/// OOM kill meanwhile (reported whether `run` succeeded or not).
+#[allow(clippy::too_many_arguments)]
+pub fn forge_checkout<T>(repo: &Path, label: &str, sha: &str, kind: &str, heavy: bool, known_red: &[String], prepare: impl FnOnce(&Path) -> Result<()>, run: impl FnOnce(Cli) -> Result<T>) -> (Result<T>, bool) {
+    if let Some(why) = memory_wait(&meminfo(), &app_settings(), heavy, cgroup_memory()) {
+        return (Err(anyhow!("{MERGE_WAIT}: {why}")), false);
+    }
+    match init_locks().and_then(|f| Ok(std::fs::File::open(f)?)) {
+        Ok(lock) => {
+            if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+                return (Err(anyhow!("{MERGE_WAIT}: the browser-check lock is busy")), false);
+            }
+        }
+        Err(e) => return (Err(e), false),
+    }
+    let before = forge_oom_count();
+    let result = in_checkout(repo, &merge_dir(repo, label), sha, kind, known_red, prepare, run);
+    (result, forge_oom_count().zip(before).is_some_and(|(after, before)| after > before))
+}
+
+fn in_checkout<T>(repo: &Path, dir: &Path, sha: &str, kind: &str, known_red: &[String], prepare: impl FnOnce(&Path) -> Result<()>, run: impl FnOnce(Cli) -> Result<T>) -> Result<T> {
+    // A verify from before a forge restart (its CLI outlives forge) must not keep running beside this one.
+    stop_processes_in(dir);
+    let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(dir).current_dir(repo).output();
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir.parent().unwrap())?;
+    let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach"]).arg(dir).arg(sha).current_dir(repo).output()?;
+    if !out.status.success() {
+        bail!("could not make forge's verification checkout: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let ws = Workspace { cwd: dir.to_string_lossy().into_owned(), worktree: Some(dir.to_string_lossy().into_owned()), port: Some(free_port()?), ..Default::default() };
+    let repo_s = repo.to_string_lossy().into_owned();
+    let result = (|| -> Result<T> {
+        fill_checkout(repo, dir, &ws, &|_| {})?;
+        prepare(dir)?;
+        let merge_base = crate::store::git(repo, &["merge-base", "HEAD", sha]).unwrap_or_else(|| sha.to_string());
+        let mut env = agent_env_for(&repo_s, &ws, kind);
+        env.retain(|(k, _)| k != "FORGE_RUNS_ROOT" && k != "FORGE_BASE");
+        env.extend([("FORGE_RUNS_ROOT".to_string(), repo_s.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
+        if !known_red.is_empty() {
+            env.push(("FORGE_KNOWN_RED".into(), known_red.join(",")));
+        }
+        env.retain(|(k, _)| !k.starts_with("FORGE_CHECK_") && k != "FORGE_MEMORY_FREE_GB");
+        env.extend(wrap_env()?);
+        env.extend(lock_env(0.0));
+        let (prog, cli) = forge_cli();
+        run(&|args: &[&str]| std::process::Command::new(&prog).args(&cli).args(args).current_dir(dir).env_clear().envs(merge_cli_env(std::env::vars())).envs(env.clone()).output())
+    })();
+    // Nothing of the check (a service, a dev server a killed CLI left) outlives it.
+    stop_processes_in(dir);
+    if let Some(cmd) = worktree_hook(repo, "teardown") {
+        let _ = run_hook(&cmd, dir, &ws, repo);
+    }
+    let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(dir).current_dir(repo).output();
+    let _ = std::fs::remove_dir_all(dir);
+    result
+}
+
+/// The last non-empty line of stderr (where `forge verify --json` writes), else of stdout.
+pub fn last_line(out: &std::process::Output) -> Option<String> {
+    [&out.stderr, &out.stdout].iter().find_map(|b| String::from_utf8_lossy(b).lines().rev().find(|l| !l.trim().is_empty()).map(String::from))
+}
+
+/// Forge's own verification of `sha` (D9): `forge verify --changed --json` recorded in the repository's runs, then
+/// `forge gate --merge`, in forge's checkout. Failures on `known_red` units (a fixer's own) are ignored.
+fn verify_and_gate(job: &Job, sha: &str, known_red: &[String]) -> Result<()> {
+    let (result, grew) = forge_checkout(Path::new(&job.repo), &job.id, sha, &job.kind, false, known_red, |_| Ok(()), |cli| {
+        let verify = cli(&["verify", "--changed", "--json"])?;
+        // 75: no room for the browser part after all (an agent took the lock meanwhile, or memory ran short).
+        if verify.status.code() == Some(75) {
+            bail!("{MERGE_WAIT}: {}", last_line(&verify).unwrap_or_else(|| "no room for the browser part".into()));
+        }
+        if !verify.status.success() {
+            let tail = |b: &[u8]| String::from_utf8_lossy(b).lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+            // No JSON (a crashed CLI): the reason is in its output.
+            let Ok(run) = serde_json::from_slice::<Value>(&verify.stdout) else { bail!("forge verified the work itself and it failed:\n{}\n{}", tail(&verify.stdout), tail(&verify.stderr)) };
+            let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
+            let mut units = vec![];
+            let mut lines = vec![];
+            for r in run["results"].as_array().into_iter().flatten().filter(|r| r["ok"] != true) {
+                let (id, viewport) = (r["id"].as_str().unwrap_or("?"), r["viewport"].as_str().unwrap_or(""));
+                let unit = format!("{id}--{viewport}");
+                if known_red.iter().any(|k| *k == unit || k == id) {
+                    continue;
+                }
+                lines.push(format!("FAIL {id} ({viewport}) {}", strs(&r["problems"]).join("; ")));
+                units.push(unit);
+            }
+            if !units.is_empty() {
+                return Err(anyhow::Error::new(Refused { text: format!("forge verified the work itself and it failed:\n{}", lines.join("\n")), units, other_problems: 0 }));
+            }
+            let problems = strs(&run["problems"]);
+            if !problems.is_empty() {
+                bail!("forge verified the work itself and it failed:\n{}", problems.join("\n"));
+            }
+        }
+        let out = cli(&["gate", "--merge"])?;
+        if !out.status.success() {
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({ "reason": String::from_utf8_lossy(&out.stderr) }));
+            let problems: Vec<String> = v["problems"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![v["reason"].as_str().unwrap_or("the gate failed").to_string()]);
+            let units: Vec<String> = v["failedChecks"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(|c| format!("check:{c}"))).collect();
+            let other_problems = v["otherProblems"].as_u64().map(|n| n as usize).unwrap_or(1);
+            return Err(anyhow::Error::new(Refused { text: format!("forge checked the work independently and will not merge it:\n\n{}\n\nSend it back, or merge anyway as the owner.", problems.join("\n\n")), units, other_problems }));
+        }
+        Ok(())
+    });
+    result.map_err(|e| if grew && !e.to_string().starts_with(MERGE_WAIT) { with_oom(e) } else { e })
+}
+
+fn with_oom(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast::<Refused>() {
+        Ok(mut r) => {
+            r.text.push_str(&format!("\n\n{OOM_SENTENCE}"));
+            anyhow::Error::new(r)
+        }
+        Err(e) => anyhow!("{e:#}\n\n{OOM_SENTENCE}"),
+    }
+}
+
 const LINGER_SECS: i64 = 60;
-pub const AGENT_KINDS: &[&str] = &["agent", "rule", "setup", "lead", "lead-reply", "verify-agent", "review-agent", "mine"];
+pub const AGENT_KINDS: &[&str] = &["agent", "rule", "setup", "plumbing", "lead", "lead-reply", "verify-agent", "review-agent", "mine"];
 
 fn logs_dir() -> PathBuf {
     forge_home().join("app").join("logs")
@@ -1438,7 +1537,7 @@ pub fn agent_env_for(repo: &str, ws: &Workspace, kind: &str) -> Vec<(String, Str
         // The gate and verify read the owner's live forge.json (checks, verifiers, method) from the main checkout.
         ("FORGE_OWNER_ROOT".into(), repo.to_string()),
         ("FORGE_GATE_INJECTED".into(), "1".into()),
-        ("FORGE_TASK_KIND".into(), if kind == "rule" || kind == "setup" { kind.into() } else { "agent".into() }),
+        ("FORGE_TASK_KIND".into(), if ["rule", "setup", "plumbing"].contains(&kind) { kind.into() } else { "agent".into() }),
         ("GIT_CONFIG_COUNT".into(), "2".into()),
         ("GIT_CONFIG_KEY_0".into(), "remote.pushDefault".into()),
         ("GIT_CONFIG_VALUE_0".into(), "forge-push-blocked".into()),
@@ -3192,10 +3291,18 @@ mod tests {
     #[test]
     fn the_memory_guard_reads_mem_available() {
         let info = "MemTotal:       16000000 kB\nMemFree:          300000 kB\nMemAvailable:    1258291 kB\n";
-        assert_eq!(memory_wait(info, &json!({})).as_deref(), Some("only 1.2 GiB of memory free (forge starts agents and checks from 2 GiB)"));
-        assert_eq!(memory_wait(info, &json!({ "memoryFreeGB": 1.0 })), None, "enough for the owner's lower guard");
-        assert_eq!(memory_wait("MemAvailable:    8388608 kB\n", &json!({})), None);
-        assert_eq!(memory_wait("garbage", &json!({ "memoryFreeGB": 64.0 })), None, "an unreadable meminfo never blocks");
+        assert_eq!(memory_wait(info, &json!({}), false, None).as_deref(), Some("only 1.2 GiB of memory free (forge starts agents and checks from 2 GiB)"));
+        assert_eq!(memory_wait(info, &json!({ "memoryFreeGB": 1.0 }), false, None), None, "enough for the owner's lower guard");
+        assert_eq!(memory_wait("MemAvailable:    8388608 kB\n", &json!({}), false, None), None);
+        assert_eq!(memory_wait("garbage", &json!({ "memoryFreeGB": 64.0 }), false, None), None, "an unreadable meminfo never blocks");
+        // A full check or a proof needs 5 GiB more on the machine and 5 GiB of room inside forge's own limit.
+        let eight = "MemAvailable:    8388608 kB\n";
+        assert!(memory_wait(eight, &json!({ "memoryFreeGB": 4.0 }), true, None).unwrap().contains("a full check from 9 GiB"));
+        assert_eq!(memory_wait(eight, &json!({ "memoryFreeGB": 2.0 }), true, None), None);
+        let gib = 1u64 << 30;
+        assert!(memory_wait(eight, &json!({}), true, Some((7 * gib, 3 * gib))).unwrap().contains("inside forge's memory limit"));
+        assert_eq!(memory_wait(eight, &json!({}), true, Some((7 * gib, gib))), None);
+        assert_eq!(memory_wait(eight, &json!({}), false, Some((7 * gib, 6 * gib))), None, "a light check ignores the limit's room");
     }
 
     #[test]

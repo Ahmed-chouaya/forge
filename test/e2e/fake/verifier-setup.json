@@ -1,0 +1,3 @@
+{ "steps": [
+  { "resultSh": "if grep -q server.mjs forge.json; then printf -- '- hello.txt exists\\nVERDICT: PASS\\n'; else printf -- '- the change is right; the dev server never starts (missing.mjs)\\nVERDICT: SETUP home\\n'; fi" }
+] }

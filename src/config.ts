@@ -180,7 +180,8 @@ export function withOwnerSettings(config: ForgeConfig, root: string, ownerRoot: 
   const owner = upgradeConfig(readJson<Record<string, unknown>>(file));
   if (taskKind === "setup" && !owner.checks.length) return config;
   // What forge's own verification runs and types (dev server, sign-in variables, feature tracing) is the owner's too.
-  return { ...config, checks: owner.checks, verifiers: owner.verifiers, method: owner.method, dev: owner.dev, browser: owner.browser, features: owner.features, retries: owner.retries };
+  // A setup-fix run (plumbing) is the one that tries its own dev, against the owner's bar.
+  return { ...config, checks: owner.checks, verifiers: owner.verifiers, method: owner.method, dev: taskKind === "plumbing" ? config.dev : owner.dev, browser: owner.browser, features: owner.features, retries: owner.retries };
 }
 
 export function withPortOverride(config: ForgeConfig, port: string | undefined): ForgeConfig {

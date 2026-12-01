@@ -106,12 +106,15 @@ async function main() {
     case "verify": {
       const root = repoRoot();
       const changedBase = values.changed ? (values.base ?? defaultBase(root)) : undefined;
+      // With --json, stdout holds only the JSON: verify's progress lines go to stderr.
+      const stdout = console.log;
+      if (values.json) console.log = console.error;
       const run = await verify(root, { ids: positionals, changedBase }).catch((e) => {
         if (!(e instanceof NoRoom)) throw e;
         console.log(e.message);
         process.exitCode = 75;
         return "no-room" as const;
-      });
+      }).finally(() => (console.log = stdout));
       if (run === "no-room") return;
       if (!run) {
         print(`no features are affected by the changes since ${changedBase}: nothing to verify`, { ok: true, affected: 0 });

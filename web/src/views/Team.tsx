@@ -276,10 +276,11 @@ function stuckReason(task: TeamTask): string {
 function jobLabel(j: { kind: string; title?: string }): string {
   if (j.kind === "verify-agent") return "Verifier"
   if (j.kind === "review-agent") return j.title?.startsWith("Judge") ? "Judge" : (j.title?.match(/^Spark \([a-z]+\)/)?.[0] ?? "Spark")
+  if (j.kind === "plumbing") return "Setup fix"
   return "Worker"
 }
 
-const byLabel: Record<string, string> = { verifier: "Verifier", sparks: "Sparks", gate: "Forge's merge check", runtime: "Agent run" }
+const byLabel: Record<string, string> = { verifier: "Verifier", sparks: "Sparks", gate: "Forge's merge check", runtime: "Agent run", main: "Forge's main check" }
 
 function waitsFor(team: TeamT, task: TeamTask): string[] {
   const target = (id: string) => {
@@ -294,7 +295,9 @@ function card(repoId: number, team: TeamT, task: TeamTask, selected: boolean) {
   const live = task.status === "verifying" && task.verifyJob ? team.jobs[task.verifyJob] : task.workerJob ? team.jobs[task.workerJob] : undefined
   const waits = task.status === "todo" ? waitsFor(team, task) : []
   const glyph: GlyphState = { todo: waits.length ? "waiting" : "idle", working: "building", verifying: "verifying", merging: "verifying", review: "waiting", blocked: task.awaitingLead ? "thinking" : "stuck", done: "done", cancelled: "idle" }[task.status] as GlyphState
-  const tag = task.kind === "setup" ? "setup" : task.status === "blocked" ? `${team.maxAttempts} of ${team.maxAttempts}` : task.status === "review" ? "review" : task.attempts > 0 ? `try ${task.attempts + 1} of ${team.maxAttempts}` : undefined
+  // A setup-fix task can be stuck before its tries are used (it needs code, or the owner's decision).
+  const tries = task.kind === "plumbing" && task.attempts < team.maxAttempts ? undefined : `${team.maxAttempts} of ${team.maxAttempts}`
+  const tag = task.kind === "setup" ? "setup" : task.status === "blocked" ? tries : task.status === "review" ? "review" : task.attempts > 0 ? `try ${task.attempts + 1} of ${team.maxAttempts}` : undefined
   const note: [string, "muted" | "flame" | "danger" | "spark"] | undefined =
     task.status === "blocked" ? (task.awaitingLead ? ["The lead is deciding what to do with it", "flame"] : [stuckReason(task), "danger"])
     : task.status === "merging" ? ["Forge is checking and merging", "flame"]
@@ -302,6 +305,7 @@ function card(repoId: number, team: TeamT, task: TeamTask, selected: boolean) {
     : task.status === "verifying" && task.round ? ["With the Sparks", "muted"]
     : task.status === "verifying" && !task.verifyJob ? ["Waiting for a verifier", "muted"]
     : (task.status === "working" || task.status === "verifying") && live?.status === "running" && live.last ? [live.last, "muted"]
+    : task.held?.length && task.note ? [task.note, "muted"]
     : waits.length ? [`Starts after ${waits.join(", ")}`, "muted"]
     : task.note ? [task.note, "muted"] : undefined
   return <TaskCard key={task.id} id={task.id} glyph={glyph} tag={tag} tagTone={task.status === "blocked" && !task.awaitingLead ? "danger" : task.status === "review" ? "spark" : undefined} title={task.title} note={note?.[0]} noteTone={note?.[1]} selected={selected} href={href.repo(repoId, "team", task.id)} />
@@ -330,7 +334,7 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
         <Button size="sm" variant="ghost" onClick={() => { location.hash = href.repo(repoId, "team") }}>Close</Button>
       </div>
       {task.status === "blocked" && (
-        <Banner tone="danger" title={`Stuck after ${team.maxAttempts} tries`}>
+        <Banner tone="danger" title={task.attempts < team.maxAttempts ? "Stuck" : `Stuck after ${team.maxAttempts} tries`}>
           {stuckReason(task)} {task.awaitingLead ? "The lead is looking at it now and will replace it, cancel it, or leave it for you." : "The lead left it for you: try again with a note, or cancel it."}
         </Banner>
       )}

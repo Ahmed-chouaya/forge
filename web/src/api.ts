@@ -147,8 +147,12 @@ export type TeamTask = {
   description: string
   acceptance: string[]
   deps: string[]
-  kind: "agent" | "setup"
+  kind: "agent" | "setup" | "plumbing"
   status: TaskStatus
+  // Held: its failed units are red on main too; it waits for a setup-fix task without spending a try.
+  held?: string[]
+  // The units a setup-fix (plumbing) task owns.
+  units?: string[]
   attempts: number
   workerJob: string | null
   verifyJob: string | null
