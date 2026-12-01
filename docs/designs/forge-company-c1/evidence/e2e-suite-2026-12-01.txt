@@ -1,0 +1,25 @@
+Full e2e suite (fresh .e2e/forge-home), then a re-run of company + delegate: delegate failed in the full run on the memory guard (1.8 GiB free on the machine), passed on re-run.
+ ✓ |web| test/e2e/company.e2e.ts (1 test) 63.95s
+ ✓ |web| test/e2e/delegate.e2e.ts (1 test) 18.30s
+      Tests  2 passed (2)
+ ✓ |web| test/e2e/company.e2e.ts (1 test) 67.77s
+     → expect.toBeVisible failed
+ ❯ |web| test/e2e/delegate.e2e.ts (1 test | 1 failed) 60.74s
+ ✓ |web| test/e2e/dev-services.e2e.ts (3 tests) 96.44s
+ ✓ |web| test/e2e/fence.e2e.ts (1 test) 52.49s
+ ✓ |web| test/e2e/leftovers.e2e.ts (1 test) 1.46s
+ ✓ |web| test/e2e/new-ui.e2e.ts (3 tests) 32.56s
+ ✓ |web| test/e2e/orchestrator-queue.e2e.ts (1 test) 14.15s
+ ✓ |web| test/e2e/orchestrator-tools.e2e.ts (1 test) 18.45s
+ ✓ |web| test/e2e/proposal.e2e.ts (1 test) 20.92s
+ ✓ |web| test/e2e/pyre.e2e.ts (5 tests) 4.53s
+ ✓ |web| test/e2e/setup-fix.e2e.ts (1 test) 141.74s
+ ✓ |web| test/e2e/setup-hold.e2e.ts (1 test) 55.41s
+ ✓ |web| test/e2e/setup-refused.e2e.ts (1 test) 39.86s
+ ✓ |web| test/e2e/smoke.e2e.ts (1 test) 214ms
+ ✓ |web| test/e2e/stop-all.e2e.ts (1 test) 11.81s
+ ✓ |web| test/e2e/team-review-settings.e2e.ts (1 test) 561ms
+ ✓ |web| test/e2e/trusted-merge.e2e.ts (1 test) 26.02s
+ ✓ |web| test/e2e/verify-origin.e2e.ts (2 tests) 46.08s
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+      Tests  1 failed | 26 passed (27)

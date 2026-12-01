@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // A fresh git repository with a fixed folder name, so scripted agents can name it in their tool calls. `files` adds
-// or replaces files in its first commit.
-export function makeRepo(name: string, files: Record<string, string> = {}): string {
-  const dir = join(tmpdir(), name);
+// or replaces files in its first commit; `parent` is the folder it is made in.
+export function makeRepo(name: string, files: Record<string, string> = {}, parent = tmpdir()): string {
+  const dir = join(parent, name);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });

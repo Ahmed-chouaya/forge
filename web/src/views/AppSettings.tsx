@@ -208,7 +208,7 @@ export function AppSettings() {
           {tool(health.data?.node, "node")}
           {tool(health.data?.git, "git")}
         </div>
-        <p className="text-label text-muted">Forge CLI: <span className="text-ink">{health.data?.forgeCli ?? "…"}</span></p>
+        <p className="text-label text-muted">Forge CLI: <span className="text-ink [overflow-wrap:anywhere]">{health.data?.forgeCli ?? "…"}</span></p>
       </Card>
     </div>
   )

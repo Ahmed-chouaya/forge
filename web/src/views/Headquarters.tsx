@@ -28,7 +28,7 @@ export function Headquarters({ company, error, repos, inboxCount, working }: { c
           {entries(company).map((e) => {
             const list = routinesOf(company, e.id)
             const d = e.record
-            const meta = d ? `${e.purpose} ${list.length} routine${list.length === 1 ? "" : "s"}, next ${when(nextRun(list))}.` : e.purpose
+            const meta = d ? `${e.purpose} · ${list.length} routine${list.length === 1 ? "" : "s"}, next ${when(nextRun(list))}.` : e.purpose
             return (
               <ListRow
                 key={e.id}

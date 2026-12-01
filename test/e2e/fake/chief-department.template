@@ -1,0 +1,4 @@
+{ "steps": [
+  { "mcp": { "tool": "propose", "args": { "path": "/api/company", "patch": { "departments": DEPTS }, "why": "You want every project's docs kept current." } } },
+  { "result": "I proposed a Docs department. It is yours to apply." }
+] }

@@ -1,7 +1,7 @@
 # Forge company Phase C1: the company and the chief of staff
 
 *   **Author:** Ahmed Chouaya (with Claude)
-*   **Status:** Draft, EGM review done 2026-11-28 (five stages, `.egm/c1/consolidated_review_report.md`); waits for the owner
+*   **Status:** Built 2026-12-01 (see "Build notes and deviations" at the end); EGM review done 2026-11-28 (five stages, `.egm/c1/consolidated_review_report.md`)
 *   **Date:** 2026-11-28
 *   **Builds on:** [forge-company.md](forge-company.md) (approved 2026-11-27, Phase C1 under "Detailed Implementation
     Plan"), [forge-control.md](forge-control.md) (the tool server, proposals and delegates, built 2026-11-28)
@@ -1006,6 +1006,32 @@ commits.
 *   **Evidence:** the video and screenshots of item 21.
 *   **Review:** the Goldfish diff review of each phase (EGM), which also applies the ponytail review checks (correct,
     safe, holds under load, tested, fast, lean). Forge's own gate and checks are not run on forge (CLAUDE.md).
+
+### Build notes and deviations (2026-12-01)
+
+Built on top of bar-and-plumbing (`c22a9bb`). Each item keeps the design's intent:
+
+1.  **Day-one check.** `add_repo` already asks for the full main check for every caller, so the chief's registration
+    triggers it with no change.
+2.  **Setup-fix tasks waiting for the owner** (bar-and-plumbing OD5) are blocked tasks, which Needs you already lists
+    under the project's team; no change.
+3.  **Testable seams.** The intake's turn rule is `team::intake_due`; the chief's turn kind (owner turn, resumed
+    session) is `orchestrator::turn_kind`. The unit tests test these instead of starting agents.
+4.  **Extra refusals.** The chief registering an already registered repository still gets the never-ship refusal (no
+    limit is used); the chief starting a team where one exists is refused before reserving. The owner cannot delete
+    the `briefing` routine (switch it off on Office of the chief instead), so it never comes back unasked at restart.
+5.  **A GitHub routine without a team** is skipped before `gh` is called.
+6.  **Intake questions** get " (from <source>)" in the stripped plan before `apply_plan`, so its dedupe works on the
+    marked text.
+7.  **Words.** Routine cards read "Added / Changed / Removed the routine N in X" (item 13's wording; §7 also says "to").
+    The seven built-in departments are listed Office of the chief, Product and research, Engineering, Quality, Release,
+    Maintenance, Support and intake (the design fixes an order without naming it).
+8.  **Screens.** Headquarters' lit "Open Needs you" sits in the page header. The Office page lists the briefing as a
+    routine with Run now. Routine rows on department pages link "Edit in <project>". Needs you has a "briefing" item.
+9.  **e2e.** Office's model is set to the scripted chief through `PUT /api/company` (the model picker lists only real
+    models). The no-sideways-scroll check at 1440, 1024 and 390 px runs inside `company.e2e.ts` instead of a one-off
+    MCP session, so it stays as a test. The video is the test's own recording.
+10. **No new Pyre part.**
 
 --------------------------------------------------------------------------------
 

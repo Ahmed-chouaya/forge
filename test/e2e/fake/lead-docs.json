@@ -1,0 +1,4 @@
+{ "steps": [
+  { "text": "Reading the docs." },
+  { "result": "One docs task.\n```forge-plan\n{\"tasks\": [{\"key\": \"readme\", \"title\": \"Update the README\", \"description\": \"The README says original; say what the project does.\", \"acceptance\": [\"README.md describes the project\"], \"kind\": \"agent\"}]}\n```" }
+] }

@@ -1,0 +1,5 @@
+{ "steps": [
+  { "mcp": { "tool": "forge_api", "args": { "method": "POST", "path": "/api/projects", "body": { "name": "NAME", "brief": "A habit tracker for one person: daily habits, streaks, nothing else.", "models": { "lead": "fake:lead-one-task", "worker": "fake:worker-ok", "verifier": "fake:verifier-pass" }, "start": true } } } },
+  { "mcp": { "tool": "forge_api", "args": { "method": "POST", "path": "/api/repos", "body": { "path": "NEVER" } } } },
+  { "result": "I created the project NAME; its lead is planning." }
+] }

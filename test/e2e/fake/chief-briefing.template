@@ -1,0 +1,5 @@
+{ "steps": [
+  { "mcp": { "tool": "forge_api", "args": { "method": "GET", "path": "/api/repos/REPO/backlog" } } },
+  { "mcp": { "tool": "forge_api", "args": { "method": "POST", "path": "/api/repos/REPO/team/meeting", "body": {} } } },
+  { "result": "Briefing: nothing merged in the last 24 hours." }
+] }

@@ -105,6 +105,8 @@ test.
 - **The company plan** (`docs/designs/forge-company.md`, approved): chief of staff, departments, projects within
   limits, shipping by a per-repository policy, phone (PWA over Tailscale) and the Tauri desktop app (Phase C6). Each
   phase gets its own EGM design and owner-approved mockups before it is built. Keep UI changes webview-compatible.
+  Phase C1 (chief of staff, departments, routines, intake, briefing) is built (`docs/designs/forge-company-c1.md`);
+  C2a (shipping) is next.
 - **Protected / approved features (Phase 5): discuss with the owner before building.** The problem: a vague prompt
   ("fix the search bar UX") makes an agent remove filters the owner already approved and loves. Proposed design:
   "Approved feature" contracts with levels Open / Approved / Frozen; a contract holds a structure (aria) snapshot,
@@ -140,10 +142,13 @@ test.
 - Stop everything: `~/.forge/app/stopped.json`.
 - e2e uses scripted agents (`fake:<script>`, `test/e2e/fake/`, `FORGE_TEST_RUNTIME=1`).
 
-## The orchestrator (built 2026-11-27)
+## The chief of staff (the orchestrator, built 2026-11-27; company C1 built 2026-12-01)
 
-- The home page is one chat with the orchestrator (name to be chosen), the CEO's single agent over every repository (`app/src/orchestrator.rs`, UI `web/src/views/Chat.tsx`). Team leads stay on each team.
-- It answers, adds ideas to a per-repo backlog, starts read-only helpers (capped at $2, results come back to the chat), hands ideas to a team lead to plan, messages leads, and starts or pauses teams, through forge's tool server (the `forge-actions` block is gone). Card buttons (Plan it, Research first, Drop it) act without waiting for it.
+- The chief of staff is the CEO's single agent over every repository (code name `orchestrator`: `app/src/orchestrator.rs`, UI `web/src/views/Chat.tsx`; only the words people read changed). Team leads stay on each team. Headquarters (`#/`, `web/src/views/Headquarters.tsx`) is the home page; a new chat is `#/chat`.
+- It answers, adds ideas to a per-repo backlog, starts read-only helpers (capped at $2, results come back to the chat), hands ideas to a team lead to plan, messages leads, and starts or pauses teams, through forge's tool server. Card buttons (Plan it, Research first, Drop it) act without waiting for it.
+- In owner turns it may also `POST /api/projects`, `POST /api/repos`, `POST /api/repos/{id}/team` and create, change or delete its own routines (`by: "chief"`, actions research, lead, github only). The handlers enforce the projects folder, the never-ship list (`neverShip`: paths by whole components and `origin` URLs) and the 24-hour limits (`chiefProjectsPerDay`, `chiefTeamsPerDay`, App settings), recorded in `~/.forge/app/company.json` (`app/src/company.rs`). Departments change only through the owner (`PUT /api/company`) or a proposal on `/api/company`.
+- Departments (`company.json`): built-in product (research), maintenance, support (plan), office (the briefing's model); a routine with a department runs only while it is on, covers the project and its permission allows the action. GitHub routines queue an **intake**: a one-off, read-only lead run without tools (`lead-intake`, in the lead-reply slot) whose text never enters the lead chat; its tasks carry `outside`.
+- The daily briefing: the seeded `briefing` routine (07:00; seeded off in test forges) wakes the thread `briefing`; no turn in that thread is ever an owner turn.
 - Model: App settings default, changeable per chat from the composer. State in `~/.forge/app/orchestrator/` (threads, backlog, a `work` folder it runs in).
 
 ## How the team works now (built 2026-11-26)
