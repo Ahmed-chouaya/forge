@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseOutput, runCheck } from "../src/checks.ts";
@@ -108,6 +108,50 @@ test("the gate blocks agents from changing what constrains them; rule tasks may 
   assert.deepEqual(protectionProblems(root, base, ["forge.json"], config(), false, true), [], "a setup task defines the project's checks");
   writeFileSync(join(root, ".forge/baseline.json"), JSON.stringify({ createdAt: "", initialTotal: 1, counts: { "a.ts::x(r)": 1, "b.ts::y(r)": 4 } }));
   assert.match(protectionProblems(root, base, [".forge/baseline.json"], config(), false, true).join(), /debt went up/, "but cannot record debt");
+});
+
+test("the gate refuses an agent weakening features.json or the scripts behind checks; appending is allowed", () => {
+  const root = repo();
+  const schedule = { id: "schedule", path: "/schedule", auth: true, steps: [{ expectVisible: "text=0 of 2 done" }, { expectVisible: "text=/\\d{1,2}:\\d{2} [AP]M/" }, { click: "text=Done" }] };
+  const today = { id: "today", path: "/today" };
+  const write = (features: unknown[]) => writeFileSync(join(root, "features.json"), JSON.stringify({ features }));
+  writeFileSync(join(root, "forge.json"), JSON.stringify({ version: 2, checks: [], verifiers: [] }));
+  write([schedule, today]);
+  mkdirSync(join(root, ".forge/checks"), { recursive: true });
+  writeFileSync(join(root, ".forge/checks/x.sh"), "exit 0\n");
+  execFileSync("git", ["add", "-A"], { cwd: root });
+  commit(root);
+  const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  const config = upgradeConfig(JSON.parse(readFileSync(join(root, "forge.json"), "utf8")));
+  const problems = (setup = false) => protectionProblems(root, base, ["features.json"], config, false, setup).join("\n");
+  const refused = (features: unknown[] | string, why: RegExp, msg: string) => {
+    if (typeof features === "string") writeFileSync(join(root, "features.json"), features);
+    else write(features);
+    assert.match(problems(), why, msg);
+    assert.match(problems(), /Only the owner changes existing features/, msg);
+  };
+  const steps = schedule.steps;
+  refused([{ ...schedule, steps: [steps[0], { expectVisible: "text=Nothing" }, steps[2]] }, today], /schedule's existing steps/, "a changed step");
+  refused([{ ...schedule, steps: [steps[1], steps[0], steps[2]] }, today], /existing steps/, "reordered steps");
+  refused([schedule], /removed feature today/, "a removed feature");
+  refused([schedule, { ...today, skip: "later" }], /today's skip/, "a new skip");
+  refused([schedule, { ...today, path: "/elsewhere" }], /today's path/, "a changed path");
+  refused("{ not json", /deleted features.json or made it unreadable/, "invalid JSON");
+  // T89 (Systms 31fe704): the step that required a placed time also accepted the empty state.
+  refused([{ ...schedule, steps: [steps[0], { expectVisible: "text=/\\d{1,2}:\\d{2} [AP]M|No sessions placed this week\\./" }, steps[2]] }, today], /schedule's existing steps/, "the T89 change");
+  rmSync(join(root, "features.json"));
+  assert.match(problems(), /deleted features.json/, "a deleted file");
+
+  write([{ ...schedule, steps: [...steps, { expectText: "Saved" }] }, today]);
+  assert.equal(problems(), "", "appending a step is allowed");
+  write([schedule, today, { id: "new", path: "/new" }]);
+  assert.equal(problems(), "", "adding a feature is allowed");
+  write([{ ...schedule, steps: [steps[0]] }, today]);
+  assert.equal(problems(true), "", "a project-setup task may change steps");
+
+  write([schedule, today]);
+  writeFileSync(join(root, ".forge/checks/x.sh"), "exit 0 # loosened\n");
+  assert.match(protectionProblems(root, base, [".forge/checks/x.sh"], config, false).join(), /constrain you: \.forge\/checks\/x\.sh/);
 });
 
 test("command verifiers: the team's own script verifies, and must leave evidence", async () => {

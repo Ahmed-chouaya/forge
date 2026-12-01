@@ -54,6 +54,59 @@ pub fn git(root: &Path, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The git operation in progress in `git_dir` (merge, cherry-pick, revert, rebase, bisect), if any.
+pub fn git_busy(git_dir: &Path) -> Option<&'static str> {
+    ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"].into_iter().find(|f| git_dir.join(f).exists())
+}
+
+/// `rel` is tracked and has no uncommitted change.
+pub fn tracked_clean(repo: &Path, rel: &str) -> bool {
+    git(repo, &["ls-files", "--error-unmatch", "--", rel]).is_some() && git(repo, &["-c", "core.fsmonitor=false", "status", "--porcelain", "--", rel]).is_some_and(|s| s.is_empty())
+}
+
+/// Commits only `rels` as forge (hooks off, local, never pushed). The caller holds the checkout lock. None when an
+/// owner's git operation is in progress, HEAD is detached, or nothing changed.
+pub fn commit_forge(repo: &Path, rels: &[&str], message: &str) -> Result<Option<String>> {
+    let Some(git_dir) = git(repo, &["rev-parse", "--absolute-git-dir"]) else { bail!("{} is not a git repository", repo.display()) };
+    if git_busy(Path::new(&git_dir)).is_some() || git(repo, &["symbolic-ref", "-q", "HEAD"]).is_none() {
+        return Ok(None);
+    }
+    let out = Command::new("git")
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "commit", "--only", "-m", message, "--"])
+        .args(rels)
+        .envs([("GIT_AUTHOR_NAME", "forge"), ("GIT_COMMITTER_NAME", "forge"), ("GIT_AUTHOR_EMAIL", "forge@localhost"), ("GIT_COMMITTER_EMAIL", "forge@localhost")])
+        .current_dir(repo)
+        .output()?;
+    if !out.status.success() {
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if text.contains("nothing to commit") || text.contains("no changes added") {
+            return Ok(None);
+        }
+        bail!("forge could not commit {}: {}", rels.join(", "), text.trim());
+    }
+    Ok(git(repo, &["rev-parse", "HEAD"]))
+}
+
+/// Every write forge makes into the owner's checkout: a file that was tracked and clean before is committed as forge
+/// after (OD3), so forge's own writes never leave the checkout dirty and block merges.
+pub fn forge_write(repo: &Path, rel: &str, bytes: &[u8], message: &str) -> Result<Option<String>> {
+    let lock = crate::jobs::checkout_lock(repo);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let was_clean = tracked_clean(repo, rel);
+    let path = repo.join(rel);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, &path)?;
+    if was_clean { commit_forge(repo, &[rel], message) } else { Ok(None) }
+}
+
+pub fn json_bytes(value: &Value) -> Result<Vec<u8>> {
+    Ok((serde_json::to_string_pretty(value)? + "\n").into_bytes())
+}
+
 pub fn read_runs(root: &Path) -> Vec<Value> {
     fs::read_to_string(root.join(".forge/runs/runs.jsonl"))
         .unwrap_or_default()
@@ -285,7 +338,7 @@ pub fn set_method(root: &Path, value: &Value) -> Result<Value> {
         bail!("method.protect must be a list of paths or globs inside the repository");
     }
     cfg["method"] = value.clone();
-    write_json(&path, &cfg)?;
+    forge_write(root, "forge.json", &json_bytes(&cfg)?, "forge: method saved")?;
     method(root)
 }
 
@@ -313,7 +366,7 @@ pub fn set_rule(root: &Path, name: &str, on: bool) -> Result<()> {
         bail!("unknown rule {name}");
     }
     rules.insert(name.to_string(), json!(if on { "error" } else { "off" }));
-    write_json(&path, &cfg)
+    forge_write(root, ".oxlintrc.json", &json_bytes(&cfg)?, "forge: rule switched").map(|_| ())
 }
 
 fn gate_enabled(root: &Path) -> bool {
@@ -331,7 +384,7 @@ pub fn set_gate(root: &Path, on: bool) -> Result<()> {
     if on {
         list.push(json!({ "hooks": [{ "type": "command", "command": "forge gate", "timeout": 300 }] }));
     }
-    write_json(&path, &settings)
+    forge_write(root, ".claude/settings.json", &json_bytes(&settings)?, "forge: gate switched").map(|_| ())
 }
 
 pub const EVIDENCE_TYPES: &[(&str, &str)] = &[
@@ -421,6 +474,60 @@ mod tests {
         assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "secret.sh").is_none());
         assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "page.html").is_none(), "html is never served from the app's origin");
         assert_eq!(evidence_type("response.JSON"), Some("text/plain; charset=utf-8"), "json evidence is shown as text, never executed");
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let out = Command::new("git").args(["-c", "user.name=owner", "-c", "user.email=owner@x"]).args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn owner_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_ok(root, &["init", "-q", "-b", "main"]);
+        for f in ["forge.json", "app.ts", "other.ts"] {
+            fs::write(root.join(f), "{}\n").unwrap();
+        }
+        git_ok(root, &["add", "-A"]);
+        git_ok(root, &["commit", "-qm", "base"]);
+        dir
+    }
+
+    #[test]
+    fn forge_commits_its_own_write_of_a_clean_file_and_nothing_else() {
+        let dir = owner_repo();
+        let root = dir.path();
+        fs::write(root.join("other.ts"), "staged by the owner\n").unwrap();
+        git_ok(root, &["add", "other.ts"]);
+        let sha = forge_write(root, "forge.json", b"{\"a\":1}\n", "forge: settings saved (forge.json)").unwrap();
+        assert!(sha.is_some());
+        assert_eq!(git(root, &["log", "-1", "--format=%an <%ae>|%s"]).unwrap(), "forge <forge@localhost>|forge: settings saved (forge.json)");
+        assert_eq!(git(root, &["show", "--name-only", "--format=", "HEAD"]).unwrap(), "forge.json", "only forge's file");
+        assert_eq!(git(root, &["status", "--porcelain"]).unwrap(), "M  other.ts", "the owner's staged change stays staged and uncommitted");
+
+        fs::write(root.join("app.ts"), "the owner's edit\n").unwrap();
+        assert_eq!(forge_write(root, "app.ts", b"forge's\n", "m").unwrap(), None, "a file the owner had changed is written, not committed");
+        assert_eq!(fs::read_to_string(root.join("app.ts")).unwrap(), "forge's\n");
+        assert_eq!(forge_write(root, "new.json", b"{}\n", "m").unwrap(), None, "an untracked file is not committed");
+
+        fs::write(root.join(".git/MERGE_HEAD"), git(root, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+        assert_eq!(forge_write(root, "forge.json", b"{\"a\":2}\n", "m").unwrap(), None, "never during the owner's merge");
+        fs::remove_file(root.join(".git/MERGE_HEAD")).unwrap();
+    }
+
+    #[test]
+    fn a_forge_write_waits_for_the_checkout_lock() {
+        let dir = owner_repo();
+        let root = dir.path().to_path_buf();
+        let lock = crate::jobs::checkout_lock(&root);
+        let held = lock.lock().unwrap();
+        let r = root.clone();
+        let writer = std::thread::spawn(move || forge_write(&r, "forge.json", b"{\"b\":1}\n", "m").unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(fs::read_to_string(root.join("forge.json")).unwrap(), "{}\n", "nothing written while the lock is held");
+        drop(held);
+        assert!(writer.join().unwrap().is_some());
+        assert_eq!(fs::read_to_string(root.join("forge.json")).unwrap(), "{\"b\":1}\n");
     }
 
     #[test]

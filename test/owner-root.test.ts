@@ -168,3 +168,52 @@ test("in forge's merge checkout the gate counts only a verify run of that exact 
     for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
 });
+
+test("the merge gate names failed checks with their output, counts other problems, and skips a fixer's known-red units", () => {
+  const repo = dir("repo");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" }).toString().trim();
+  git("init", "-q");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  const failing = { name: "mobile-test", command: "echo 'jest: 2 suites failed'; exit 3", format: "exit" as const };
+  const strict = { name: "todo", command: "echo 'app.ts:1: leftover marker'", format: "lines" as const, pattern: "^(?<file>[^:]+):(?<line>\\d+): (?<message>.*)$", ratchet: false };
+  const config = (checks: unknown[], requireVerification = false) => writeFileSync(join(repo, "forge.json"), JSON.stringify({ version: 2, checks, verifiers: [], method: { gate: true, requireVerification, protectConfig: false, ratchet: false } }));
+  config([failing]);
+  writeFileSync(join(repo, "features.json"), JSON.stringify({ features: [{ id: "home", paths: ["app.ts"] }] }));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "app.ts"), "export const x = 1;\n");
+  const env = { FORGE_RUNS_ROOT: process.env.FORGE_RUNS_ROOT, FORGE_KNOWN_RED: process.env.FORGE_KNOWN_RED, FORGE_TASK_KIND: process.env.FORGE_TASK_KIND };
+  process.env.FORGE_RUNS_ROOT = dir("runs");
+  try {
+    let r = gate(repo, base, {}, "merge");
+    assert.ok(r.block);
+    assert.match(r.reason, /jest: 2 suites failed\n\(exit 3\)/);
+    assert.deepEqual(r.failedChecks, ["mobile-test"]);
+    assert.equal(r.otherProblems, 0);
+
+    config([failing, strict]);
+    r = gate(repo, base, {}, "merge");
+    assert.equal(r.otherProblems, 1, "a new lint finding is another problem");
+    assert.deepEqual(r.failedChecks, ["mobile-test"], "a lint check is not a failed check");
+
+    process.env.FORGE_KNOWN_RED = "check:mobile-test";
+    config([failing]);
+    r = gate(repo, base, {}, "merge");
+    assert.ok(!r.block, r.reason);
+    assert.deepEqual(r.failedChecks, []);
+
+    config([], true);
+    delete process.env.FORGE_KNOWN_RED;
+    assert.match(gate(repo, base, {}, "merge").reason, /not verified since your last edit: home/);
+    process.env.FORGE_KNOWN_RED = "home";
+    assert.ok(!gate(repo, base, {}, "merge").block, "a fixer's own red feature is not required");
+
+    delete process.env.FORGE_KNOWN_RED;
+    process.env.FORGE_TASK_KIND = "plumbing";
+    assert.ok(!gate(repo, base, {}, "merge").block, "a setup-fix run is proven by forge on main, never blocked by the gate");
+  } finally {
+    for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});

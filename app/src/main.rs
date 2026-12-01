@@ -105,14 +105,10 @@ async fn add_repo(State(jobs): State<SharedJobs>, Json(body): Json<AddRepo>) -> 
     let id = repos.iter().position(|r| r == &top).unwrap();
     let root = PathBuf::from(&top);
     let job = if !root.join("forge.json").exists() {
-        let (prog, mut args) = forge_cli();
-        args.push("init".into());
-        Some(jobs.start(&top, "init", "Set up forge", prog, args, false, None, None, None)?)
+        Some(start_init(&jobs, &top, "Set up forge", vec!["init".into()])?)
     } else if !root.join(".claude/skills/forge/SKILL.md").exists() {
         // Already set up elsewhere: add only the missing agent files, the owner's forge.json and files stay as they are.
-        let (prog, mut args) = forge_cli();
-        args.extend(["init".into(), "--agents-only".into()]);
-        Some(jobs.start(&top, "init", "Add forge's agent files", prog, args, false, None, None, None)?)
+        Some(start_init(&jobs, &top, "Add forge's agent files", vec!["init".into(), "--agents-only".into()])?)
     } else {
         None
     };
@@ -429,6 +425,32 @@ mod file_tests {
         assert_eq!(status, 403, "another machine naming 127.0.0.1 in Host: {text}");
     }
 
+    #[tokio::test]
+    async fn a_settings_save_leaves_the_checkout_clean_and_a_misspelled_team_key_is_an_error() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, proj) = home_with_project();
+        let git = |a: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=o", "-c", "user.email=o@x"]).args(a).current_dir(&proj).output().unwrap().status.success(), "{a:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let h = [("host", "127.0.0.1:4545"), ("x-forge", "1")];
+        let body = json!({ "version": 2, "checks": [], "verifiers": [], "agent": { "instructions": "saved" } });
+        assert_eq!(browser(&jobs, "PUT", "/api/repos/0/config", &h, Some(body), None).await.0, 200);
+        assert_eq!(git_out(&proj, &["status", "--porcelain", "--untracked-files=no"]), "", "forge committed its own write");
+        assert_eq!(git_out(&proj, &["log", "-1", "--format=%an"]), "forge");
+
+        team::create(&root_str(&proj), "a brief that is long enough to be accepted", team::Models::default(), false).unwrap();
+        let (status, text) = browser(&jobs, "PUT", "/api/repos/0/team", &h, Some(json!({ "max_agents": 2 })), None).await;
+        assert!(status >= 400 && text.contains("max_agents"), "{status} {text}");
+        assert_eq!(browser(&jobs, "PUT", "/api/repos/0/team", &h, Some(json!({ "maxAgents": 2 })), None).await.0, 200);
+        assert_eq!(team::load(&root_str(&proj)).unwrap().max_agents, 2);
+    }
+
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        String::from_utf8_lossy(&std::process::Command::new("git").args(args).current_dir(dir).output().unwrap().stdout).trim().to_string()
+    }
+
     /// P3: an Apply racing a Settings save never overwrites the save with the whole file it merged.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn apply_never_overwrites_a_settings_save_made_at_the_same_time() {
@@ -503,8 +525,15 @@ async fn put_config(held: Option<axum::Extension<tools::Internal>>, UrlPath(id):
     let _lock = config_lock(&held).await;
     let root = repo(id)?;
     validate_config(&body)?;
-    write_json(&root.join("forge.json"), &body)?;
+    write_owner_file(&root, "forge.json", &body, "forge: settings saved (forge.json)").await?;
     Ok(Json(body))
+}
+
+/// The owner's save, committed as forge when the file was clean (store::forge_write).
+async fn write_owner_file(root: &Path, rel: &'static str, body: &Value, message: &'static str) -> Result<(), ApiError> {
+    let (root, bytes) = (root.to_path_buf(), json_bytes(body)?);
+    blocking(move || forge_write(&root, rel, &bytes, message)).await?;
+    Ok(())
 }
 
 async fn get_features(UrlPath(id): UrlPath<usize>) -> ApiResult {
@@ -515,7 +544,7 @@ async fn put_features(held: Option<axum::Extension<tools::Internal>>, UrlPath(id
     let _lock = config_lock(&held).await;
     let root = repo(id)?;
     validate_features(&body)?;
-    write_json(&root.join("features.json"), &body)?;
+    write_owner_file(&root, "features.json", &body, "forge: settings saved (features.json)").await?;
     Ok(Json(body))
 }
 
@@ -529,15 +558,22 @@ struct Toggle {
     on: bool,
 }
 
+/// Runs a write into the owner's checkout (it may wait seconds for the checkout lock) off the async threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Result<T, ApiError> {
+    Ok(tokio::task::spawn_blocking(f).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??)
+}
+
 async fn put_rule(UrlPath(id): UrlPath<usize>, Json(t): Json<Toggle>) -> ApiResult {
     let root = repo(id)?;
-    set_rule(&root, t.name.as_deref().unwrap_or(""), t.on)?;
+    let r = root.clone();
+    blocking(move || set_rule(&r, t.name.as_deref().unwrap_or(""), t.on)).await?;
     Ok(Json(rules(&root)?))
 }
 
 async fn put_gate(UrlPath(id): UrlPath<usize>, Json(t): Json<Toggle>) -> ApiResult {
     let root = repo(id)?;
-    set_gate(&root, t.on)?;
+    let r = root.clone();
+    blocking(move || set_gate(&r, t.on)).await?;
     Ok(Json(rules(&root)?))
 }
 
@@ -547,7 +583,8 @@ async fn get_method(UrlPath(id): UrlPath<usize>) -> ApiResult {
 
 async fn put_method(held: Option<axum::Extension<tools::Internal>>, UrlPath(id): UrlPath<usize>, Json(body): Json<Value>) -> ApiResult {
     let _lock = config_lock(&held).await;
-    Ok(Json(set_method(&repo(id)?, &body)?))
+    let root = repo(id)?;
+    Ok(Json(blocking(move || set_method(&root, &body)).await?))
 }
 
 async fn list_presets() -> ApiResult {
@@ -567,9 +604,7 @@ async fn apply_preset(State(jobs): State<SharedJobs>, UrlPath(id): UrlPath<usize
     if !body.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err(ApiError(StatusCode::BAD_REQUEST, "bad preset name".into()));
     }
-    let (prog, mut args) = forge_cli();
-    args.extend(["preset".into(), "apply".into(), body.name.clone()]);
-    let job = jobs.start(&root_str(&root), "init", &format!("Apply preset {}", body.name), prog, args, false, None, None, None)?;
+    let job = start_init(&jobs, &root_str(&root), &format!("Apply preset {}", body.name), vec!["preset".into(), "apply".into(), body.name.clone()])?;
     Ok(Json(json!({ "job": job })))
 }
 
@@ -640,10 +675,7 @@ pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob, owner: bool) -> Resul
             args.push("discover".into());
             ("Discover pages".to_string(), false, None, prog)
         }
-        "init" => {
-            args.push("init".into());
-            ("Update forge setup".to_string(), false, None, prog)
-        }
+        "init" => return Ok(start_init(jobs, &r, &body.title.clone().unwrap_or_else(|| "Update forge setup".into()), vec!["init".into()])?),
         "agent" | "rule" => {
             let text = body.prompt.trim().to_string();
             if text.is_empty() {
@@ -660,6 +692,20 @@ pub fn launch(jobs: &SharedJobs, r: &str, body: &StartJob, owner: bool) -> Resul
         other => return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown job kind {other}"))),
     };
     Ok(jobs.start(&r, &body.kind, &body.title.clone().unwrap_or(title), program, args, agent, None, prompt, None)?)
+}
+
+/// The files `forge init` and `forge preset apply` may write (src/init.ts, src/presets.ts).
+const INIT_FILES: &[&str] = &["forge.json", "features.json", "AGENTS.md", "CLAUDE.md", ".gitignore", ".claude/settings.json", ".claude/skills/forge/SKILL.md", ".forge/baseline.json", ".oxlintrc.json"];
+
+/// Every `init` job: the files among INIT_FILES that are tracked and clean now are committed as forge if the job ends
+/// well (OD3), so "Update forge setup" never leaves the owner's checkout dirty.
+fn start_init(jobs: &SharedJobs, root: &str, title: &str, args: Vec<String>) -> anyhow::Result<String> {
+    let commit_after: Vec<String> = INIT_FILES.iter().filter(|f| tracked_clean(Path::new(root), f)).map(|f| f.to_string()).collect();
+    let (prog, mut cli) = forge_cli();
+    cli.extend(args);
+    let id = jobs.start(root, "init", title, prog, cli, false, None, None, None)?;
+    jobs.set_commit_after(&id, commit_after);
+    Ok(id)
 }
 
 fn ensure_agent_slot(jobs: &SharedJobs, repo: &str) -> Result<(), ApiError> {
@@ -1072,7 +1118,7 @@ async fn create_team(UrlPath(id): UrlPath<usize>, Json(body): Json<NewTeam>) -> 
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TeamPatch {
     running: Option<bool>,
     brief: Option<String>,

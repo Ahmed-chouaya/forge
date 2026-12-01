@@ -61,14 +61,17 @@ export function runCheck(root: string, check: Check): CheckResult {
   const [program, args] = fencedShell(check.command, { cwd: root });
   const res = spawnSync(program, args, { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: process.env });
   const output = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+  const killed = res.signal ? `(killed by ${res.signal})` : "";
   if (check.format === "exit") {
-    return { name: check.name, ok: res.status === 0, diagnostics: [], output: res.status === 0 ? "" : output.slice(-8000), ms: Date.now() - started };
+    if (res.status === 0) return { name: check.name, ok: true, diagnostics: [], output: "", ms: Date.now() - started };
+    const why = killed || `(exit ${res.status})`;
+    return { name: check.name, ok: false, diagnostics: [], output: `${output.trim() ? output.slice(-8000).trimEnd() : "(no output)"}\n${why}`, ms: Date.now() - started };
   }
   try {
     const diagnostics = parseOutput(root, check, res.stdout ?? "");
     return { name: check.name, ok: true, diagnostics, output: "", ms: Date.now() - started };
   } catch (err) {
-    const error = `check ${check.name} did not produce ${check.format} output (exit ${res.status}): ${err instanceof Error ? err.message : String(err)}`;
+    const error = `check ${check.name} did not produce ${check.format} output (exit ${res.status})${killed ? ` ${killed}` : ""}: ${err instanceof Error ? err.message : String(err)}`;
     return { name: check.name, ok: false, diagnostics: [], output: output.slice(-8000), ms: Date.now() - started, error };
   }
 }

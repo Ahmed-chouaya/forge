@@ -91,7 +91,7 @@ export function check(root: string, opts: { skipExit?: boolean; only?: string[] 
     ...gitInfo(root),
     ok,
     ms: Date.now() - started,
-    checks: results.map(({ check: c, result }) => ({ name: c.name, format: c.format, ok: result.ok && !(c.format !== "exit" && !ratchets(c) && result.diagnostics.length), problems: result.diagnostics.length, ms: result.ms, error: result.error })),
+    checks: results.map(({ check: c, result }) => ({ name: c.name, format: c.format, ok: result.ok && !(c.format !== "exit" && !ratchets(c) && result.diagnostics.length), problems: result.diagnostics.length, ms: result.ms, error: result.error, output: result.output.slice(-4000) })),
     typecheck: {
       ok: failedExits.length === 0 && broken.length === 0,
       errors: failedExits.length + broken.length,

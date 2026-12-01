@@ -95,6 +95,9 @@ pub struct Job {
     /// The turn was started by an owner message (tools refuse writes otherwise).
     #[serde(default)]
     pub owner_turn: bool,
+    /// An `init` job's files that were tracked and clean when it started: committed as forge when it ends well (OD3).
+    #[serde(default)]
+    pub commit_after: Vec<String>,
 }
 
 /// How an agent job runs: which model, whether it continues a session, and what it may do.
@@ -541,6 +544,24 @@ impl Jobs {
         self.persist(id);
     }
 
+    fn commit_job_files(&self, job: &Job) {
+        let repo = Path::new(&job.repo);
+        let lock = checkout_lock(repo);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let files: Vec<&str> = job.commit_after.iter().map(String::as_str).collect();
+        match crate::store::commit_forge(repo, &files, "forge: setup updated") {
+            Ok(Some(sha)) => self.log(&job.id, format!("● forge committed the files it changed ({})", &sha[..sha.len().min(10)])),
+            Ok(None) => {}
+            Err(e) => self.log(&job.id, format!("✗ {e:#}")),
+        }
+        self.persist(&job.id);
+    }
+
+    pub fn set_commit_after(&self, id: &str, files: Vec<String>) {
+        self.update(id, |j| j.commit_after = files);
+        self.persist(id);
+    }
+
     fn persist(&self, id: &str) {
         if let Some(job) = self.jobs.lock().unwrap().get(id) {
             let _ = write_json(&jobs_dir().join(format!("{id}.json")), &serde_json::to_value(job).unwrap());
@@ -965,6 +986,10 @@ impl Jobs {
             }
         });
         self.persist(&id);
+        if let Some(j) = self.job(&id).filter(|j| j.status == Status::Ok && !j.commit_after.is_empty()) {
+            let me = self.clone();
+            let _ = tokio::task::spawn_blocking(move || me.commit_job_files(&j)).await;
+        }
         let _ = std::fs::remove_file(log_path(&id, "out"));
         let _ = std::fs::remove_file(log_path(&id, "err"));
         if agent {
@@ -992,10 +1017,7 @@ impl Jobs {
     ///    records that run where only forge writes, and runs the gate there (D9). Agents' own runs never count.
     /// 4. That exact commit is merged with hooks off.
     pub fn merge(&self, id: &str, force: bool, owner: bool) -> Result<String> {
-        let repo_lock = {
-            let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
-            MERGE_LOCKS.lock().unwrap().entry(job.repo).or_default().clone()
-        };
+        let repo_lock = merge_lock(Path::new(&self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?.repo));
         // One merge at a time per repository: the team loop and the owner's buttons share the main checkout.
         let _held = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
         let job = self.job(id).ok_or_else(|| anyhow!("unknown job {id}"))?;
@@ -1047,6 +1069,9 @@ impl Jobs {
         if !force {
             self.verify_and_gate(&job, &sha)?;
         }
+        // Held for seconds, through `git merge`: forge's own writes into the checkout never land in the middle of it.
+        let checkout = checkout_lock(repo);
+        let _checkout = checkout.lock().unwrap_or_else(|e| e.into_inner());
         // Again: forge's own verification takes minutes, and the owner may have started something meanwhile.
         if let Some(why) = checkout_busy(repo) {
             bail!("{MERGE_WAIT}: {why}");
@@ -1072,6 +1097,7 @@ impl Jobs {
             }
             bail!("merging {branch} into {target} failed, nothing changed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         }
+        drop(_checkout);
         // Recorded before the cleanup (seconds: teardown hook), so a crash in between cannot make it look unmerged.
         self.update(id, |j| j.review = Some(if force { "merged by owner override".into() } else { "merged".into() }));
         self.persist(id);
@@ -1105,6 +1131,7 @@ impl Jobs {
             bail!("could not make forge's verification checkout: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
         let ws = Workspace { cwd: dir.to_string_lossy().into_owned(), worktree: Some(dir.to_string_lossy().into_owned()), branch: None, base: job.base.clone(), base_branch: job.base_branch.clone(), port: Some(free_port()?) };
+        let oom_before = forge_oom_count();
         let result = (|| -> Result<()> {
             fill_checkout(repo, &dir, &ws, &|_| {})?;
             let merge_base = crate::store::git(repo, &["merge-base", "HEAD", sha]).unwrap_or_else(|| sha.to_string());
@@ -1143,7 +1170,8 @@ impl Jobs {
         }
         let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&dir).current_dir(repo).output();
         let _ = std::fs::remove_dir_all(&dir);
-        result
+        let grew = forge_oom_count().zip(oom_before).is_some_and(|(after, before)| after > before);
+        result.map_err(|e| if grew && !e.to_string().starts_with(MERGE_WAIT) { anyhow!("{e:#}\n\n{OOM_SENTENCE}") } else { e })
     }
 
     pub fn discard(&self, id: &str) -> Result<()> {
@@ -1674,6 +1702,21 @@ fn stop_processes_in(dir: &Path) {
 }
 
 static MERGE_LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+/// Short: forge's writes into the owner's checkout (`store::forge_write`) and the moment of a merge's `git merge`.
+/// Lock order everywhere: the merge lock, then the config lock, then this one.
+static CHECKOUT_LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+
+fn lock_of(locks: &Mutex<HashMap<String, Arc<Mutex<()>>>>, repo: &Path) -> Arc<Mutex<()>> {
+    locks.lock().unwrap().entry(repo.to_string_lossy().into_owned()).or_default().clone()
+}
+
+pub(crate) fn merge_lock(repo: &Path) -> Arc<Mutex<()>> {
+    lock_of(&MERGE_LOCKS, repo)
+}
+
+pub(crate) fn checkout_lock(repo: &Path) -> Arc<Mutex<()>> {
+    lock_of(&CHECKOUT_LOCKS, repo)
+}
 
 /// The ref a run's commit was fetched to; a later run in the same clone has its own (remove_worktree drops only the
 /// clone's first run's).
@@ -1729,7 +1772,7 @@ fn fetch_refs(repo: &Path, clone: &Path, refspecs: &[String]) -> Result<()> {
 fn checkout_busy(repo: &Path) -> Option<String> {
     let name = repo.display();
     let Some(git_dir) = crate::store::git(repo, &["rev-parse", "--absolute-git-dir"]) else { return Some(format!("forge could not read the git state of {name}")) };
-    if let Some(op) = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"].iter().find(|f| Path::new(&git_dir).join(f).exists()) {
+    if let Some(op) = crate::store::git_busy(Path::new(&git_dir)) {
         return Some(format!("{name} is in the middle of a git operation ({op}); finish or abort it, and forge merges after"));
     }
     if crate::store::git(repo, &["symbolic-ref", "-q", "HEAD"]).is_none() {
@@ -1966,6 +2009,24 @@ fn forge_cgroup(proc_self_cgroup: &str) -> Option<String> {
     let drill = unit.strip_prefix("forge-drill-").and_then(|u| u.strip_suffix(".service")).is_some_and(|tag| !tag.is_empty());
     (unit == "forge-app.service" || drill).then(|| path.to_string())
 }
+
+/// The `oom_kill` count of a cgroup's `memory.events`, 0 if absent.
+fn oom_kills(memory_events: &str) -> u64 {
+    memory_events.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|n| n.trim().parse().ok()).unwrap_or(0)
+}
+
+/// Forge's own cgroup folder (`forge-app.service`, or a drill's), None elsewhere (tests, a terminal).
+fn forge_cgroup_dir() -> Option<PathBuf> {
+    let cg = forge_cgroup(&std::fs::read_to_string("/proc/self/cgroup").ok()?)?;
+    Some(PathBuf::from(format!("/sys/fs/cgroup{cg}")))
+}
+
+/// Forge's cgroup OOM-kill count now (None outside forge's service).
+fn forge_oom_count() -> Option<u64> {
+    forge_cgroup_dir().map(|d| oom_kills(&std::fs::read_to_string(d.join("memory.events")).unwrap_or_default()))
+}
+
+pub const OOM_SENTENCE: &str = "A process in forge was killed by the memory limit during this check.";
 
 fn proc_status(pid: u32, key: &str) -> Option<u64> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
@@ -2425,6 +2486,45 @@ mod tests {
         let again = Jobs::load();
         assert_eq!(again.job(&j.id).unwrap().status, Status::Cancelled);
         unsafe { std::env::remove_var("FORGE_TEST_RUNTIME") };
+    }
+
+    #[test]
+    fn oom_kills_are_read_from_memory_events() {
+        assert_eq!(oom_kills("low 0\nhigh 0\nmax 12\noom 3\noom_kill 2\noom_group_kill 0\n"), 2);
+        assert_eq!(oom_kills("low 0\n"), 0);
+        assert_eq!(oom_kills(""), 0);
+    }
+
+    #[test]
+    fn an_init_job_commits_the_clean_files_it_rewrote_and_leaves_the_owners_edits() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join(".claude/skills/forge")).unwrap();
+        std::fs::write(root.join(".claude/skills/forge/SKILL.md"), "old\n").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "old\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        commit(root, &["-qm", "init"]);
+        std::fs::write(root.join("AGENTS.md"), "the owner's edit\n").unwrap();
+        let jobs: SharedJobs = Arc::new(Jobs::default());
+        let files: Vec<String> = [".claude/skills/forge/SKILL.md", "AGENTS.md"].iter().filter(|f| crate::store::tracked_clean(root, f)).map(|f| f.to_string()).collect();
+        assert_eq!(files, [".claude/skills/forge/SKILL.md"]);
+        let script = "sleep 0.5; echo new > .claude/skills/forge/SKILL.md; echo forge > AGENTS.md";
+        let id = jobs.start(&root.to_string_lossy(), "init", "Update forge setup", "sh".into(), vec!["-c".into(), script.into()], false, None, None, None).unwrap();
+        jobs.set_commit_after(&id, files);
+        for _ in 0..100 {
+            if jobs.job(&id).is_some_and(|j| j.ended.is_some()) && crate::store::git(root, &["log", "-1", "--format=%an"]).as_deref() == Some("forge") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(crate::store::git(root, &["log", "-1", "--format=%an|%s"]).as_deref(), Some("forge|forge: setup updated"), "{:?}", jobs.job(&id).map(|j| j.lines));
+        assert_eq!(crate::store::git(root, &["status", "--porcelain", "--untracked-files=no"]).as_deref(), Some("M AGENTS.md"), "the file the owner had changed stays uncommitted");
     }
 
     /// A process that writes its pid to `file` and then sleeps, launched through spawn_process.
