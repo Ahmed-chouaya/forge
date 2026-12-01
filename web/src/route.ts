@@ -3,8 +3,10 @@ export type Route =
   | { page: "inbox" }
   | { page: "settings" }
   | { page: "pyre" }
+  | { page: "hq" }
   | { page: "home" }
   | { page: "chat"; id: string }
+  | { page: "dept"; id: string }
 
 const OLD_TABS: Record<string, { tab: string; item?: string; keepItem: boolean }> = {
   overview: { tab: "runs", keepItem: true },
@@ -31,7 +33,9 @@ export function parseRoute(hash: string): Route {
   if (p[0] === "settings") return { page: "settings" }
   if (p[0] === "pyre") return { page: "pyre" }
   if (p[0] === "c" && p[1]) return { page: "chat", id: p[1] }
-  return { page: "home" }
+  if (p[0] === "chat") return { page: "home" }
+  if (p[0] === "d" && p[1]) return { page: "dept", id: p[1] }
+  return { page: "hq" }
 }
 
 export const href = {
@@ -40,6 +44,9 @@ export const href = {
   settings: "#/settings",
   pyre: "#/pyre",
   chat: (id: string) => `#/c/${encodeURIComponent(id)}`,
+  hq: "#/",
+  newChat: "#/chat",
+  dept: (id: string) => `#/d/${encodeURIComponent(id)}`,
 }
 
 export function canonicalHash(hash: string): string | null {

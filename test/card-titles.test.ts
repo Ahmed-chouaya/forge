@@ -9,8 +9,8 @@ test('refused helper and proposal calls get real titles', () => {
 });
 
 test('refusals say what happened and what to do', () => {
-  assert.equal(refusalText('writes need a turn the owner started'), 'Not done: the orchestrator can only act in a reply to your own message. Ask it again.');
-  assert.equal(refusalText('delegating needs a turn the owner started'), 'Not done: the orchestrator can only act in a reply to your own message. Ask it again.');
+  assert.equal(refusalText('writes need a turn the owner started'), 'Not done: the chief of staff can only act in a reply to your own message. Ask it again.');
+  assert.equal(refusalText('delegating needs a turn the owner started'), 'Not done: the chief of staff can only act in a reply to your own message. Ask it again.');
   assert.equal(refusalText('403: PUT /api/settings is owner-only: propose the change instead, or ask the owner'), 'This is yours to change: use Settings, or ask it to propose it.');
   assert.equal(refusalText('refused: 3 delegates already running in this thread'), 'Not started: 3 helpers are already running in this chat. Ask again when one is done.');
   assert.equal(refusalText('409: the owner stopped everything'), 'Everything is stopped: press Start again first.');
@@ -84,4 +84,36 @@ test('forge_api calls read in plain words, the raw call when unknown', () => {
 test('proposals name the patched keys and the repository', () => {
   assert.equal(proposalTitle('/api/repos/Systms/config', ['checks']), 'Change the checks of Systms');
   assert.equal(proposalTitle('/api/repos/Systms/team', ['brief', 'models']), 'Change the brief and models of Systms');
+});
+
+test("the chief of staff's creations read in plain words", () => {
+  assert.equal(callTitle('POST /api/projects habit-tracker', true), 'Created the project habit-tracker');
+  assert.equal(callTitle('POST /api/repos', false), 'Register a repository');
+  assert.equal(callTitle('POST /api/repos/Systms/team', true), 'Started a team on Systms');
+  assert.equal(callTitle('POST /api/repos/Systms/schedules lead Docs check', true), 'Added the routine Docs check in Systms');
+  assert.equal(callTitle('POST /api/repos/Systms/schedules agent Docs check', false), 'Add the routine Docs check in Systms');
+  assert.equal(callTitle('PUT /api/schedules/s17 lead Docs weekly in Systms', true), 'Changed the routine Docs weekly in Systms');
+  assert.equal(callTitle('DELETE /api/schedules/s17 Docs check in Systms', true), 'Removed the routine Docs check in Systms');
+  assert.equal(proposalTitle('/api/company', ['departments']), 'Change the departments');
+});
+
+test('department changes read in plain words and only more power asks first', () => {
+  const docs = { id: 'docs', name: 'Docs', purpose: 'p', enabled: true, repos: 'all', model: '', permission: 'plan' };
+  const product = { id: 'product', name: 'Product and research', purpose: 'p', enabled: true, repos: 'all', model: '', permission: 'research' };
+  assert.deepEqual(changeLines('departments', [product], [product, docs]), ['Add the department Docs: plan, all projects, default model']);
+  assert.deepEqual(changeLines('departments', [product, docs], [product]), ['Remove the department Docs']);
+  assert.deepEqual(changeLines('departments', [product], [{ ...product, permission: 'plan', enabled: false }]), ['Change the department Product and research: permission to plan, switch off']);
+  assert.deepEqual(looserLines({ departments: [product, docs] }, { departments: [product] }), ['Add the department Docs with permission plan (its routines may message leads)']);
+  assert.deepEqual(looserLines({ departments: [{ ...product, permission: 'plan' }] }, { departments: [product] }), ['Change the department Product and research: permission to plan (its routines may message leads)']);
+  assert.deepEqual(looserLines({ departments: [product] }, { departments: [product, docs] }), [], 'removing loosens nothing');
+  assert.deepEqual(looserLines({ departments: [{ ...docs, enabled: false, name: 'Documentation', permission: 'research' }] }, { departments: [docs] }), [], 'off, renamed, lowered');
+});
+
+test("the chief's refusals say what to do", () => {
+  assert.equal(refusalText('403: sponsypal is on your never-ship list'), 'Not done: that repository is on your never-ship list. Change the list in App settings if you really mean it.');
+  assert.equal(refusalText('403: the limit of 2 new projects in 24 hours is reached'), 'Not done: the chief may create 2 new projects in 24 hours, and that is reached. Raise it in App settings, or wait.');
+  assert.equal(refusalText("403: the routine 'Nightly check' was made by the owner: ask the owner"), 'Not done: that routine is yours. The chief changes only routines it made.');
+  assert.equal(refusalText('403: the department Docs is off'), 'Not done: that department is off. Switch it on on its page first.');
+  assert.equal(refusalText('400: the intake queue of Systms is full; try again later'), 'Not done: the lead already has 10 outside texts to plan. Try again later.');
+  assert.match(refusalText('propose takes /api/repos/<name>/config, …/method, …/features, …/team, or /api/company (departments)'), /departments can be proposed/);
 });

@@ -117,7 +117,7 @@ export type Debt = {
   topFiles: { file: string; count: number }[]
   trend: { at: string; debt: number }[]
 } | null
-export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean; isolation: "worktree" | "inplace"; maxTaskUsd: number; dailyRepoUsd: number; maxTaskMinutes: number; stallMinutes: number; toolStallMinutes: number; maxTaskSteps: number; weeklyShare: number; sandboxPorts?: number[]; sandboxHome?: string[]; allowUnfenced?: boolean }
+export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean; isolation: "worktree" | "inplace"; maxTaskUsd: number; dailyRepoUsd: number; maxTaskMinutes: number; stallMinutes: number; toolStallMinutes: number; maxTaskSteps: number; weeklyShare: number; sandboxPorts?: number[]; sandboxHome?: string[]; allowUnfenced?: boolean; projectsFolder?: string; neverShip?: string[]; chiefProjectsPerDay?: number; chiefTeamsPerDay?: number }
 export type Leftover = { pid: number; start: number; cwd: string; cmd: string; rss: number }
 export type Health = { forgeCli: string; claude: boolean; node: boolean; git: boolean; fence?: { ok: boolean; message: string }; claudeWeek: { used: number; resets: number; resetsText: string } | null }
 export type GitInfo = { uncommitted: string; commits: { sha: string; subject: string; when: string; author: string }[] }
@@ -162,12 +162,14 @@ export type TeamTask = {
   replacedBy?: string | null
   awaitingLead?: boolean
   note?: string | null
+  // Planned from outside text (an intake run): its source, such as "GitHub issues #12 #13".
+  outside?: string | null
   created: number
   finished: number | null
 }
 export type Attachment = { id: string; name: string; mime: string; size: number }
 export type Said = {
-  by: "owner" | "lead" | "forge" | "orchestrator" | "delegate"
+  by: "owner" | "lead" | "forge" | "orchestrator" | "delegate" | "routine" | "chief-routine"
   text: string
   at: number
   files?: Attachment[]
@@ -205,6 +207,8 @@ export type Team = {
   helpers?: { id: string; title: string; model: string | null; last: string | null }[]
   reportRequested: boolean
   keys: KeyNeed[]
+  // Outside text waiting for the lead to plan from it: only its source and size are served.
+  intake?: { source: string; text: number; tries: number }[]
 }
 export type KeyNeed = { name: string; file: string; why: string; help: string; secret: boolean; asked: number; setAt: number | null; isSet: boolean; example?: string; pattern?: string }
 export async function uploadFile(file: File): Promise<Attachment> {
@@ -235,7 +239,17 @@ export type ChatCard = {
   current?: Record<string, unknown>
   stale?: boolean
 }
-export type ChatMessage = { by: "owner" | "orchestrator" | "forge" | "delegate"; text: string; at: number; cards: ChatCard[]; files?: Attachment[]; helperTurn?: boolean }
+export type ChatMessage = { by: "owner" | "orchestrator" | "forge" | "delegate" | "routine"; text: string; at: number; cards: ChatCard[]; files?: Attachment[]; helperTurn?: boolean }
 export type RunningHelper = { id: string; title: string; repoName: string; repoId: number | null; model: string | null; last: string | null }
 export type Chat = { id: string; title: string; model: string; created: number; messages: ChatMessage[]; busy: boolean; last: string | null; helpers?: RunningHelper[] }
 export type ChatSummary = { id: string; title: string; updated: number; busy: boolean }
+
+export type Department = { id: string; name: string; purpose: string; enabled: boolean; repos: "all" | string[]; model: string; permission: "research" | "plan" }
+export type Created = { id: string; at: number; kind: "project" | "repo" | "team" | "routine"; repo: string; name: string }
+export type Company = {
+  departments: Department[]
+  created: Created[]
+  // Each department's routines across projects (Schedule rows with nextRun).
+  routines: Record<string, import("./views/Automations").Schedule[]>
+  briefing: { text: string; at: number; thread: string } | null
+}

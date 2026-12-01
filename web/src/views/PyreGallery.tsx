@@ -226,10 +226,10 @@ export function PyreGallery() {
           </ActionCard>
           <ActionCard glyph="done" eyebrow="Research done for Systms" title="B14 Offline capture with sync later" tag="Researched" tagTone="spark" />
         </ChatMessage>
-        <ChatMessage from="agent" author="Orchestrator, 2 min ago" glyph="done">
+        <ChatMessage from="agent" author="Chief of staff, 2 min ago" glyph="done">
           <p className="text-label text-muted">Started when the helpers finished: it can read but not act.</p>
-          <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title="Message the Systms lead" tag="Refused 3 times" tagTone="danger">
-            <p>Not done: the orchestrator can only act in a reply to your own message. Ask it again.</p>
+          <ActionCard glyph="stuck" eyebrow="Forge refused the chief of staff" title="Message the Systms lead" tag="Refused 3 times" tagTone="danger">
+            <p>Not done: the chief of staff can only act in a reply to your own message. Ask it again.</p>
             <span className="text-label text-muted">Forge said: writes need a turn the owner started</span>
           </ActionCard>
           <p>The helpers agree the capture sheet is the risk. I would message the lead next.</p>

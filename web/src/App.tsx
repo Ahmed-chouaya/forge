@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { AppShell, Banner, Button, Checkbox, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
-import { api, post, type ChatSummary, type Job, type Models, type Repo } from "./api"
+import { api, post, type AppSettings as Settings, type ChatSummary, type Company, type Job, type Models, type Repo } from "./api"
 import { ModelPicker } from "./ui/ModelPicker"
 import { usePoll } from "./hooks/usePoll"
 import { href, useRoute } from "./hooks/useRoute"
@@ -10,6 +10,9 @@ import { AppSettings } from "./views/AppSettings"
 import { Login } from "./views/Login"
 import { PyreGallery } from "./views/PyreGallery"
 import { ChatHome, ORCHESTRATOR } from "./views/Chat"
+import { Headquarters } from "./views/Headquarters"
+import { Department } from "./views/Department"
+import { entries } from "./ui/company"
 import { StoppedContext } from "./ui/useStopped"
 
 function AddRepo({ open, onClose, onAdded }: { open: boolean; onClose: () => void; onAdded: (id: number) => void }) {
@@ -43,7 +46,10 @@ function AddRepo({ open, onClose, onAdded }: { open: boolean; onClose: () => voi
 function NewProject({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: number) => void }) {
   const [name, setName] = useState("")
   const [brief, setBrief] = useState("")
-  const [parent, setParent] = useState("~/Projects")
+  // Starts from the projects folder in App settings.
+  const settings = usePoll(() => api<Settings>("/api/settings"), 0, "settings-new-project")
+  const [folder, setParent] = useState<string | null>(null)
+  const parent = folder ?? settings.data?.projectsFolder ?? "~/Projects"
   const [models, setModels] = useState<Models>({ lead: "", worker: "", verifier: "", reviewer: "" })
   const [start, setStart] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -92,6 +98,7 @@ export function App() {
   const jobs = usePoll(() => api<Job[]>("/api/jobs"), 3000, "jobs")
   const chats = usePoll(() => api<ChatSummary[]>("/api/chats"), 4000, "chats")
   const schedules = usePoll(() => api<Parameters<typeof inboxItems>[2]>("/api/schedules"), 15000, "schedules")
+  const company = usePoll(() => api<Company>("/api/company"), 15000, "company")
   const inboxCount = inboxItems(repos.data ?? [], jobs.data ?? [], schedules.data ?? []).length
   const stop = useStop()
   if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
@@ -102,21 +109,27 @@ export function App() {
   const sidebar = (
     <>
       <div className="mx-3 grid gap-1">
-        <Button variant="secondary" size="sm" onClick={() => { location.hash = "#/" }}>New chat</Button>
-        {/* Pinned near the top, so it is never below every chat and repository. */}
+        {/* Pinned near the top, so it is never below every chat and project. */}
         <StopEverything stop={stop} />
       </div>
-      {(chats.data ?? []).length > 0 && (
-        <SidebarSection label={`Chats with the ${ORCHESTRATOR}`} className="scrollbar-none max-h-60 overflow-y-auto">
-          {(chats.data ?? []).slice(0, 12).map((c) => (
-            <SidebarLink key={c.id} href={href.chat(c.id)} active={route.page === "chat" && route.id === c.id} glyph={c.busy ? "thinking" : undefined}>{c.title}</SidebarLink>
-          ))}
-        </SidebarSection>
-      )}
+      <SidebarSection>
+        <SidebarLink href={href.hq} active={route.page === "hq"}>Headquarters</SidebarLink>
+      </SidebarSection>
+      <SidebarSection label={ORCHESTRATOR} className="scrollbar-none max-h-60 overflow-y-auto">
+        <SidebarLink href={href.newChat} active={route.page === "home"}>New chat</SidebarLink>
+        {(chats.data ?? []).slice(0, 12).map((c) => (
+          <SidebarLink key={c.id} href={href.chat(c.id)} active={route.page === "chat" && route.id === c.id} glyph={c.busy ? "thinking" : undefined}>{c.title}</SidebarLink>
+        ))}
+      </SidebarSection>
       <SidebarSection>
         <SidebarLink href={href.inbox} active={route.page === "inbox"} glyph={inboxCount > 0 ? "waiting" : "idle"} trailing={inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Needs you</SidebarLink>
       </SidebarSection>
-      <SidebarSection label="Repositories" className="scrollbar-none min-h-0 overflow-y-auto">
+      <SidebarSection label="Departments" className="scrollbar-none max-h-60 overflow-y-auto">
+        {entries(company.data).map((e) => (
+          <SidebarLink key={e.id} href={href.dept(e.id)} active={route.page === "dept" && route.id === e.id} glyph={e.record && !e.record.enabled ? "idle" : "done"}>{e.name}</SidebarLink>
+        ))}
+      </SidebarSection>
+      <SidebarSection label="Projects" className="scrollbar-none min-h-0 overflow-y-auto">
         {(repos.data ?? []).map((r) => (
           <SidebarLink key={r.root} href={href.repo(r.id)} active={route.page === "repo" && route.repo === r.id} glyph={r.exists ? repoGlyph(r) : "stuck"} trailing={!r.exists && <span className="text-label text-danger">missing</span>}>{r.name}</SidebarLink>
         ))}
@@ -140,13 +153,17 @@ export function App() {
         {route.page === "repo" && repos.data?.[route.repo] ? (
           <RepoView key={route.repo} repo={repos.data[route.repo]!} route={route} jobs={(jobs.data ?? []).filter((j) => j.repo === repos.data![route.repo]!.root)} reload={() => { void repos.reload(); void jobs.reload() }} />
         ) : route.page === "repo" && repos.data ? (
-          <EmptyState>That repository is not registered. <a className="text-flame underline" href="#/">Go home</a></EmptyState>
+          <EmptyState>That repository is not registered. <a className="text-flame underline" href={href.hq}>Go to Headquarters</a></EmptyState>
         ) : route.page === "inbox" ? (
           <Inbox repos={repos.data ?? []} jobs={jobs.data ?? []} schedules={schedules.data ?? []} reload={() => { void jobs.reload(); void schedules.reload() }} />
         ) : route.page === "settings" ? (
           <AppSettings />
         ) : route.page === "pyre" ? (
           <PyreGallery />
+        ) : route.page === "hq" ? (
+          <Headquarters company={company.data} error={company.error} repos={repos.data ?? []} inboxCount={inboxCount} working={working} />
+        ) : route.page === "dept" ? (
+          <Department key={route.id} id={route.id} company={company.data} repos={repos.data ?? []} reload={company.reload} />
         ) : (
           <ChatHome id={route.page === "chat" ? route.id : undefined} inboxCount={inboxCount} working={working} />
         )}

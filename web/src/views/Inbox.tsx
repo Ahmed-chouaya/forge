@@ -5,8 +5,9 @@ import { href } from "../hooks/useRoute"
 import { usePoll } from "../hooks/usePoll"
 import { ago } from "../ui/format"
 
-export type InboxItem = { key: string; repo: Repo; kind: "review" | "failed" | "verify" | "automation" | "team"; title: string; detail: string; link: string; job?: Job; at: number }
-type ScheduleLite = { id: string; repo: string; name: string; lastNote: string | null; lastRun: number | null; enabled: boolean }
+// `repo` is missing only for the briefing, which belongs to no project.
+export type InboxItem = { key: string; repo?: Repo; kind: "review" | "failed" | "verify" | "automation" | "team" | "briefing"; title: string; detail: string; link: string; job?: Job; at: number }
+type ScheduleLite = { id: string; repo: string; name: string; action?: string; lastNote: string | null; lastRun: number | null; enabled: boolean }
 
 export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[] = []): InboxItem[] {
   const byRoot = new Map(repos.map((r) => [r.root, r]))
@@ -31,6 +32,10 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
     if (parts.length) items.push({ key: `team-${r.root}`, repo: r, kind: "team", title: `${r.name} team needs you`, detail: parts.join(", "), link: href.repo(r.id, "team"), at: Date.now() / 1000 })
   }
   for (const sch of schedules) {
+    // A briefing forge could not request (a failed chief turn shows in the Briefing chat instead).
+    if (sch.action === "briefing" && sch.enabled && sch.lastNote?.startsWith("failed:")) {
+      items.push({ key: `briefing-${sch.lastRun}`, kind: "briefing", title: "The daily briefing failed", detail: sch.lastNote.slice(8, 160), link: href.dept("office"), at: sch.lastRun ?? 0 })
+    }
     const repo = byRoot.get(sch.repo)
     if (repo && sch.enabled && sch.lastNote?.startsWith("failed:")) {
       items.push({ key: `sched-${sch.id}-${sch.lastRun}`, repo, kind: "automation", title: `Automation failed: ${sch.name}`, detail: sch.lastNote.slice(8, 160), link: href.repo(repo.id, "automations"), at: sch.lastRun ?? 0 })
@@ -62,7 +67,7 @@ function TeamRows({ repo, lit }: { repo: Repo; lit: boolean }) {
   )
 }
 
-const glyph: Record<InboxItem["kind"], GlyphState> = { review: "done", failed: "stuck", verify: "stuck", automation: "stuck", team: "waiting" }
+const glyph: Record<InboxItem["kind"], GlyphState> = { review: "done", failed: "stuck", verify: "stuck", automation: "stuck", team: "waiting", briefing: "stuck" }
 
 export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs: Job[]; schedules: ScheduleLite[]; reload: () => void }) {
   const items = inboxItems(repos, jobs, schedules)
@@ -78,7 +83,7 @@ export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs:
   }
   const teams = items.filter((it) => it.kind === "team")
   const others = items.filter((it) => it.kind !== "team")
-  const deciding = teams.find((it) => (it.repo.team?.decisions ?? 0) > 0)
+  const deciding = teams.find((it) => (it.repo?.team?.decisions ?? 0) > 0)
   return (
     <div className="grid max-w-5xl gap-6">
       <PageHeader title="Needs you" sub="Only what is waiting on you, across every repository." />
@@ -87,7 +92,7 @@ export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs:
         <EmptyState>Nothing needs you.</EmptyState>
       ) : (
         <List label="Needs you">
-          {teams.map((it) => <TeamRows key={it.key} repo={it.repo} lit={it === deciding} />)}
+          {teams.map((it) => it.repo && <TeamRows key={it.key} repo={it.repo} lit={it === deciding} />)}
           {others.map((it, i) => {
             const main = !deciding && i === 0
             const meta = `${it.detail}, ${ago(it.at)}`
@@ -105,9 +110,9 @@ export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs:
             ) : it.kind === "verify" ? (
               <Button size="sm" lit={main} variant={main ? "primary" : "secondary"} onClick={go(it.link)}>See evidence</Button>
             ) : (
-              <Button size="sm" variant="secondary" onClick={go(it.link)}>Open the automation</Button>
+              <Button size="sm" variant="secondary" onClick={go(it.link)}>{it.kind === "briefing" ? "Open Office of the chief" : "Open the automation"}</Button>
             )
-            const title = it.kind === "review" ? `${it.repo.name}: an agent finished "${it.title}"` : it.kind === "failed" ? `${it.repo.name}: an agent stopped on "${it.title}"` : it.title
+            const title = it.kind === "review" ? `${it.repo?.name}: an agent finished "${it.title}"` : it.kind === "failed" ? `${it.repo?.name}: an agent stopped on "${it.title}"` : it.title
             return <ListRow key={it.key} glyph={glyph[it.kind]} href={it.link} title={title} meta={meta} actions={actions} />
           })}
         </List>

@@ -1,4 +1,4 @@
-// Plain titles for the orchestrator's chat cards, built from the fields forge records on them.
+// Plain titles for the chief of staff's chat cards, built from the fields forge records on them.
 
 const repoOf = (seg: string) => (/^\d+$/.test(seg) ? `repository ${seg}` : seg)
 
@@ -7,6 +7,15 @@ const repoOf = (seg: string) => (/^\d+$/.test(seg) ? `repository ${seg}` : seg)
 export function callTitle(raw: string, done: boolean): string {
   const say = (past: string, now: string) => (done ? past : now)
   if (raw === "PUT /api/settings") return say("Changed the App settings", "Change the App settings")
+  if (raw === "POST /api/repos") return say("Registered a repository", "Register a repository")
+  const project = /^POST \/api\/projects (.+)$/.exec(raw)?.[1]
+  if (project) return say(`Created the project ${project}`, `Create the project ${project}`)
+  // "PUT /api/schedules/s1 lead Docs check in Systms", "DELETE /api/schedules/s1 Docs check in Systms"
+  const routine = /^(PUT|DELETE) \/api\/schedules\/[^/\s]+ (.+) in (\S+)$/.exec(raw)
+  if (routine) {
+    const name = routine[1] === "PUT" ? routine[2]!.replace(/^\S+ /, "") : routine[2]!
+    return routine[1] === "PUT" ? say(`Changed the routine ${name} in ${routine[3]}`, `Change the routine ${name} in ${routine[3]}`) : say(`Removed the routine ${name} in ${routine[3]}`, `Remove the routine ${name} in ${routine[3]}`)
+  }
   const m = /^(POST|PUT) \/api\/repos\/([^/\s]+)(\S*)(?: (.+))?$/.exec(raw)
   if (!m) return toolTitle(raw) ?? raw
   const [, method, seg, rest, what] = m
@@ -17,6 +26,11 @@ export function callTitle(raw: string, done: boolean): string {
   if (rest === "/team/chat") return say(`Messaged the ${repo} lead`, `Message the ${repo} lead`)
   if (rest === "/team/meeting") return say(`Asked the ${repo} lead for a report`, `Ask the ${repo} lead for a report`)
   if (rest === "/backlog") return say(`Added an idea to ${repo}`, `Add an idea to ${repo}`)
+  if (method === "POST" && rest === "/team") return say(`Started a team on ${repo}`, `Start a team on ${repo}`)
+  if (method === "POST" && rest === "/schedules" && what) {
+    const name = what.replace(/^\S+ ?/, "") || "a routine"
+    return say(`Added the routine ${name} in ${repo}`, `Add the routine ${name} in ${repo}`)
+  }
   if (method === "PUT" && rest === "/team") {
     if (what === "running=false") return say(`Paused the ${repo} team`, `Pause the ${repo} team`)
     if (what === "running=true") return say(`Started the ${repo} team`, `Start the ${repo} team`)
@@ -30,6 +44,7 @@ export function callTitle(raw: string, done: boolean): string {
 
 // "Change the checks of Systms" from the patched keys and the repository in the path.
 export function proposalTitle(path: string, keys: string[]): string {
+  if (path === "/api/company") return "Change the departments"
   const what = keys.length ? keys.join(" and ") : "settings"
   const seg = /^\/api\/repos\/([^/]+)/.exec(path)?.[1]
   return seg ? `Change the ${what} of ${repoOf(seg)}` : `Change ${path}`
@@ -49,7 +64,15 @@ export function toolTitle(raw: string): string | undefined {
 
 // Why forge refused, in the owner's words, with what to do. The raw reason stays on the card as small print.
 export function refusalText(reason: string): string {
-  if (/needs? a turn the owner started/.test(reason)) return "Not done: the orchestrator can only act in a reply to your own message. Ask it again."
+  if (/needs? a turn the owner started/.test(reason)) return "Not done: the chief of staff can only act in a reply to your own message. Ask it again."
+  if (/never-ship list/.test(reason)) return "Not done: that repository is on your never-ship list. Change the list in App settings if you really mean it."
+  const limit = /limit of (\d+) new (projects|teams) in 24 hours/.exec(reason)
+  if (limit) return `Not done: the chief may create ${limit[1]} new ${limit[2]} in 24 hours, and that is reached. Raise it in App settings, or wait.`
+  if (/outside your projects folder|the folder is the owner's/.test(reason)) return "Not done: the chief works only in your projects folder (App settings)."
+  if (/was made by the owner/.test(reason)) return "Not done: that routine is yours. The chief changes only routines it made."
+  if (/the department .* is off/.test(reason)) return "Not done: that department is off. Switch it on on its page first."
+  if (/the department .* (may not|does not cover)|no department|name the routine's department/.test(reason)) return "Not done: that department may not do this here. Pick a department whose permission and projects allow it."
+  if (/intake queue .*full/.test(reason)) return "Not done: the lead already has 10 outside texts to plan. Try again later."
   if (/owner-only/.test(reason)) return "This is yours to change: use Settings, or ask it to propose it."
   const many = /(\d+) delegates already running/.exec(reason)
   if (many) return `Not started: ${many[1]} helpers are already running in this chat. Ask again when one is done.`
@@ -63,7 +86,7 @@ export function refusalText(reason: string): string {
   const task = /unknown task (\S+)/.exec(reason)
   if (task) return `Not done: the board has no task ${task[1]}. Ask it to read the board and try again.`
   if (/still working/.test(reason)) return "Not done: the agent is still working. Ask again when it has finished."
-  if (/can be proposed|propose takes/.test(reason)) return "Not proposed: only a project's config, method or features, or a team's brief and models, can be proposed."
+  if (/can be proposed|propose takes/.test(reason)) return "Not proposed: only a project's config, method or features, a team's brief and models, or the departments can be proposed."
   if (/^409\b/.test(reason)) return "Not done: it clashes with the project's current state. Look at the project, then ask again."
   if (/^404\b/.test(reason)) return "Not done: forge has nothing by the name it used. Ask again with the exact name."
   return "Not done: forge refused it, for the reason below. Ask again in other words, or do it yourself."
@@ -125,9 +148,50 @@ export function changeLines(key: string, before: unknown, after: unknown): strin
       ...Object.keys(b).filter((k) => !(k in a)).map((k) => `Remove the ${label} ${k}`),
     ]
   }
+  if (key === "departments") return departmentLines(before, after)
   if (key === "brief") return ["Rewrite the team's brief"]
   if (key === "models" && after && typeof after === "object") return Object.entries(after as Obj).filter(([, m]) => m).map(([role, m]) => `Use ${String(m)} for the ${role}`)
   return [`Set ${key} to ${short(after)}`]
+}
+
+type Dept = { id: string; name?: string; purpose?: string; enabled?: boolean; repos?: "all" | string[]; model?: string; permission?: string }
+const depts = (v: unknown) => new Map((Array.isArray(v) ? (v as Dept[]) : []).map((d) => [d.id, d]))
+const projects = (r: Dept["repos"]) => (Array.isArray(r) ? `${r.length} project${r.length === 1 ? "" : "s"}` : "all projects")
+
+// Departments diffed by id: "Add the department Docs: plan, all projects, default model".
+function departmentLines(before: unknown, after: unknown): string[] {
+  const was = depts(before)
+  const now = depts(after)
+  const out: string[] = []
+  for (const [id, d] of now) {
+    const old = was.get(id)
+    const name = d.name ?? id
+    if (!old) {
+      out.push(`Add the department ${name}: ${d.permission}, ${projects(d.repos)}, ${d.model || "default model"}${d.enabled === false ? ", off" : ""}`)
+      continue
+    }
+    const parts: string[] = []
+    if (old.name !== d.name) parts.push(`name to ${d.name}`)
+    if (old.permission !== d.permission) parts.push(`permission to ${d.permission}`)
+    if (old.enabled !== d.enabled) parts.push(d.enabled ? "switch on" : "switch off")
+    if (JSON.stringify(old.repos) !== JSON.stringify(d.repos)) parts.push(`projects to ${projects(d.repos)}`)
+    if ((old.model ?? "") !== (d.model ?? "")) parts.push(`model to ${d.model || "default"}`)
+    if (old.purpose !== d.purpose) parts.push("new purpose")
+    if (parts.length) out.push(`Change the department ${old.name ?? id}: ${parts.join(", ")}`)
+  }
+  for (const [id, d] of was) if (!now.has(id)) out.push(`Remove the department ${d.name ?? id}`)
+  return out.length ? out : ["No change to the departments"]
+}
+
+// What gives the departments more power: a new plan department, or one raised to plan. Removing, switching off,
+// renaming or lowering one loosens nothing.
+function looserDepartments(after: unknown, now: unknown): string[] {
+  const was = depts(now)
+  return [...depts(after).values()].flatMap((d) => {
+    const old = was.get(d.id)
+    if (d.permission !== "plan" || old?.permission === "plan") return []
+    return [old ? `Change the department ${old.name ?? d.id}: permission to plan (its routines may message leads)` : `Add the department ${d.name ?? d.id} with permission plan (its routines may message leads)`]
+  })
 }
 
 // How an existing check or verifier changes: a new command reads as a replacement, every other field by name.
@@ -147,6 +211,7 @@ function entryChanges(what: string, old: Obj, x: Obj): string[] {
 export function looserLines(patch: Obj, now: Obj): string[] {
   return Object.entries(patch).flatMap(([key, after]) => {
     if (key === "method" && after && typeof after === "object") return looserLines(after as Obj, (now.method ?? {}) as Obj)
+    if (key === "departments") return looserDepartments(after, now.departments)
     return changeLines(key, now[key], after).filter((l) => /^(Turn off|Remove the|Stop protecting|Replace the|Change the)/.test(l))
   })
 }

@@ -86,6 +86,12 @@ export function AppSettings() {
   const [minutes, setMinutes] = useState<string | null>(null)
   const [ports, setPorts] = useState<string | null>(null)
   const [folders, setFolders] = useState<string | null>(null)
+  // The chief of staff's rows save when the field is left, like the fence's.
+  const [chief, setChief] = useState<{ projectsFolder?: string; neverShip?: string; chiefProjectsPerDay?: string; chiefTeamsPerDay?: string }>({})
+  const leave = (key: keyof typeof chief, value: Settings[keyof Settings] | undefined) => {
+    if (chief[key] !== undefined && value !== undefined) save(key, value as never)
+    setChief((c) => ({ ...c, [key]: undefined }))
+  }
   const [askUnfenced, setAskUnfenced] = useState(false)
   const s = settings.data ? { ...settings.data, ...local } : null
   const drop = (key: keyof Settings) => setLocal((l) => { const r = { ...l }; delete r[key]; return r })
@@ -104,7 +110,7 @@ export function AppSettings() {
   const share: (typeof LIMITS)[number] = {
     key: "weeklyShare",
     name: "Weekly Claude share",
-    help: `When your Claude subscription's week is this full, forge starts no new agents until the week resets. Running agents finish their task and verifiers still check finished work; chats with the orchestrator and the lead still work. Your own Claude Code use counts too. ${week ? `This week: ${Math.round(week.used * 100)}% used, resets ${week.resetsText}.` : "Not reported yet: the next Claude Code agent run reports it. Until then the dollar limits apply."}${s && s.weeklyShare >= 100 ? " No limit: the dollar caps are off too, so only the limits below stop an agent." : ""}`,
+    help: `When your Claude subscription's week is this full, forge starts no new agents until the week resets. Running agents finish their task and verifiers still check finished work; chats with the chief of staff and the lead still work. Your own Claude Code use counts too. ${week ? `This week: ${Math.round(week.used * 100)}% used, resets ${week.resetsText}.` : "Not reported yet: the next Claude Code agent run reports it. Until then the dollar limits apply."}${s && s.weeklyShare >= 100 ? " No limit: the dollar caps are off too, so only the limits below stop an agent." : ""}`,
     steps: [10, 25, 40, 50, 60, 75, 90, 100],
     show: (n) => (n >= 100 ? "no limit" : `${n}%`),
   }
@@ -156,6 +162,20 @@ export function AppSettings() {
             </SettingRow>
           </Card>
           <p className="text-label text-muted">When forge stops a team's agent, the team sends it back to the same session to commit what works and finish; that counts as one attempt.</p>
+          <Card flush title="Chief of staff">
+            <SettingRow name="Projects folder" help="The only folder the chief creates projects in or registers repositories from. Saves when you leave the field." aside={note("projectsFolder")}>
+              <Input label="Projects folder" className="max-w-80" value={chief.projectsFolder ?? s.projectsFolder ?? "~/Projects"} onChange={(e) => setChief({ ...chief, projectsFolder: e.target.value })} onBlur={() => leave("projectsFolder", chief.projectsFolder?.trim())} />
+            </SettingRow>
+            <SettingRow name="Never ship" help="Repositories the chief may never register: one folder or repository URL per line. Folders inside them and copies with the same origin count too. Saves when you leave the field." aside={note("neverShip")}>
+              <Textarea label="Never ship" rows={3} value={chief.neverShip ?? (s.neverShip ?? []).join("\n")} onChange={(e) => setChief({ ...chief, neverShip: e.target.value })} onBlur={() => leave("neverShip", chief.neverShip?.split("\n").map((l) => l.trim()).filter(Boolean))} />
+            </SettingRow>
+            <SettingRow name="New projects per 24 hours" help="Projects the chief may create or register in any 24 hours. 0: none." aside={note("chiefProjectsPerDay")}>
+              <Input label="Projects" type="number" min={0} max={20} className="max-w-40" value={chief.chiefProjectsPerDay ?? String(s.chiefProjectsPerDay ?? 2)} onChange={(e) => setChief({ ...chief, chiefProjectsPerDay: e.target.value })} onBlur={() => leave("chiefProjectsPerDay", chief.chiefProjectsPerDay?.trim() ? Number(chief.chiefProjectsPerDay) : undefined)} />
+            </SettingRow>
+            <SettingRow name="New teams per 24 hours" help="Teams the chief may start in any 24 hours, with its new projects. 0: none." aside={note("chiefTeamsPerDay")}>
+              <Input label="Teams" type="number" min={0} max={20} className="max-w-40" value={chief.chiefTeamsPerDay ?? String(s.chiefTeamsPerDay ?? 4)} onChange={(e) => setChief({ ...chief, chiefTeamsPerDay: e.target.value })} onBlur={() => leave("chiefTeamsPerDay", chief.chiefTeamsPerDay?.trim() ? Number(chief.chiefTeamsPerDay) : undefined)} />
+            </SettingRow>
+          </Card>
           <Card flush title="Agent fence" action={<Badge tone={health.data?.fence?.ok ? "success" : "danger"}>{health.data?.fence?.ok ? "on" : "not available"}</Badge>}>
             <p className="max-w-[68ch] px-4 pt-4 text-muted">{health.data?.fence?.message ?? "…"} Commands your repositories define (checks, verifier commands, dev servers, worktree hooks) run fenced too.</p>
             <SettingRow name="Ports agents may reach on this machine" help="Local services agents need, such as a database (5432) or Redis (6379). Comma-separated. Forge's own ports are never reachable. Saves when you leave the field." aside={note("sandboxPorts")}>

@@ -149,7 +149,7 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
 
       await app.open(`/#/c/${encodeURIComponent(chat)}`);
       await expect(screen.getByText('Stale').first()).toBeVisible({ timeout: 30_000 });
-      await check('chat-action-card', { sel: 'section', has: ['The orchestrator did'] });
+      await check('chat-action-card', { sel: 'section', has: ['The chief of staff did'] });
       await check('proposal-open', { sel: 'section', has: ['Proposed change', 'Waiting for you'] });
       await check('proposal-applied', { sel: 'section', has: ['Proposed change', 'Applied'] });
       await check('proposal-declined', { sel: 'section', has: ['Proposed change', 'Declined'] });
@@ -172,12 +172,12 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       // The reply of the turn the helper started says so, and its refusals come before its words.
       await check('helper-turn', { sel: 'div', has: ['Started when the helpers finished', 'Forge refused'], up: 0 });
       const order = await browser.evaluate(() => {
-        const turn = [...document.querySelectorAll('div')].filter((d) => d.textContent?.startsWith('Orchestrator') && d.textContent.includes('Started when the helpers finished')).at(-1);
+        const turn = [...document.querySelectorAll('div')].filter((d) => d.textContent?.startsWith('Chief of staff') && d.textContent.includes('Started when the helpers finished')).at(-1);
         const text = turn?.textContent ?? '';
         return { refused: text.indexOf('Forge refused'), words: text.indexOf('I messaged the lead') };
       });
       expect(order.refused > 0 && order.refused < order.words).toBe(true);
-      await expect(screen.getByText('Not done: the orchestrator can only act in a reply to your own message. Ask it again.').first()).toBeVisible();
+      await expect(screen.getByText('Not done: the chief of staff can only act in a reply to your own message. Ask it again.').first()).toBeVisible();
       await expect(screen.getByRole('region', { name: /Start a read-only helper in forge-e2e-ui-/ }).first()).toBeVisible();
       // The six refused proposals of that turn (same call, same reason) are one card with a count.
       await expect(screen.getByRole('region', { name: /Propose a change to the config of forge-e2e-ui-.*Refused 5 times/ })).toHaveCount(1);
@@ -190,11 +190,11 @@ describe('the new forge-control UI fits and is accessible', { video: 'off' }, ()
       expect(await browser.evaluate(sendFits)).toEqual([]);
 
       await app.open(`/#/r/${repo}/team`);
-      await expect(screen.getByText(/^Orchestrator, /)).toBeVisible({ timeout: 30_000 });
-      await check('lead-chat-orchestrator', { sel: 'span', has: ['Orchestrator, '], up: 1 });
+      await expect(screen.getByText(/^Chief of staff, /)).toBeVisible({ timeout: 30_000 });
+      await check('lead-chat-orchestrator', { sel: 'span', has: ['Chief of staff, '], up: 1 });
       await check('lead-chat-helper', { sel: 'span', has: ['Helper (read-only), '], up: 1 });
       // Orchestrator and helper messages carry a glyph like the main chat, and the scroll box is keyboard-reachable.
-      const glyphs = await browser.evaluate(() => [...document.querySelectorAll('span')].filter((s) => /^(Orchestrator|Helper \(read-only\)), /.test(s.textContent ?? '')).map((s) => s.querySelector('[role=img]') !== null));
+      const glyphs = await browser.evaluate(() => [...document.querySelectorAll('span')].filter((s) => /^(Chief of staff|Helper \(read-only\)), /.test(s.textContent ?? '')).map((s) => s.querySelector('[role=img]') !== null));
       expect(glyphs.length > 0 && glyphs.every(Boolean)).toBe(true);
       expect(report['lead-chat-orchestrator']!.violations.map((v) => v.id)).not.toContain('scrollable-region-focusable');
       // Parity with the main chat: the helper result has its card and log link, the orchestrator line links to its chat.

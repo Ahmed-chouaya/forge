@@ -78,7 +78,7 @@ export function TeamSetup({ repoId, reload }: { repoId: number; reload: () => vo
   )
 }
 
-const AUTHORS: Record<string, string> = { lead: "Lead", orchestrator: "Orchestrator", delegate: "Helper (read-only)" }
+const AUTHORS: Record<string, string> = { lead: "Lead", orchestrator: "Chief of staff", delegate: "Helper (read-only)", routine: "Department routine (yours)", "chief-routine": "Department routine (chief of staff)" }
 
 type Line = TeamT["chat"][number]
 
@@ -183,6 +183,7 @@ function LeadChat({ repoId, team, lit, reload }: { repoId: number; team: TeamT; 
         )}
         {(team.helpers ?? []).map((h) => <HelperCard key={h.id} id={h.id} title={h.title} repoName={repo.name} repoId={repoId} state="running" last={h.last} />)}
         {typing && <p role="status" className="text-label text-spark">The lead is replying…</p>}
+        {(team.intake ?? []).length > 0 && <p className="text-label text-muted">Waiting to plan from: {(team.intake ?? []).map((i) => i.source).join("; ")}</p>}
       </div>
       <Composer
         label="Message the lead"
@@ -338,6 +339,7 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
           {stuckReason(task)} {task.awaitingLead ? "The lead is looking at it now and will replace it, cancel it, or leave it for you." : "The lead left it for you: try again with a note, or cancel it."}
         </Banner>
       )}
+      {task.outside && <p className="border-l border-spark/50 pl-3 text-muted">Planned from outside text: {task.outside}</p>}
       {task.note && <p className="border-l border-line-strong pl-3 text-muted">{task.note}{task.replacedBy && <> <a className="text-flame hover:underline" href={href.repo(repoId, "team", task.replacedBy)}>Open {task.replacedBy}</a></>}</p>}
       {task.feedback && task.status === "blocked" && <Collapsible summary="What the verifier said last" defaultOpen><Markdown text={task.feedback} /></Collapsible>}
       {events.length > 0 && (

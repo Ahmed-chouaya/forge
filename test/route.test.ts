@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canonicalHash, parseRoute } from "../web/src/route.ts";
+import { canonicalHash, href, parseRoute } from "../web/src/route.ts";
 
 test("old repo tabs open the new ones and the address is rewritten", () => {
   assert.deepEqual(parseRoute("#/r/0/overview"), { page: "repo", repo: 0, tab: "runs", item: undefined });
@@ -18,6 +18,13 @@ test("new routes stay as they are", () => {
   assert.equal(canonicalHash("#/r/2/team/done"), null);
   assert.equal(canonicalHash("#/r/0"), null);
   assert.deepEqual(parseRoute("#/c/x"), { page: "chat", id: "x" });
-  assert.deepEqual(parseRoute("#/nowhere"), { page: "home" });
+  assert.deepEqual(parseRoute("#/nowhere"), { page: "hq" });
+  assert.deepEqual(parseRoute(""), { page: "hq" });
+  assert.deepEqual(parseRoute("#/"), { page: "hq" });
+  assert.deepEqual(parseRoute("#/chat"), { page: "home" });
+  assert.deepEqual(parseRoute("#/d/docs"), { page: "dept", id: "docs" });
+  assert.deepEqual(parseRoute("#/d/quality"), { page: "dept", id: "quality" });
+  assert.equal(href.dept("docs"), "#/d/docs");
+  assert.equal(href.newChat, "#/chat");
   assert.deepEqual(parseRoute("#/c/%E0"), { page: "chat", id: "%E0" });
 });

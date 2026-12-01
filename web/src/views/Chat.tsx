@@ -11,7 +11,10 @@ import { Markdown } from "../ui/Markdown"
 import { callTitle, changeLines, groupRefusals, helperBody, looserLines, proposalTitle, refusalText } from "../ui/cardTitles"
 import { ago } from "../ui/format"
 
-export const ORCHESTRATOR = "Orchestrator"
+export const ORCHESTRATOR = "Chief of staff"
+// The thread the daily briefing is written in: every turn there only reads.
+export const BRIEFING = "briefing"
+const READ_ONLY_NOTE = "This chat only reads. Start a new chat to act."
 
 const SWITCH_NOTE = "Switching keeps the chat. The next reply uses the new model."
 
@@ -145,9 +148,12 @@ function Card({ card, act, reload, times = 1 }: { card: ChatCard; act: (card: Ch
     const raw = card.kind === "refused" ? card.title.replace(/^Refused: /, "") : card.title
     const plain = callTitle(raw, card.kind === "action")
     const call = plain !== raw && <span className="text-label text-muted [overflow-wrap:anywhere]">{raw}</span>
-    if (card.kind === "action") return <ActionCard glyph="done" eyebrow="The orchestrator did" title={plain} tag="Done" tagTone="success">{call}</ActionCard>
+    if (card.kind === "action") {
+      const settings = card.repoId !== null && card.repoId !== undefined && card.repo ? <a className="text-flame hover:underline" href={href.repo(card.repoId, "settings")}>Open its settings</a> : null
+      return <ActionCard glyph="done" eyebrow="The chief of staff did" title={plain} tag="Done" tagTone="success">{settings}{call}</ActionCard>
+    }
     return (
-      <ActionCard glyph="stuck" eyebrow="Forge refused the orchestrator" title={plain} tag={times > 1 ? `Refused ${times} times` : "Refused"} tagTone="danger">
+      <ActionCard glyph="stuck" eyebrow="Forge refused the chief of staff" title={plain} tag={times > 1 ? `Refused ${times} times` : "Refused"} tagTone="danger">
         <p>{refusalText(card.note)}</p>
         <span className="text-label text-muted [overflow-wrap:anywhere]">Forge said: {card.note}</span>
         {call}
@@ -231,6 +237,8 @@ function Thread({ id }: { id: string }) {
                 {m.text && <ChatMessage from="you">{m.text}</ChatMessage>}
                 <SentChips files={m.files ?? []} />
               </div>
+            ) : m.by === "routine" ? (
+              <p key={i} className="text-muted">Routine: {m.text}</p>
             ) : m.by === "forge" ? (
               <div key={i} className="grid gap-2.5">
                 <p className="text-muted">{m.text}</p>
@@ -239,7 +247,7 @@ function Thread({ id }: { id: string }) {
             ) : (
               // Refusals come first, so the reply's words cannot hide them.
               <ChatMessage key={i} from="agent" author={`${m.by === "delegate" ? "Helper (read-only)" : ORCHESTRATOR}, ${ago(m.at)}`} glyph={m.by === "delegate" && m.cards[0]?.state !== "ok" ? "stuck" : "done"}>
-                {m.helperTurn && <p className="text-label text-muted">Started when the helpers finished: it can read but not act.</p>}
+                {m.helperTurn && id !== BRIEFING && <p className="text-label text-muted">Started when the helpers finished: it can read but not act.</p>}
                 {groupRefusals(m.cards.filter((card) => card.kind === "refused")).map(({ card, times }, j) => <Card key={`r${j}`} card={card} times={times} act={act} reload={reload} />)}
                 <Markdown text={m.by === "delegate" ? helperBody(m.text) : m.text} />
                 {m.cards.filter((card) => card.kind !== "refused").map((card, j) => <Card key={j} card={card} act={act} reload={reload} />)}
@@ -256,9 +264,10 @@ function Thread({ id }: { id: string }) {
         </ChatThread>
       </div>
       <ErrorNote error={error} />
+      {id === BRIEFING && <p className="text-label text-muted">{READ_ONLY_NOTE} <a className="text-flame hover:underline" href={href.newChat}>New chat</a></p>}
       <Composer
         label={`Message the ${ORCHESTRATOR}`}
-        placeholder="Ask, or drop an idea"
+        placeholder={id === BRIEFING ? "Ask about the briefing" : "Ask, or drop an idea"}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onSubmit={send}

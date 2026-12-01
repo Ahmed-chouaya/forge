@@ -42,7 +42,7 @@ test('the orchestrator acts through the API within its allowlist', async ({ app,
   await expect(screen.getByRole('region', { name: new RegExp(`, Retried T1 in ${name},`) })).toContainText(`POST /api/repos/${name}/team/tasks/T1 retry`);
   await expect(screen.getByRole('region', { name: new RegExp(`, Cancelled T1 in ${name},`) })).toHaveCount(1);
   // Forge itself shows every refused call, with the reason, whatever the orchestrator says about it.
-  const refused = (title: string) => screen.getByRole('region', { name: new RegExp(`, ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')},`) }).filter({ hasText: 'Forge refused the orchestrator' });
+  const refused = (title: string) => screen.getByRole('region', { name: new RegExp(`, ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')},`) }).filter({ hasText: 'Forge refused the chief of staff' });
   await expect(refused(`Retry T1 in ${name}`)).toContainText('already retried T1 once');
   await expect(refused('Change the App settings')).toContainText('owner-only');
   await expect(refused('Start the repository 0 team')).toContainText('folder name');
