@@ -94,9 +94,16 @@ pub fn write_env(path: &Path, key: &str, value: &str) -> Result<()> {
 
 /// Whether a key has a non-empty value in the env file (the value itself is never returned).
 pub fn is_set(path: &Path, key: &str) -> bool {
-    std::fs::read_to_string(path).unwrap_or_default().lines().any(|l| {
+    value(path, key).is_some()
+}
+
+/// A key's non-empty value in the env file (forge's own use only: the release secret search).
+pub fn value(path: &Path, key: &str) -> Option<String> {
+    std::fs::read_to_string(path).unwrap_or_default().lines().find_map(|l| {
         let t = l.trim_start().trim_start_matches("export ");
-        t.split_once('=').is_some_and(|(k, v)| k.trim() == key && !v.trim().trim_matches('"').trim_matches('\'').is_empty())
+        let (k, v) = t.split_once('=')?;
+        let v = v.trim().trim_matches('"').trim_matches('\'');
+        (k.trim() == key && !v.is_empty()).then(|| v.to_string())
     })
 }
 

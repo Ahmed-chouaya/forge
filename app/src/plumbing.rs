@@ -75,7 +75,9 @@ fn sha(bytes: &[u8]) -> String {
 /// The key now: one function for the cache, the proof and apply.
 pub fn key(repo: &str) -> Result<Key> {
     let root = Path::new(repo);
-    let main = crate::store::git(root, &["rev-parse", "HEAD"]).ok_or_else(|| anyhow!("{repo} has no commit to check"))?;
+    // Above local, main checks run on GitHub's accepted version (`followed`), not the owner's main.
+    let base = crate::release::trusted_base(repo, "HEAD")?;
+    let main = crate::store::git(root, &["rev-parse", &base]).ok_or_else(|| anyhow!("{repo} has no commit to check"))?;
     let mut config = read_json(&root.join("forge.json")).unwrap_or(Value::Null);
     let dev = config.get("dev").cloned().unwrap_or(Value::Null);
     if let Some(o) = config.as_object_mut() {
@@ -291,7 +293,11 @@ pub fn main_check_with(cache: &mut Cache, key: Key, units: &[String], since: Opt
 fn cli_runner(repo: &str) -> impl Fn(&[&str], &RunKind) -> (Result<Value>, bool) + '_ {
     move |args: &[&str], kind: &RunKind| {
         let root = Path::new(repo);
-        let Some(sha) = crate::store::git(root, &["rev-parse", "HEAD"]) else { return (Err(anyhow!("{repo} has no commit to check")), false) };
+        let base = match crate::release::trusted_base(repo, "HEAD") {
+            Ok(b) => b,
+            Err(e) => return (Err(e), false),
+        };
+        let Some(sha) = crate::store::git(root, &["rev-parse", &base]) else { return (Err(anyhow!("{repo} has no commit to check")), false) };
         let opening = page_opening(repo);
         // Heavy (needs FULL_CHECK_GB more) when it opens more than 3 features: a small proof or check costs what a
         // pre-merge check costs, a full Systms one about 5 GB.
@@ -310,7 +316,7 @@ fn cli_runner(repo: &str) -> impl Fn(&[&str], &RunKind) -> (Result<Value>, bool)
             }
             Ok(())
         };
-        crate::jobs::forge_checkout(root, label, &sha, task_kind, heavy, &[], prepare, |cli| {
+        crate::jobs::forge_checkout(root, label, &sha, &base, task_kind, heavy, &[], prepare, |cli| {
             let out = cli(args, &[])?;
             if out.status.code() == Some(75) {
                 bail!("{MERGE_WAIT}: {}", crate::jobs::last_line(&out).unwrap_or_else(|| "no room for the browser part".into()));

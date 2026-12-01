@@ -764,6 +764,9 @@ impl Jobs {
         if matches!(kind, "verify-agent" | "review-agent") && reuse.is_none() {
             bail!("the work to verify is gone (its worktree was removed)");
         }
+        if !isolate && !spec.read_only && reuse.is_none() && !matches!(crate::release::shipping(repo), Ok(None)) {
+            bail!("{}", crate::release::INPLACE_REFUSAL);
+        }
         let id_hint = new_id(kind);
         let ws = match reuse {
             Some(p) => Workspace { cwd: p.worktree.clone().unwrap(), worktree: p.worktree.clone(), branch: p.branch.clone(), base: p.base.clone(), base_branch: p.base_branch.clone(), port: Some(free_port()?) },
@@ -1082,14 +1085,14 @@ impl Jobs {
             drop_task_ref(Path::new(&job.repo), id);
             bail!("this task is already merged");
         }
+        if job.review.as_deref().is_some_and(|r| r.starts_with("landed")) {
+            bail!("this task is already on GitHub");
+        }
         // A merge queued before Stop everything waits; the owner's own Approve or override still runs.
         if !owner && stopped() {
             bail!("{STOPPED}: this merge waits until the owner starts again");
         }
         let repo = Path::new(&job.repo);
-        if let Some(why) = checkout_busy(repo) {
-            bail!("{MERGE_WAIT}: {why}");
-        }
         let wt = Path::new(&worktree);
         if git_task_text(wt, repo, &["status", "--porcelain"]).is_none_or(|s| !s.is_empty()) {
             bail!("the agent left uncommitted changes in its worktree (or its status could not be read); send it back and ask it to commit");
@@ -1104,6 +1107,16 @@ impl Jobs {
                 bail!("the branch is not the commit the verifier passed ({} now, {} verified): the worker changed it after the verdict", &sha[..sha.len().min(10)], &verified[..verified.len().min(10)]);
             }
         }
+        // Above local the merge point is GitHub: a push never touches the owner's checkout, and an unreadable ship
+        // state never falls back to a local merge.
+        match crate::release::shipping(&job.repo) {
+            Err(e) => bail!("{MERGE_WAIT}: the ship state cannot be read: {e:#}"),
+            Ok(Some(_)) => return crate::release::ship(self, &job, &sha, owner, force, known_red),
+            Ok(None) => {}
+        }
+        if let Some(why) = checkout_busy(repo) {
+            bail!("{MERGE_WAIT}: {why}");
+        }
         let target = crate::store::git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
         // Forge died between `git merge` and recording it: record it now instead of judging (and rejecting) it again.
         if merged_into_head(repo, &sha) {
@@ -1117,7 +1130,7 @@ impl Jobs {
             bail!("{branch} has no commits that {target} does not already have");
         }
         if !force {
-            verify_and_gate(&job, &sha, known_red)?;
+            verify_and_gate(&job, &sha, known_red, "HEAD")?;
         }
         // Held for seconds, through `git merge`: forge's own writes into the checkout never land in the middle of it.
         let checkout = checkout_lock(repo);
@@ -1127,15 +1140,8 @@ impl Jobs {
             bail!("{MERGE_WAIT}: {why}");
         }
         let subject = crate::store::git(repo, &["log", "-1", "--format=%s", &sha]).filter(|s| !s.is_empty()).unwrap_or_else(|| job.title.clone());
-        // A file the task adds must never replace the owner's git-ignored file at that path (a local database,
-        // .env.local): git's merge overwrites ignored files, and its --no-overwrite-ignore does nothing under ort (git
-        // 2.56). Untracked, not ignored files git refuses by itself.
-        let added = std::process::Command::new("git").args(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", &sha]).current_dir(repo).output()?;
-        if !added.status.success() {
-            bail!("could not list the files {branch} adds: {}", String::from_utf8_lossy(&added.stderr).trim());
-        }
-        let added = String::from_utf8_lossy(&added.stdout).into_owned();
-        let clash: Vec<&str> = added.split('\0').filter(|p| !p.is_empty() && repo.join(p).symlink_metadata().is_ok()).collect();
+        // A file the task adds must never replace the owner's git-ignored file at that path.
+        let clash = ignored_clashes(repo, "HEAD", &sha).map_err(|e| anyhow!("could not list the files {branch} adds: {e:#}"))?;
         if !clash.is_empty() {
             bail!("merging {branch} into {target} failed, nothing changed: the task commits {}, where the owner's checkout already has a file git ignores (kept as it is); the task must not commit it", clash.join(", "));
         }
@@ -1208,9 +1214,10 @@ pub type Cli<'a> = &'a dyn Fn(&[&str], &[(&str, &str)]) -> std::io::Result<std::
 /// Forge's own checkout of `sha` (D9, and the main checks and proofs of plumbing.rs): memory admission and the
 /// browser-check lock test (busy is a MERGE_WAIT error, never a wait), a detached worktree under `~/.forge/merge/`
 /// filled from the owner's checkout, `prepare`, then `run` with a fenced forge CLI. The bool: forge's cgroup counted an
-/// OOM kill meanwhile (reported whether `run` succeeded or not).
+/// OOM kill meanwhile (reported whether `run` succeeded or not). `base`: the ref the change is compared with
+/// (FORGE_BASE is its merge base with `sha`): HEAD at level local, GitHub's accepted base above it.
 #[allow(clippy::too_many_arguments)]
-pub fn forge_checkout<T>(repo: &Path, label: &str, sha: &str, kind: &str, heavy: bool, known_red: &[String], prepare: impl FnOnce(&Path) -> Result<()>, run: impl FnOnce(Cli) -> Result<T>) -> (Result<T>, bool) {
+pub fn forge_checkout<T>(repo: &Path, label: &str, sha: &str, base: &str, kind: &str, heavy: bool, known_red: &[String], prepare: impl FnOnce(&Path) -> Result<()>, run: impl FnOnce(Cli) -> Result<T>) -> (Result<T>, bool) {
     if let Some(why) = memory_wait(&meminfo(), &app_settings(), heavy, cgroup_memory()) {
         return (Err(anyhow!("{MERGE_WAIT}: {why}")), false);
     }
@@ -1223,11 +1230,12 @@ pub fn forge_checkout<T>(repo: &Path, label: &str, sha: &str, kind: &str, heavy:
         Err(e) => return (Err(e), false),
     }
     let before = forge_oom_count();
-    let result = in_checkout(repo, &merge_dir(repo, label), sha, kind, known_red, prepare, run);
+    let result = in_checkout(repo, &merge_dir(repo, label), sha, base, kind, known_red, prepare, run);
     (result, forge_oom_count().zip(before).is_some_and(|(after, before)| after > before))
 }
 
-fn in_checkout<T>(repo: &Path, dir: &Path, sha: &str, kind: &str, known_red: &[String], prepare: impl FnOnce(&Path) -> Result<()>, run: impl FnOnce(Cli) -> Result<T>) -> Result<T> {
+#[allow(clippy::too_many_arguments)]
+fn in_checkout<T>(repo: &Path, dir: &Path, sha: &str, base: &str, kind: &str, known_red: &[String], prepare: impl FnOnce(&Path) -> Result<()>, run: impl FnOnce(Cli) -> Result<T>) -> Result<T> {
     // A verify from before a forge restart (its CLI outlives forge) must not keep running beside this one.
     stop_processes_in(dir);
     let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(dir).current_dir(repo).output();
@@ -1242,7 +1250,7 @@ fn in_checkout<T>(repo: &Path, dir: &Path, sha: &str, kind: &str, known_red: &[S
     let result = (|| -> Result<T> {
         fill_checkout(repo, dir, &ws, &|_| {})?;
         prepare(dir)?;
-        let merge_base = crate::store::git(repo, &["merge-base", "HEAD", sha]).unwrap_or_else(|| sha.to_string());
+        let merge_base = crate::store::git(repo, &["merge-base", base, sha]).unwrap_or_else(|| sha.to_string());
         let mut env = agent_env_for(&repo_s, &ws, kind);
         env.retain(|(k, _)| k != "FORGE_RUNS_ROOT" && k != "FORGE_BASE");
         env.extend([("FORGE_RUNS_ROOT".to_string(), repo_s.clone()), ("FORGE_BASE".into(), merge_base), ("FORGE_TASK_CHECKOUT".into(), "1".into())]);
@@ -1272,8 +1280,8 @@ pub fn last_line(out: &std::process::Output) -> Option<String> {
 
 /// Forge's own verification of `sha` (D9): `forge verify --changed --json` recorded in the repository's runs, then
 /// `forge gate --merge`, in forge's checkout. Failures on `known_red` units (a fixer's own) are ignored.
-fn verify_and_gate(job: &Job, sha: &str, known_red: &[String]) -> Result<()> {
-    let (result, grew) = forge_checkout(Path::new(&job.repo), &job.id, sha, &job.kind, false, known_red, |_| Ok(()), |cli| {
+pub(crate) fn verify_and_gate(job: &Job, sha: &str, known_red: &[String], base: &str) -> Result<()> {
+    let (result, grew) = forge_checkout(Path::new(&job.repo), &job.id, sha, base, &job.kind, false, known_red, |_| Ok(()), |cli| {
         let verify = cli(&["verify", "--changed", "--json"], &[])?;
         // 75: no room for the browser part after all (an agent took the lock meanwhile, or memory ran short).
         if verify.status.code() == Some(75) {
@@ -1624,12 +1632,18 @@ pub fn plan_worktree(repo: &str, id: &str, title: &str) -> Result<Workspace> {
     let digits = id.split('-').next().unwrap_or(id);
     let short = &digits[digits.len().saturating_sub(6)..];
     let path = forge_home().join("worktrees").join(&name).join(id);
-    let base_branch = crate::store::git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).ok_or_else(|| anyhow!("{repo} is not a git repository"))?;
+    let mut base_branch = crate::store::git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).ok_or_else(|| anyhow!("{repo} is not a git repository"))?;
+    let mut base = crate::store::git(root, &["rev-parse", "HEAD"]);
+    // Above local, work starts from the GitHub version forge accepted, never from the owner's main.
+    if let Some(f) = crate::release::shipping(repo)? {
+        base = Some(crate::release::followed(repo)?.ok_or_else(|| anyhow!("{}", crate::release::NO_FOLLOWED))?);
+        base_branch = f.policy.base;
+    }
     Ok(Workspace {
         cwd: path.to_string_lossy().into_owned(),
         worktree: Some(path.to_string_lossy().into_owned()),
         branch: Some(format!("forge/{short}-{}", slug(title))),
-        base: crate::store::git(root, &["rev-parse", "HEAD"]),
+        base,
         base_branch: Some(base_branch),
         port: Some(free_port()?),
     })
@@ -1658,6 +1672,13 @@ pub fn create_worktree(repo: &str, ws: &Workspace, log: impl Fn(String)) -> Resu
     let pinned = std::process::Command::new("git").args(["update-ref", &format!("refs/forge/bases/{job}"), &start]).current_dir(root).output()?;
     if !pinned.status.success() {
         bail!("could not pin the task's base: {}", String::from_utf8_lossy(&pinned.stderr).trim());
+    }
+    // Above local the clone's origin/<base> is GitHub's accepted version from the start, not the owner's main.
+    if let (Some(_), Some(base)) = (crate::release::shipping(repo)?, ws.base_branch.as_deref()) {
+        let out = std::process::Command::new("git").args(["-c", "core.hooksPath=/dev/null", "update-ref", &format!("refs/remotes/origin/{base}"), &start]).current_dir(&wt).output()?;
+        if !out.status.success() {
+            bail!("could not point the clone's origin/{base} at GitHub's version: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
     }
     fill_checkout(root, &wt, ws, &log)
 }
@@ -1852,7 +1873,7 @@ pub(crate) fn checkout_lock(repo: &Path) -> Arc<Mutex<()>> {
 
 /// The ref a run's commit was fetched to; a later run in the same clone has its own (remove_worktree drops only the
 /// clone's first run's).
-fn drop_task_ref(repo: &Path, job: &str) {
+pub(crate) fn drop_task_ref(repo: &Path, job: &str) {
     let _ = std::process::Command::new("git").args(["update-ref", "-d", &format!("refs/forge/tasks/{job}")]).current_dir(repo).output();
 }
 
@@ -1888,11 +1909,13 @@ fn fetch_head(repo: &Path, clone: &Path, reference: &str) -> Result<String> {
     crate::store::git(repo, &["rev-parse", reference]).ok_or_else(|| anyhow!("the task's branch has no commit"))
 }
 
+/// Git options for forge's own git in the main repository: nothing its config could name runs (fsmonitor, hooks, a
+/// remote's upload-pack, other transports, submodules, auto maintenance), in case that config was ever poisoned.
+pub(crate) const SAFE_GIT: &[&str] = &["core.fsmonitor=false", "core.hooksPath=/dev/null", "protocol.allow=never", "fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0", "core.alternateRefsCommand="];
+
 fn fetch_refs(repo: &Path, clone: &Path, refspecs: &[String]) -> Result<()> {
-    // Unfenced in the main repository: nothing its config could name runs (fsmonitor, hooks, a remote's upload-pack,
-    // other transports, submodules, auto maintenance), in case that config was ever poisoned.
-    let safe = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "protocol.allow=never", "protocol.file.allow=always", "fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0", "core.alternateRefsCommand="];
-    let out = std::process::Command::new("git").args(safe.iter().flat_map(|c| ["-c", c])).args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack=git-upload-pack"]).arg(clone).args(refspecs).current_dir(repo).output()?;
+    // Unfenced in the main repository, from a local clone.
+    let out = std::process::Command::new("git").args(SAFE_GIT.iter().chain(&["protocol.file.allow=always"]).flat_map(|c| ["-c", c])).args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack=git-upload-pack"]).arg(clone).args(refspecs).current_dir(repo).output()?;
     if !out.status.success() {
         bail!("could not read the task's branch: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -1901,7 +1924,7 @@ fn fetch_refs(repo: &Path, clone: &Path, refspecs: &[String]) -> Result<()> {
 
 /// Why the owner's main checkout cannot take a merge now: it would land on no branch, or a failed merge's abort
 /// could undo the owner's own work. None when it is clean and on a branch.
-fn checkout_busy(repo: &Path) -> Option<String> {
+pub(crate) fn checkout_busy(repo: &Path) -> Option<String> {
     let name = repo.display();
     let Some(git_dir) = crate::store::git(repo, &["rev-parse", "--absolute-git-dir"]) else { return Some(format!("forge could not read the git state of {name}")) };
     if let Some(op) = crate::store::git_busy(Path::new(&git_dir)) {
@@ -1914,6 +1937,17 @@ fn checkout_busy(repo: &Path) -> Option<String> {
         return Some(format!("{name} has uncommitted changes; commit or stash them, and forge merges when the checkout is clean"));
     }
     None
+}
+
+/// Files `to` adds over `from` at a path where the owner's checkout already has something (a git-ignored local
+/// database, .env.local): moving the checkout there would overwrite it (git's --no-overwrite-ignore does nothing under
+/// ort, git 2.56). Untracked, not ignored files git refuses by itself.
+pub(crate) fn ignored_clashes(repo: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    let added = std::process::Command::new("git").args(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", from, to]).current_dir(repo).output()?;
+    if !added.status.success() {
+        bail!("{}", String::from_utf8_lossy(&added.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&added.stdout).split('\0').filter(|p| !p.is_empty() && repo.join(p).symlink_metadata().is_ok()).map(String::from).collect())
 }
 
 pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: bool) {
@@ -2210,8 +2244,64 @@ impl Jobs {
     }
 }
 
+/// Git repositories and task clones for tests (here and in release.rs).
+#[cfg(test)]
+pub(crate) mod test_repo {
+    use super::*;
+
+    pub(crate) fn git_in(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(ok.status.success(), "git {args:?}: {}{}", String::from_utf8_lossy(&ok.stdout), String::from_utf8_lossy(&ok.stderr));
+    }
+
+    /// A new repository on branch main with a committer set.
+    pub(crate) fn init_main(root: &Path) {
+        git_in(root, &["init", "-q", "-b", "main"]);
+        git_in(root, &["config", "user.email", "t@t"]);
+        git_in(root, &["config", "user.name", "t"]);
+    }
+
+    /// `git commit args` as a test committer.
+    pub(crate) fn commit(dir: &Path, args: &[&str]) {
+        git_in(dir, &[&["-c", "user.email=t@t", "-c", "user.name=t", "commit"], args].concat());
+    }
+
+    /// A task clone of `repo` (job id `job`) that committed `files`, recorded as a finished job.
+    pub(crate) fn task_clone(jobs: &Jobs, repo: &str, job: &str, title: &str, files: &[(&str, &str)]) -> (Workspace, String) {
+        let ws = plan_worktree(repo, job, title).unwrap();
+        create_worktree(repo, &ws, |_| {}).unwrap();
+        let wt = PathBuf::from(ws.worktree.clone().unwrap());
+        for (file, text) in files {
+            let path = wt.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        git_in(&wt, &["add", "-A"]);
+        commit(&wt, &["-qm", title]);
+        let id = jobs.insert(job.into(), repo, "agent", title, None, None, &ws);
+        jobs.update(&id, |j| j.status = Status::Ok);
+        (ws, id)
+    }
+
+    /// A repository with one commit and a task clone that committed `work.txt`.
+    pub(crate) fn repo_with_task(job: &str) -> (tempfile::TempDir, String, Workspace, Jobs, String) {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        init_main(root);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-qm", "init"]);
+        let repo_s = root.to_string_lossy().into_owned();
+        let jobs = Jobs::default();
+        let (ws, id) = task_clone(&jobs, &repo_s, job, "Task work", &[("work.txt", "work\n")]);
+        jobs.update(&id, |j| j.status = Status::Running);
+        (repo, repo_s, ws, jobs, id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_repo::*;
     use super::*;
 
     #[test]
@@ -2280,23 +2370,6 @@ mod tests {
         let own = [("PATH", "/usr/bin"), ("HOME", "/home/o"), ("FORGE_HOME", "/home/o/.forge"), ("GH_TOKEN", "x"), ("AWS_SECRET_ACCESS_KEY", "x"), ("FAKE_OWNER_CREDENTIAL", "x"), ("DATABASE_URL", "postgres://u:p@h/db"), ("SSH_AUTH_SOCK", "/run/x")];
         let kept: Vec<String> = merge_cli_env(own.iter().map(|(k, v)| (k.to_string(), v.to_string()))).into_iter().map(|(k, _)| k).collect();
         assert_eq!(kept, ["PATH", "HOME", "FORGE_HOME"]);
-    }
-
-    fn git_in(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
-        assert!(ok.status.success(), "git {args:?}: {}{}", String::from_utf8_lossy(&ok.stdout), String::from_utf8_lossy(&ok.stderr));
-    }
-
-    /// A new repository on branch main with a committer set.
-    fn init_main(root: &Path) {
-        git_in(root, &["init", "-q", "-b", "main"]);
-        git_in(root, &["config", "user.email", "t@t"]);
-        git_in(root, &["config", "user.name", "t"]);
-    }
-
-    /// `git commit args` as a test committer.
-    fn commit(dir: &Path, args: &[&str]) {
-        git_in(dir, &[&["-c", "user.email=t@t", "-c", "user.name=t", "commit"], args].concat());
     }
 
     #[test]
@@ -3104,26 +3177,6 @@ mod tests {
         assert!(!Path::new(ws2.worktree.as_deref().unwrap()).exists());
         let branches = String::from_utf8(std::process::Command::new("git").args(["branch"]).current_dir(root).output().unwrap().stdout).unwrap();
         assert!(!branches.contains("forge/"), "{branches}");
-    }
-
-    /// A repository with one commit and a task clone that committed `work.txt`.
-    fn repo_with_task(job: &str) -> (tempfile::TempDir, String, Workspace, Jobs, String) {
-        let repo = tempfile::tempdir().unwrap();
-        let root = repo.path();
-        init_main(root);
-        std::fs::write(root.join("a.txt"), "one\n").unwrap();
-        git_in(root, &["add", "-A"]);
-        git_in(root, &["commit", "-qm", "init"]);
-        let repo_s = root.to_string_lossy().into_owned();
-        let ws = plan_worktree(&repo_s, job, "Task work").unwrap();
-        create_worktree(&repo_s, &ws, |_| {}).unwrap();
-        let wt = PathBuf::from(ws.worktree.clone().unwrap());
-        std::fs::write(wt.join("work.txt"), "work\n").unwrap();
-        git_in(&wt, &["add", "-A"]);
-        commit(&wt, &["-qm", "work"]);
-        let jobs = Jobs::default();
-        let id = jobs.insert(job.into(), &repo_s, "agent", "Task work", None, None, &ws);
-        (repo, repo_s, ws, jobs, id)
     }
 
     #[test]

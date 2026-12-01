@@ -5,6 +5,7 @@ mod keys;
 mod mine;
 mod orchestrator;
 mod plumbing;
+mod release;
 mod runtime;
 mod sandbox;
 mod sched;
@@ -105,8 +106,12 @@ async fn list_repos_api(State(jobs): State<SharedJobs>) -> ApiResult {
             let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let today = jobs.spent_since(r, jobs::day_start());
             let spend = json!({ "today": today, "week": jobs.spent_since(r, jobs::day_start() - 6 * 86_400), "dailyLimit": settings["dailyRepoUsd"], "taskLimit": settings["maxTaskUsd"] });
-            let team = team::load(r).map(|t| json!({ "running": t.running, "done": t.done, "decisions": t.decisions.iter().filter(|d| d.answer.is_none()).count(), "blocked": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Blocked && !x.awaiting_lead).count(), "review": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Review).count(), "pausedReason": t.paused_reason, "keys": t.keys.iter().filter(|k| !keys::is_set(&PathBuf::from(r).join(&k.file), &k.name)).count() }));
-            json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)), "spend": spend, "team": team })
+            let team = team::load(r).map(|t| json!({ "running": t.running, "done": t.done, "decisions": t.decisions.iter().filter(|d| d.answer.is_none()).count(), "blocked": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Blocked && !x.awaiting_lead).count(), "review": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Review && x.pr.is_none()).count(), "pausedReason": t.paused_reason, "keys": t.keys.iter().filter(|k| !keys::is_set(&PathBuf::from(r).join(&k.file), &k.name)).count() }));
+            let ship = match release::load(r) {
+                Ok(f) => json!({ "level": f.policy.level, "held": f.held, "slug": crate::store::git(&root, &["remote", "get-url", "origin"]).and_then(|u| company::github_slug(&u)) }),
+                Err(_) => json!({ "level": "local", "held": "the ship state cannot be read", "slug": null }),
+            };
+            json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)), "spend": spend, "team": team, "ship": ship })
         })
         .collect();
     Ok(Json(json!(repos)))
@@ -848,8 +853,17 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
     Ok(tokio::task::spawn_blocking(f).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??)
 }
 
+/// Above local, owner-owned files other than forge.json and features.json come from GitHub (one source per setting).
+fn from_github(root: &str) -> anyhow::Result<()> {
+    if !matches!(release::shipping(root), Ok(None)) {
+        anyhow::bail!("{}", release::SETTINGS_REFUSAL);
+    }
+    Ok(())
+}
+
 async fn put_rule(UrlPath(id): UrlPath<usize>, Json(t): Json<Toggle>) -> ApiResult {
     let root = repo(id)?;
+    from_github(&root_str(&root))?;
     let r = root.clone();
     blocking(move || set_rule(&r, t.name.as_deref().unwrap_or(""), t.on)).await?;
     Ok(Json(rules(&root)?))
@@ -857,9 +871,95 @@ async fn put_rule(UrlPath(id): UrlPath<usize>, Json(t): Json<Toggle>) -> ApiResu
 
 async fn put_gate(UrlPath(id): UrlPath<usize>, Json(t): Json<Toggle>) -> ApiResult {
     let root = repo(id)?;
+    from_github(&root_str(&root))?;
     let r = root.clone();
     blocking(move || set_gate(&r, t.on)).await?;
     Ok(Json(rules(&root)?))
+}
+
+fn ship_owner_only(caller: &AgentCaller) -> Result<(), ApiError> {
+    if caller.is_some() { Err(agent_refused("only the owner changes how a project ships")) } else { Ok(()) }
+}
+
+/// The Release tab's state: the policy, notices, forge's refs, PRs (open first), the last 50 log steps.
+fn ship_state(r: &str) -> anyhow::Result<Value> {
+    let f = release::load(r)?;
+    let base = f.policy.base.clone();
+    let rev = |x: &str| crate::store::git(Path::new(r), &["rev-parse", "-q", "--verify", x]);
+    let followed = rev(&format!("refs/forge/github/{base}"));
+    let live = |p: &&release::Pr| p.state == "open" || p.state == "merged_on_github";
+    let mut prs: Vec<&release::Pr> = f.prs.iter().filter(live).collect();
+    prs.extend(f.prs.iter().filter(|p| !live(p)).rev().take(20));
+    let local_forge = followed.as_ref().map(|fo| release::local_only(r, fo, &base).0).unwrap_or(0);
+    Ok(json!({
+        "policy": f.policy,
+        "held": f.held,
+        "waiting": f.waiting,
+        "followed": followed,
+        "fetched": rev(&format!("refs/forge/github-fetched/{base}")),
+        "slug": crate::store::git(Path::new(r), &["remote", "get-url", "origin"]).and_then(|u| company::github_slug(&u)),
+        "localForgeCommits": local_forge,
+        "prs": prs,
+        "waitingMerged": f.prs.iter().filter(|p| p.state == "merged_on_github").count(),
+        "acceptPreview": release::accept_preview(r),
+        "log": f.log.iter().rev().take(50).collect::<Vec<_>>(),
+        "started": *release::STARTED,
+    }))
+}
+
+async fn get_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiResult {
+    ship_owner_only(&caller)?;
+    let r = root_str(&repo(id)?);
+    Ok(Json(blocking(move || ship_state(&r)).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShipPut {
+    policy: release::Ship,
+    #[serde(default)]
+    confirm_create: bool,
+}
+
+async fn put_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body): Json<ShipPut>) -> ApiResult {
+    ship_owner_only(&caller)?;
+    let r = root_str(&repo(id)?);
+    Ok(Json(blocking(move || {
+        release::set_policy(&r, body.policy, body.confirm_create)?;
+        ship_state(&r)
+    })
+    .await?))
+}
+
+#[derive(Deserialize)]
+struct ShipCheck {
+    policy: release::Ship,
+}
+
+async fn check_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body): Json<ShipCheck>) -> ApiResult {
+    ship_owner_only(&caller)?;
+    let r = root_str(&repo(id)?);
+    Ok(Json(blocking(move || Ok(serde_json::to_value(release::raise_check(&r, &body.policy))?)).await?))
+}
+
+async fn resume_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiResult {
+    ship_owner_only(&caller)?;
+    let r = root_str(&repo(id)?);
+    Ok(Json(blocking(move || {
+        release::resume(&r)?;
+        ship_state(&r)
+    })
+    .await?))
+}
+
+async fn accept_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>) -> ApiResult {
+    ship_owner_only(&caller)?;
+    let r = root_str(&repo(id)?);
+    Ok(Json(blocking(move || {
+        release::accept_github(&r)?;
+        ship_state(&r)
+    })
+    .await?))
 }
 
 async fn get_method(UrlPath(id): UrlPath<usize>) -> ApiResult {
@@ -985,6 +1085,7 @@ const INIT_FILES: &[&str] = &["forge.json", "features.json", "AGENTS.md", "CLAUD
 /// Every `init` job: the files among INIT_FILES that are tracked and clean now are committed as forge if the job ends
 /// well (OD3), so "Update forge setup" never leaves the owner's checkout dirty.
 fn start_init(jobs: &SharedJobs, root: &str, title: &str, args: Vec<String>) -> anyhow::Result<String> {
+    from_github(root)?;
     let commit_after: Vec<String> = INIT_FILES.iter().filter(|f| tracked_clean(Path::new(root), f)).map(|f| f.to_string()).collect();
     let (prog, mut cli) = forge_cli();
     cli.extend(args);
@@ -2149,6 +2250,10 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/debt", get(get_debt))
         .route("/api/repos/{id}/method", get(get_method).put(put_method))
         .route("/api/repos/{id}/preset", post(apply_preset))
+        .route("/api/repos/{id}/ship", get(get_ship).put(put_ship))
+        .route("/api/repos/{id}/ship/check", post(check_ship))
+        .route("/api/repos/{id}/ship/resume", post(resume_ship))
+        .route("/api/repos/{id}/ship/accept", post(accept_ship))
         .route("/api/presets", get(list_presets))
         .route("/api/repos/{id}/git", get(diff_api))
         .route("/api/repos/{id}/jobs", post(start_job))
@@ -2273,6 +2378,7 @@ async fn main() -> anyhow::Result<()> {
     recover_proposals(&jobs).await;
     tools::serve(jobs.clone()).await?;
     sched::spawn_loop(jobs.clone());
+    let _ = *release::STARTED;
     team::spawn_loop(jobs.clone());
     orchestrator::spawn_loop(jobs.clone());
     axum::serve(listener, router(jobs).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;

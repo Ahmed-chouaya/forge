@@ -130,6 +130,10 @@ pub struct Task {
     /// Planned from outside text (an intake run): its source, such as "GitHub issues #12 #13".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside: Option<String>,
+    /// Above level local: the task's pull request is open on GitHub (status Review); it counts as done only when
+    /// GitHub reports it merged and forge accepted that version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<u64>,
 }
 
 /// Outside text waiting for a one-off lead run to plan from it (never stored in the chat, reports or brief).
@@ -986,8 +990,8 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
             (Box::new(move |_| format!("{text}{extra}")), format!("{}: {}", t.id, t.title))
         }
         (Some(p), Some(fb)) => {
-            let base = base_ref(p);
-            let msg = format!("Your work on {} was not accepted:\n\n{fb}\n\nFix it in this worktree. If {base} moved on or the merge conflicted, run `git fetch origin && git merge {base}` and resolve the conflicts. Then run forge check and forge verify --changed again, commit on your branch, and end with a short summary.", t.id);
+            let (base, update) = (base_ref(p), update_cmd(&team.repo, &base_ref(p)));
+            let msg = format!("Your work on {} was not accepted:\n\n{fb}\n\nFix it in this worktree. If {base} moved on or the merge conflicted, run `{update}` and resolve the conflicts. Then run forge check and forge verify --changed again, commit on your branch, and end with a short summary.", t.id);
             (Box::new(move |_| msg), format!("{} attempt {}: {}", t.id, t.attempts + 1, t.title))
         }
         _ => {
@@ -1250,19 +1254,33 @@ fn base_ref(w: &Job) -> String {
 }
 
 /// Fetches the main repository's base branch into a worker's clone (fenced: the clone's config is the agent's).
+/// Above local the source is GitHub's accepted version (`followed`); an error there means "verify as it is", which
+/// stays safe because the ship step resolves it again and refuses.
 fn refresh_base(w: &Job) -> Option<String> {
     let (wt, base) = (w.worktree.as_deref()?, w.base_branch.as_deref()?);
-    let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+    let head = crate::release::trusted_base(&w.repo, &format!("refs/heads/{base}")).ok()?;
+    let refspec = format!("+{head}:refs/remotes/origin/{base}");
     if !crate::jobs::legacy_worktree(Path::new(&w.repo), Path::new(wt)) {
         crate::jobs::git_task_text(Path::new(wt), Path::new(&w.repo), &["fetch", "--quiet", "--no-tags", &w.repo, &refspec])?;
         // The clone now borrows the newer base's objects too: move its pin forward, never back past what it has.
-        let (repo, pin, head) = (Path::new(&w.repo), format!("refs/forge/bases/{}", Path::new(wt).file_name()?.to_string_lossy()), format!("refs/heads/{base}"));
+        let (repo, pin) = (Path::new(&w.repo), format!("refs/forge/bases/{}", Path::new(wt).file_name()?.to_string_lossy()));
         let forward = crate::store::git(repo, &["rev-parse", "-q", "--verify", &pin]).is_none() || crate::store::git(repo, &["merge-base", "--is-ancestor", &pin, &head]).is_some();
         if forward {
             let _ = crate::store::git(repo, &["update-ref", &pin, &head]);
         }
     }
     Some(base_ref(w))
+}
+
+/// How a worker brings its branch up to date. In a clone, `origin` is the owner's checkout: above local a fetch from
+/// it would bring the owner's main in, so forge refreshes `base` itself and the worker only merges it.
+fn update_cmd(repo: &str, base: &str) -> String {
+    if matches!(crate::release::shipping(repo), Ok(None)) { format!("git fetch origin && git merge {base}") } else { format!("git merge {base}") }
+}
+
+/// The PR number at the start of `text` ("12: https://…").
+fn pr_of(text: &str) -> Option<u64> {
+    text.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok())
 }
 
 /// Merges the base branch into a finished worker's branch, so the verifier judges (and forge later merges) the work
@@ -1739,7 +1757,8 @@ fn doctor(jobs: &SharedJobs, team: &mut Team) {
     let owners_task = |w: &String| team.tasks.iter().any(|x| &x.id == w && x.status == TaskStatus::Blocked && x.note.as_deref().is_some_and(|n| n.starts_with(OD5_MARK)));
     // A held task that waits for nothing is moving (its release check is queued); one that waits for the owner's
     // setup-fix decision (OD5) is the owner's, not a deadlock for the lead.
-    let releasing = todo.iter().any(|t| (!t.held.is_empty() && team.waits_for(t).is_empty()) || team.waits_for(t).iter().any(owners_task));
+    let open_pr = |w: &String| team.tasks.iter().any(|x| &x.id == w && x.pr.is_some());
+    let releasing = todo.iter().any(|t| (!t.held.is_empty() && team.waits_for(t).is_empty()) || team.waits_for(t).iter().any(|w| owners_task(w) || open_pr(w)));
     let mut owner_waits: Vec<(String, String)> = vec![];
     if nothing_running && team.ready().is_empty() && !todo.is_empty() && !releasing {
         let list = todo.iter().map(|t| format!("{} waits for {}", t.id, team.waits_for(t).join(", "))).collect::<Vec<_>>().join("; ");
@@ -1756,7 +1775,7 @@ fn doctor(jobs: &SharedJobs, team: &mut Team) {
         if !owners.is_empty() {
             owner_waits.push((format!("waiting: {} waits for the owner's decision on {} ({})", t.id, owners.join(", "), t.id), t.id.clone()));
         }
-        let progressing = waits.iter().any(|w| team.tasks.iter().any(|x| &x.id == w && matches!(x.status, TaskStatus::Working | TaskStatus::Verifying | TaskStatus::Merging)));
+        let progressing = waits.iter().any(|w| team.tasks.iter().any(|x| &x.id == w && (x.pr.is_some() || matches!(x.status, TaskStatus::Working | TaskStatus::Verifying | TaskStatus::Merging))));
         if now - t.created > 3 * 3600 && t.jobs.is_empty() && !progressing {
             found.push((format!("old-{}", t.id), format!("{} was planned {} hours ago and has never started ({}); check its dependencies and priority", t.id, (now - t.created) / 3600, if waits.is_empty() { "it is ready but has had no free slot".to_string() } else { format!("it waits for {}", waits.join(", ")) })));
         }
@@ -1997,6 +2016,23 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Work> {
             }
             TaskStatus::Review => {
                 let review = t.worker_job.as_deref().and_then(|j| jobs.job(j)).and_then(|j| j.review);
+                // An open PR changes only through release::poll_prs (pr_landed, pr_closed), or the owner's Discard.
+                if t.pr.is_some() {
+                    if review.as_deref() == Some("discarded") {
+                        let task = team.task_mut(&tid).unwrap();
+                        task.status = TaskStatus::Cancelled;
+                        task.pr = None;
+                    }
+                    continue;
+                }
+                // The owner's Ship it opened the PR from the run page.
+                if let Some(n) = review.as_deref().and_then(|r| r.strip_prefix("pr #")).and_then(|n| n.parse::<u64>().ok()) {
+                    let task = team.task_mut(&tid).unwrap();
+                    task.pr = Some(n);
+                    task.note = Some(format!("Pull request #{n} open"));
+                    team.event(format!("{tid} sent to GitHub: pull request #{n}"), None);
+                    continue;
+                }
                 match review.as_deref() {
                     Some(r) if r.starts_with("merged") => {
                         let task = team.task_mut(&tid).unwrap();
@@ -2061,7 +2097,8 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Work> {
         slots -= 1;
     }
     // Held and pending tasks are work in progress: the lead is not called for an idle board and the team never stops.
-    let idle = !team.active() && team.ready().is_empty() && !team.tasks.iter().any(|t| !t.held.is_empty() || t.pending.is_some());
+    // So are open pull requests: they land when someone merges them on GitHub.
+    let idle = !team.active() && team.ready().is_empty() && !team.tasks.iter().any(|t| !t.held.is_empty() || t.pending.is_some() || t.pr.is_some());
     let replan_due = team.replan && team.replan_after.is_none_or(|t| now_secs() >= t);
     // Nothing to build and the lead already said so: the team waits for the owner's open decisions instead of
     // calling the lead again (and pausing with a misleading reason).
@@ -2177,6 +2214,7 @@ fn checks_passed(team: &mut Team, tid: &str, merges: &mut Vec<Work>) {
         merges.push(Work::Merge { task: tid.to_string(), job });
     } else {
         task.status = TaskStatus::Review;
+        task.note = None;
         team.event(format!("{tid} passed its checks and waits for the owner's review"), None);
     }
 }
@@ -2248,9 +2286,11 @@ fn step_round(jobs: &SharedJobs, team: &mut Team, tid: &str, merges: &mut Vec<Wo
         // The diff runs in the main repository (the owner's config), never in the worker's checkout (its config is the
         // agent's); unverified work is fetched in first. No commit to read: only quotes of files in the checkout count.
         let sha = worker.as_ref().and_then(|w| w.verified_sha.clone().or_else(|| crate::jobs::fetch_task(Path::new(&team.repo), Path::new(&dir), &w.id).ok()));
-        let range = sha.map(|sha| format!("{}...{sha}", worker.as_ref().and_then(|w| w.base_branch.clone()).unwrap_or_else(|| "main".into()))).unwrap_or_default();
+        let base = crate::release::trusted_base(&team.repo, &worker.as_ref().and_then(|w| w.base_branch.clone()).unwrap_or_else(|| "main".into()));
+        let range = sha.zip(base.as_ref().ok()).map(|(sha, base)| format!("{base}...{sha}")).unwrap_or_default();
         let git_dir = PathBuf::from(&team.repo);
-        let kept: Vec<Value> = blocking.iter().filter(|f| crate::temper::quote_kept(Path::new(&dir), &git_dir, &range, f)).cloned().collect();
+        // No trusted base (an unreadable ship state): no finding is kept; the ship step refuses such a task anyway.
+        let kept: Vec<Value> = if base.is_err() { vec![] } else { blocking.iter().filter(|f| crate::temper::quote_kept(Path::new(&dir), &git_dir, &range, f)).cloned().collect() };
         round.found = all.len();
         round.unproven = blocking.len() - kept.len();
         round.minor = minor;
@@ -2396,7 +2436,9 @@ fn prove_work(jobs: &SharedJobs, repo: &str, tid: &str, ops: &dyn Ops) {
     let outcome = candidate_dev(&w).and_then(|candidate| {
         let lock = crate::jobs::merge_lock(Path::new(repo));
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let base = w.base.as_deref().unwrap_or("HEAD");
+        // Above local the clone started from GitHub's version, while the owner's forge.json (with earlier local setup
+        // fixes) lives on local main: compare with that.
+        let base = if matches!(crate::release::shipping(repo), Ok(None)) { w.base.as_deref().unwrap_or("HEAD") } else { "HEAD" };
         let why = match crate::plumbing::read_answer(&job_text(&w)) {
             crate::plumbing::Answer::Changed(why) if !why.trim().is_empty() => why.lines().next().unwrap_or("").chars().take(120).collect::<String>(),
             _ => crate::plumbing::summary_line(&current, &candidate),
@@ -2469,6 +2511,14 @@ fn merge(jobs: &SharedJobs, repo: &str, tid: &str, job: &str, ops: &dyn Ops) {
     let _ = with_team(repo, |team| {
         let Some(task) = team.task_mut(tid) else { return Ok(()) };
         match result {
+            // Above local: the PR is open; the task lands when GitHub reports it merged (release::poll_prs).
+            Ok(msg) if msg.starts_with(crate::release::PR_OPEN) => {
+                let n = pr_of(&msg[crate::release::PR_OPEN.len()..]);
+                task.status = TaskStatus::Review;
+                task.pr = n;
+                task.note = n.map(|n| format!("Pull request #{n} open"));
+                team.event(format!("{tid} sent to GitHub: pull request #{}", n.unwrap_or(0)), Some(job));
+            }
             Ok(msg) => {
                 task.status = TaskStatus::Done;
                 task.finished = Some(now_secs());
@@ -2482,6 +2532,18 @@ fn merge(jobs: &SharedJobs, repo: &str, tid: &str, job: &str, ops: &dyn Ops) {
                 task.status = TaskStatus::Done;
                 task.finished = Some(now_secs());
                 team.event(format!("{tid} merged by the owner"), Some(job));
+            }
+            // Touches the ask list (or planned from outside text): waits for the owner's Ship it, no try spent.
+            Err(e) if format!("{e:#}").starts_with(crate::release::ASK_WAIT) => {
+                let text = format!("{e:#}");
+                task.status = TaskStatus::Review;
+                task.pr = None;
+                task.note = Some(text.clone());
+                note_wait(team, format!("{text} ({tid})"), tid);
+            }
+            Err(e) if format!("{e:#}").starts_with(crate::release::LEAD_STUCK) => {
+                let text = format!("{e:#}");
+                stuck_for_lead(team, tid, text[crate::release::LEAD_STUCK.len()..].trim_start_matches(':').trim().to_string());
             }
             // Held (stopped, or the owner's checkout is busy): the task stays Merging and keeps its try; the next
             // pass queues it again.
@@ -2601,6 +2663,44 @@ fn stuck_for_lead(team: &mut Team, tid: &str, why: String) {
     team.event(format!("{tid} is stuck: {why}. The lead decides what to do with it first."), None);
 }
 
+/// Runs `f` on the task whose worker job is `job`, unless it was cancelled meanwhile.
+fn with_pr_task(repo: &str, job: &str, f: impl FnOnce(&mut Team, &str)) -> Result<()> {
+    with_team(repo, |team| {
+        if let Some(tid) = team.tasks.iter().find(|t| t.worker_job.as_deref() == Some(job) && t.status != TaskStatus::Cancelled).map(|t| t.id.clone()) {
+            f(team, &tid);
+        }
+        Ok(())
+    })
+}
+
+/// GitHub merged the task's PR, but forge has not accepted that version yet (an owner-owned change waits for Accept).
+pub fn pr_merged_waiting(repo: &str, job: &str, n: u64) -> Result<()> {
+    with_pr_task(repo, job, |team, tid| team.task_mut(tid).unwrap().note = Some(format!("Pull request #{n} merged on GitHub; counts once you accept GitHub's newer version")))
+}
+
+/// The task's PR is merged and inside the GitHub version forge follows: the task is done.
+pub fn pr_landed(repo: &str, job: &str, n: u64, note: &str) -> Result<()> {
+    with_pr_task(repo, job, |team, tid| {
+        let task = team.task_mut(tid).unwrap();
+        task.status = TaskStatus::Done;
+        task.finished = Some(now_secs());
+        task.pr = None;
+        task.note = Some(format!("Landed: pull request #{n} merged on GitHub"));
+        let attempt = worker_runs(task);
+        task.verdicts.push(Verdict { at: now_secs(), by: "gate".into(), pass: true, notes: note.to_string(), job: Some(job.to_string()), attempt });
+        team.merged_since_lead += 1;
+        team.event(format!("{tid} landed: {note}"), Some(job));
+    })
+}
+
+/// The task's PR was closed on GitHub without merging: the lead decides (replace, cancel, or leave it to the owner).
+pub fn pr_closed(repo: &str, job: &str, n: u64) -> Result<()> {
+    with_pr_task(repo, job, |team, tid| {
+        team.task_mut(tid).unwrap().pr = None;
+        stuck_for_lead(team, tid, format!("pull request #{n} was closed on GitHub without merging"));
+    })
+}
+
 /// Held: every failed unit is red on main too. No try is spent; the task waits for a setup-fix task.
 fn hold(team: &mut Team, tid: &str, units: Vec<String>, results: &[UnitResult]) {
     let evidence = crate::plumbing::evidence_from(&team.repo, results);
@@ -2704,16 +2804,20 @@ fn accept_worker_run(jobs: &SharedJobs, team: &mut Team, tid: &str, w: &Job) {
             let head = w.worktree.as_deref().and_then(|wt| crate::jobs::fetch_task(Path::new(&team.repo), Path::new(wt), &w.id).ok());
             jobs.set_verified(&w.id, head.clone());
             // Measured in the main repository, under the owner's config, on the exact commit.
-            let tier = head.map(|sha| crate::temper::tier(&team.repo, w.base_branch.as_deref().unwrap_or("main"), &sha));
+            let tier = head.map(|sha| match crate::release::trusted_base(&team.repo, w.base_branch.as_deref().unwrap_or("main")) {
+                Ok(base) => crate::temper::tier(&team.repo, &base, &sha),
+                Err(_) => "full".into(),
+            });
             let task = team.task_mut(tid).unwrap();
             task.status = TaskStatus::Verifying;
             task.tier = tier;
         }
         Err(files) => {
             let base = base_ref(w);
+            let update = update_cmd(&team.repo, &base);
             let task = team.task_mut(tid).unwrap();
             task.status = TaskStatus::Todo;
-            task.feedback = Some(format!("Other work merged into {base} while you worked, and it conflicts with your branch in: {files}. Run `git fetch origin && git merge {base}`, resolve the conflicts keeping both changes, run forge check and forge verify --changed again, and commit. This does not count as a failed try."));
+            task.feedback = Some(format!("Other work merged into {base} while you worked, and it conflicts with your branch in: {files}. Run `{update}`, resolve the conflicts keeping both changes, run forge check and forge verify --changed again, and commit. This does not count as a failed try."));
             team.event(format!("{tid} conflicts with newer work on {base} ({files}); it goes back to its worker before verification"), Some(&w.id));
         }
     }
@@ -2807,6 +2911,7 @@ pub fn spawn_loop(jobs: SharedJobs) {
     tokio::spawn(async move {
         loop {
             crate::plumbing::run_pending(&jobs);
+            crate::release::tick(&jobs);
             for repo in all_running() {
                 step_and_merge(&jobs, &repo);
             }
@@ -4108,5 +4213,80 @@ mod tests {
         assert!(!crate::plumbing::load(&repo).pending_check);
         let t = load(&repo).unwrap();
         assert!(t.tasks.iter().any(|x| x.kind == "plumbing" && x.units.iter().any(|u| u.starts_with("today"))), "red units on a running team get a setup-fix task");
+    }
+
+    /// Above local: what the ship step's answers do to a task.
+    #[test]
+    fn ship_answers_open_a_pr_wait_for_ship_it_or_go_to_the_lead() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, repo, jobs) = plumbing_home();
+        let answers: [Box<dyn Fn(&str, &[String]) -> Result<String>>; 3] = [
+            Box::new(|_, _| Ok("opened pull request #7: https://github.com/o/r/pull/7".into())),
+            Box::new(|_, _| Err(anyhow::anyhow!("waits for your Ship it: touches .github/workflows/ci.yml"))),
+            Box::new(|_, _| Err(anyhow::anyhow!("goes back to the lead: this change carries commits from this machine's main"))),
+        ];
+        let mut out = vec![];
+        for answer in answers {
+            let mut team = plumbing_team(&repo);
+            let mut t = verifying_task("skip");
+            t.status = TaskStatus::Merging;
+            team.tasks = vec![t];
+            save(&team).unwrap();
+            let mut fake = main_fails(&[]);
+            fake.merge = answer;
+            merge(&jobs, &repo, "T1", "1-agent", &fake);
+            out.push(task(&load(&repo).unwrap(), "T1"));
+        }
+        assert_eq!((out[0].status.clone(), out[0].pr, out[0].note.as_deref()), (TaskStatus::Review, Some(7), Some("Pull request #7 open")));
+        assert_eq!((out[1].status.clone(), out[1].pr, out[1].note.as_deref()), (TaskStatus::Review, None, Some("waits for your Ship it: touches .github/workflows/ci.yml")));
+        assert_eq!((out[2].status.clone(), out[2].awaiting_lead, out[2].attempts), (TaskStatus::Blocked, true, 0));
+        assert!(out[2].note.as_deref().unwrap().starts_with("this change carries"));
+        assert!(out.iter().all(|t| t.verdicts.iter().all(|v| v.pass)), "no try spent");
+    }
+
+    /// An open PR is work in progress: dependents wait, the lead is not called for an idle board, no deadlock is
+    /// reported, a restart leaves it, and it changes only when GitHub answers.
+    #[test]
+    fn an_open_pr_holds_its_dependents_without_idling_or_deadlock() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, repo, jobs) = plumbing_home();
+        let mut team = plumbing_team(&repo);
+        team.running = true;
+        team.lead_runs = 1;
+        team.next_task = 1;
+        apply_plan(&mut team, &json!({ "tasks": [{ "key": "a", "title": "Add hello" }, { "key": "b", "title": "Add CI", "deps": ["a"] }] }), "j");
+        let t1 = team.task_mut("T1").unwrap();
+        (t1.status, t1.pr, t1.worker_job, t1.jobs) = (TaskStatus::Review, Some(1), Some("1-agent".into()), vec!["1-agent".into()]);
+        let mut landed = job("1-agent", "agent", "built it", None);
+        landed.review = Some("landed on GitHub (#1)".into());
+        jobs.put(landed.clone());
+        assert!(team.ready().is_empty(), "T2 waits for T1's PR");
+        for _ in 0..4 {
+            step(&jobs, &mut team);
+        }
+        assert!(team.lead_job.is_none() && team.running && team.idle_plans == 0, "{:?}", team.events.iter().map(|e| &e.text).collect::<Vec<_>>());
+        assert!(team.health.is_empty(), "{:?}", team.health);
+        assert_eq!((task(&team, "T1").status, task(&team, "T1").pr), (TaskStatus::Review, Some(1)), "only pr_landed lands it");
+        save(&team).unwrap();
+        recover();
+        assert_eq!(task(&load(&repo).unwrap(), "T1").pr, Some(1));
+        pr_merged_waiting(&repo, "1-agent", 1).unwrap();
+        assert!(task(&load(&repo).unwrap(), "T1").note.unwrap().contains("counts once you accept"));
+        pr_landed(&repo, "1-agent", 1, "pull request #1 merged on GitHub").unwrap();
+        let after = load(&repo).unwrap();
+        assert_eq!((task(&after, "T1").status, task(&after, "T1").pr, after.merged_since_lead), (TaskStatus::Done, None, 1));
+        assert_eq!(after.ready(), ["T2"]);
+        // A landed review never reads as "merged by the owner" on a task without an open PR.
+        let mut plain = plumbing_team(&repo);
+        plain.tasks = vec![Task { id: "T1".into(), status: TaskStatus::Review, worker_job: Some("1-agent".into()), ..Default::default() }];
+        step(&jobs, &mut plain);
+        assert_eq!(task(&plain, "T1").status, TaskStatus::Review);
+        // Closed on GitHub: the lead decides.
+        let mut closed = plumbing_team(&repo);
+        closed.tasks = vec![Task { id: "T1".into(), status: TaskStatus::Review, pr: Some(2), worker_job: Some("1-agent".into()), ..Default::default() }];
+        save(&closed).unwrap();
+        pr_closed(&repo, "1-agent", 2).unwrap();
+        let t = task(&load(&repo).unwrap(), "T1");
+        assert_eq!((t.status, t.pr, t.awaiting_lead), (TaskStatus::Blocked, None, true));
     }
 }

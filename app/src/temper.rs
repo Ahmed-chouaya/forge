@@ -19,6 +19,24 @@ pub fn tier(repo: &str, base: &str, head: &str) -> String {
     }
 }
 
+/// Paths `base...head` changes that match the owner-owned list, the main checkout's `method.protect` and (unless
+/// `owned_only`) `extra`, by the CLI's matcher (one list, one matcher). An error when the CLI cannot answer: callers
+/// treat that as "it touches something".
+pub fn touches(repo: &str, base: &str, head: &str, owned_only: bool, extra: &[String]) -> anyhow::Result<Vec<String>> {
+    let (prog, mut args) = crate::jobs::forge_cli();
+    args.extend(["review-tier".to_string(), "--touches".to_string()]);
+    if owned_only {
+        args.push("--owned-only".into());
+    }
+    args.extend([base.to_string(), head.to_string(), "--".to_string()]);
+    args.extend(extra.iter().cloned());
+    let out = Command::new(prog).args(args).current_dir(repo).output()?;
+    if !out.status.success() {
+        anyhow::bail!("forge review-tier --touches failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
 pub fn lenses(tier: &str) -> &'static [&'static str] {
     if tier == "full" { &["correctness", "tests", "lean"] } else { &["diff"] }
 }

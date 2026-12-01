@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { reviewTier } from "./review-tier.ts";
+import { reviewTier, touchedPaths } from "./review-tier.ts";
 import { installAppBin, serviceUnit } from "./app-install.ts";
 import { totalmem } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -67,6 +67,8 @@ async function main() {
       open: { type: "boolean", default: false },
       install: { type: "boolean", default: false },
       host: { type: "string" },
+      touches: { type: "boolean", default: false },
+      "owned-only": { type: "boolean", default: false },
     },
   });
   const print = (human: string, data: unknown) => console.log(values.json ? JSON.stringify(data, null, 2) : human);
@@ -160,9 +162,9 @@ async function main() {
       return;
     }
     case "review-tier": {
-      const [base, head] = positionals;
-      if (!base || !head) throw new Error("usage: forge review-tier <base> <head>");
-      console.log(reviewTier(repoRoot(), base, head));
+      const [base, head, ...globs] = positionals;
+      if (!base || !head) throw new Error("usage: forge review-tier [--touches [--owned-only]] <base> <head> [glob…]");
+      console.log(values.touches ? JSON.stringify(touchedPaths(repoRoot(), base, head, globs, values["owned-only"])) : reviewTier(repoRoot(), base, head));
       return;
     }
     case "gate": {

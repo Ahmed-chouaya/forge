@@ -32,3 +32,16 @@ export function reviewTier(mainCheckout: string, base: string, head: string): Ti
   const numstat = execFileSync("git", ["-C", mainCheckout, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "--no-renames", "--text", `${base}...${head}`], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return tierOf(numstat, config.method.protect ?? [], config.method.sparks !== false);
 }
+
+/** Changed paths the owner must see before forge pushes them: owner-owned files and the owner's protected paths, plus
+ * `extra` globs (a ship policy's ask list) unless `ownedOnly`. Forge's own run records never count. */
+export function touches(paths: string[], protect: string[], extra: string[], ownedOnly: boolean): string[] {
+  const globs = [...OWNED_BY_OWNER, ...protect, ...(ownedOnly ? [] : extra)];
+  return paths.filter((p) => p && !matchesGlob(p, ".forge/runs/**") && !matchesGlob(p, ".forge/evidence/**") && globs.some((g) => matchesGlob(p, g)));
+}
+
+export function touchedPaths(mainCheckout: string, base: string, head: string, extra: string[], ownedOnly: boolean): string[] {
+  const config = loadConfig(mainCheckout);
+  const names = execFileSync("git", ["-C", mainCheckout, "diff", "--name-only", "--no-renames", `${base}...${head}`], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return touches(names.split("\n"), config.method.protect ?? [], extra, ownedOnly);
+}
