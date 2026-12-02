@@ -97,6 +97,8 @@ test.
 - Agents must not call paid outside services unless the task asks. Agents never push. Only forge's release code
   pushes, after the gate, as far as the repository's ship policy allows (company Phase C2a, built: level Pull
   request pushes only the verified commit to forge's own branch and opens a PR; every project starts at Local).
+  Level Land on main (C2b, built) moves GitHub's base only by a fast-forward to a commit forge checked itself, after
+  green CI on that exact commit (or CI off, or the owner's Ship it on a CI hand-off), never on a protected base.
 - Secrets only through the secret request tool, never in chat or logs.
 - Commit only when asked or as part of finished, tested work on forge's own `main` (local, not pushed).
 
@@ -107,7 +109,8 @@ test.
   phase gets its own EGM design and owner-approved mockups before it is built. Keep UI changes webview-compatible.
   Phase C1 (chief of staff, departments, routines, intake, briefing) is built (`docs/designs/forge-company-c1.md`);
   C2a (Release I, pull requests) is built (`docs/designs/forge-company-c2a.md`; the manual run on the owner's
-  sandbox repository waits for the owner's token); C2b (landing on main after CI) is next.
+  sandbox repository waits for the owner's token); C2b (Release II, landing on main after CI) is built
+  (`docs/designs/forge-company-c2b.md`; its manual run waits for the owner's token too); C3 (deploys) is next.
 - **Protected / approved features (Phase 5): discuss with the owner before building.** The problem: a vague prompt
   ("fix the search bar UX") makes an agent remove filters the owner already approved and loves. Proposed design:
   "Approved feature" contracts with levels Open / Approved / Frozen; a contract holds a structure (aria) snapshot,
@@ -124,9 +127,10 @@ test.
   Deploy: `npm run app:deploy && systemctl --user restart forge-app` (the service runs its own copy, `~/.local/share/forge/bin/forge-app`).
 - Tests: `npm test` (node:test + cargo test). Typecheck the UI: `npx tsc --noEmit -p web`.
 - Release (`app/src/release.rs`): ship policy, state and log in `~/.forge/app/ship/<repo>.json`; forge looks at GitHub
-  once a minute per project at Pull request or with open PRs (5 s with `FORGE_TEST_RUNTIME=1`), from the team loop.
-  Tests use the fake `gh` (`test/e2e/fake-gh.mjs`) and bare repositories (`FORGE_TEST_GH`, `FORGE_TEST_GITHUB`),
-  never real GitHub.
+  once a minute per project at Pull request or Land on main or with open PRs (5 s with `FORGE_TEST_RUNTIME=1`), from
+  the team loop; at Land on main it reads CI and hands one landing or update per look to a release worker that holds
+  the merge lock (the team's merge queue yields to it). Tests use the fake `gh` (`test/e2e/fake-gh.mjs`, which also
+  scripts CI checks, logs and protection) and bare repositories (`FORGE_TEST_GH`, `FORGE_TEST_GITHUB`), never real GitHub.
 - Teams (`app/src/team.rs`): lead plans read-only from the brief, workers in worktrees (`~/.forge/worktrees`),
   read-only verifier ends with `VERDICT: PASS|FAIL`, forge's gate merges. State in `~/.forge/app/teams/`, jobs in
   `~/.forge/app/jobs/`, logs in `~/.forge/app/logs/`, settings in `~/.forge/app/settings.json`.
