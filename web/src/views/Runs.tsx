@@ -136,7 +136,8 @@ function Review({ repoId, job, reload, shipLevel }: { repoId: number; job: Job; 
   const review = job.review ?? ""
   const onGithub = /^pr #\d+ closed$/.test(review) ? "Pull request closed on GitHub" : /^pr #\d+$/.test(review) ? "Pull request open on GitHub" : review.startsWith("landed") ? "Landed on GitHub" : null
   const done = Boolean(job.review?.startsWith("merged")) || job.review === "discarded" || job.review === "approved" || Boolean(onGithub)
-  const ships = shipLevel === "pr"
+  const ships = shipLevel !== undefined && shipLevel !== "local"
+  const handedOff = /^pr #\d+ waits for you$/.test(review)
   // Ship it names the commit this page shows; forge refuses it if the work changed since.
   const shown = usePoll(() => (ships && isolated && !done ? api<JobDiff>(`/api/jobs/${encodeURIComponent(job.id)}/diff`) : Promise.resolve(null)), 5000, `shown-${job.id}-${ships}`)
   const sha = shown.data?.head ?? null
@@ -161,13 +162,14 @@ function Review({ repoId, job, reload, shipLevel }: { repoId: number; job: Job; 
     <div className="grid gap-3 border-t border-line pt-4">
       <span className="text-label text-muted uppercase">Your review</span>
       {onGithub && <p role="status" className="text-muted">{onGithub}</p>}
+      {handedOff && <p role="status" className="text-muted">Handed to you: press Ship it, or merge or close the pull request on GitHub</p>}
       <Textarea label="Note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should change? Send back continues this agent's session; Make a rule turns the note into a lint rule for every future agent." />
-      {!done && job.sessionId && <ModelPicker label="Send back on" value={model} onChange={setModel} hint="Another model or runtime picks up the same worktree with a handoff of what this agent did." />}
+      {!done && !handedOff && job.sessionId && <ModelPicker label="Send back on" value={model} onChange={setModel} hint="Another model or runtime picks up the same worktree with a handoff of what this agent did." />}
       <div className="flex flex-wrap gap-2">
         {!done && <Button size="sm" disabled={ships && isolated && !sha} onClick={() => void act("approve")}>{ships && isolated ? "Ship it" : isolated ? `Merge into ${job.baseBranch ?? "base"}` : "Approve"}</Button>}
-        {!done && <Button variant="secondary" size="sm" disabled={!note.trim() || !job.sessionId} onClick={() => void act("sendback")}>Send back</Button>}
+        {!done && !handedOff && <Button variant="secondary" size="sm" disabled={!note.trim() || !job.sessionId} onClick={() => void act("sendback")}>Send back</Button>}
         <Button variant="ghost" size="sm" disabled={!note.trim()} onClick={() => void act("rule")}>Make a rule</Button>
-        {!done && !confirmDiscard && <Button variant="ghost" size="sm" onClick={() => (isolated ? setConfirmDiscard(true) : void act("dismiss"))}>{isolated ? "Discard" : "Dismiss"}</Button>}
+        {!done && !handedOff && !confirmDiscard && <Button variant="ghost" size="sm" onClick={() => (isolated ? setConfirmDiscard(true) : void act("dismiss"))}>{isolated ? "Discard" : "Dismiss"}</Button>}
         {confirmDiscard && (
           <>
             <Button variant="ghost" size="sm" className="text-danger" onClick={() => void act("dismiss")}>Throw away {job.branch}</Button>

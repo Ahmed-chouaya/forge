@@ -1,8 +1,9 @@
 # Forge company Phase C2b: Release II, landing on GitHub's base
 
 *   **Author:** Ahmed Chouaya (with Claude)
-*   **Status:** Reviewed with EGM 2026-12-02: all five stages, one re-review each of Stages 7 and 9; every finding
-    resolved or recorded (`.egm/c2b/consolidated_review_report.md`). Not built. Mockup approval waived for this run
+*   **Status:** Built 2026-12-02 (see Build notes); reviewed with EGM 2026-12-02: all five stages, one re-review each
+    of Stages 7 and 9; every finding resolved or recorded (`.egm/c2b/consolidated_review_report.md`). The manual run on
+    real GitHub waits for the owner's token. Mockup approval waived for this run
     (owner, 2026-11-28); owner decisions OD1 to OD10 taken by default, OD1, OD3 and OD7 change the approved plan
 *   **Date:** 2026-12-02
 *   **Builds on:** [forge-company.md](forge-company.md) (approved 2026-11-27: Phase C2b under "Detailed Implementation
@@ -1182,6 +1183,55 @@ None. If the build finds one missing, it stops and lists it for the owner instea
 *   **E2E:** `npm run test:e2e` with `landing.e2e.ts` and the existing suite.
 *   **Evidence:** item 8; later the manual run of item 11.
 *   **Review:** Goldfish diff review after Phases 1 and 2.
+
+--------------------------------------------------------------------------------
+
+## Build notes (2026-12-02)
+
+Built in three phases plus a security pass; OD1 to OD10 taken as written. Proof: `cargo test` (248 passed, 2 ignored;
+21 new C2b unit tests (18 on bare repositories and the fake `gh` and 3 team tests) cover R1 to R31 and T2 to T7, `node --test test/*.test.ts`
+(86, 85 pass, 1 skipped), both TypeScript projects, `oxlint` (no new findings in the touched files), `landing.e2e.ts`
+and the full e2e suite. Evidence: `forge-company-c2b/evidence/` (`landing.webm`, `release-1440.png`,
+`release-1024.png`, `release-390.png`, `board-landed.png`, the suite's result). The manual run (item 11) waits for the
+owner's token.
+
+### Deviations
+
+*   **Outside-text tasks** stop at the PR unless `outsideTextLevel` is `main` (the plan's step 10 named only `pr`; a
+    task at `local` already waited for Ship it and stops too).
+*   **Run ids for reruns and logs** are taken only from details URLs of this repository's own Actions runs
+    (`https://github.com/<slug>/actions/runs/<id>/`), so another app's check cannot name a run for forge to rerun or
+    read. A `#` or `%` in the base name is escaped in the protection calls.
+*   **`merge-tree -z`** reads the conflicting names NUL-separated. When forge cannot move the clone forward to its
+    merge commit, the task goes back to its worker as after a conflict ("your checkout (forge could not move it to the
+    updated commit)").
+*   **The rerun note stays** until CI answers; "waiting for CI" is not written over it. While a GitHub change waits for
+    Accept, no landing is picked. Extra log steps: `update` (forge's merge commit), `handoff` with the note
+    `handoff <kind>: <why>`, `stop`.
+*   **Goldfish reviews**: the per-phase diff reviews were replaced by one fresh security review of the whole diff at the
+    end (as the run's instructions asked). It found 8 issues, none critical, all fixed (commit `0d9fca3`), each with a
+    test that fails without the fix except the round-counting one, whose error path real git cannot produce (it reports
+    an unknown commit as a conflict):
+    - every write a look makes needs the entry to still have the commit and state the look read (a copy minutes old
+      could have marked a newer commit green, or rejected the task's newer run);
+    - changing the CI or outside-text rules at level main re-judges waiting entries (§2's table, and outside-text work
+      stops when its level is no longer `main`);
+    - `with_pr_task` acts only on the task's current worker job, and a landed PR's checkout is not removed while a
+      newer run of the task uses it (an obsolete PR closed or merged on GitHub never stops or kills the newer run;
+      the plan's Risks row "merged while back with the worker" is therefore not handled: the task carries on);
+    - more check runs than one page (100) count as pending, never green;
+    - an outside round counts only once forge's merge gave an answer (a commit or a conflict);
+    - `land` checks the task and entry again right before the push (a cancel takes the team lock, not the merge lock);
+    - CI text is cleaned of secret lines before any cut, and URL-safe base64 is matched too;
+    - `follow` moves local main at level `main` as at `pr`.
+*   **UI**: the raise dialog shows unknown-name warnings in the danger colour; no new Pyre part.
+
+### Not tested
+
+*   Real GitHub (the manual run): real check-run, status, protection and rules answers, whether GitHub marks a PR
+    merged after a fast-forward of its base, `gh run rerun --failed` and `gh run view --log-failed` output.
+*   Several hundred check runs per commit (forge reads one page and waits), rulesets in evaluate mode.
+*   The release worker under a long real team queue (the yield is unit-tested with a fake queue and a held lock).
 
 --------------------------------------------------------------------------------
 

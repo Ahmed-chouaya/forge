@@ -529,7 +529,7 @@ export function Team({ repo, item, reload: reloadRepo }: RepoProps) {
         <SplitView
           main={board}
           detailLabel={selected ? "Task details" : "Team panel"}
-          detail={selected ? <TaskView key={selected.id} repoId={repo.id} task={selected} team={team} reload={reload} slug={repo.ship?.slug} ships={repo.ship?.level === "pr"} /> : <Panel repoId={repo.id} team={team} reload={reload} />}
+          detail={selected ? <TaskView key={selected.id} repoId={repo.id} task={selected} team={team} reload={reload} slug={repo.ship?.slug} ships={(repo.ship?.level ?? "local") !== "local"} /> : <Panel repoId={repo.id} team={team} reload={reload} />}
         />
       </div>
     </FileLinks.Provider>

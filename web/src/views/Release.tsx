@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { Banner, Button, Card, Dialog, EmptyState, ErrorNote, Input, List, ListRow, Select, SettingRow, Table, Td, Textarea, Tr, useSaveQueue } from "../pyre"
-import { api, post, put, type Raise, type Ship, type ShipState } from "../api"
+import { api, post, put, type Pr, type Raise, type Ship, type ShipState } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ago } from "../ui/format"
 import type { RepoProps } from "./RepoView"
@@ -8,33 +8,45 @@ import type { RepoProps } from "./RepoView"
 const LEVELS = [
   { value: "local", label: "Local: nothing leaves this machine" },
   { value: "pr", label: "Pull request: push verified work and open a pull request" },
+  { value: "main", label: "Land on main: land verified work on main after CI" },
 ]
+const RANK: Record<Ship["level"], number> = { local: 0, pr: 1, main: 2 }
 const OUTSIDE = [
   { value: "pr", label: "Stop at a pull request" },
   { value: "local", label: "Wait for my Ship it" },
+  { value: "main", label: "Land on main like other tasks" },
+]
+const CI_WAIT = [
+  { value: "wait", label: "Wait for CI" },
+  { value: "none", label: "No CI: land after forge's own checks" },
 ]
 const SECRETS = "If GitHub's checks run on forge's branches with secret values, a task can change the code they run. Keep secrets in protected environments or exclude forge/** from such checks."
 const short = (sha: string | null) => (sha ? sha.slice(0, 10) : "")
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+const prState = (p: Pr) =>
+  ({ pending: "waiting for CI", green: "CI green", reship: "being updated", rework: "back with its worker", owner: `waits for you: ${p.why ?? ""}`, stop: "stops at a pull request" } as Record<string, string>)[p.ci ?? ""] ?? ""
 
 /** What the raise check found, in the words of the dialog (Technical Plan §2). */
-function RaiseReport({ r, base }: { r: Raise; base: string }) {
+function RaiseReport({ r, base, level, from }: { r: Raise; base: string; level: Ship["level"]; from: Ship["level"] }) {
+  const toMain = level === "main"
   if (!r.ok) {
     return (
       <div className="grid gap-2">
-        <p>Forge cannot ship this project by pull request yet:</p>
+        <p>Forge cannot ship this project {toMain ? "to main" : "by pull request"} yet:</p>
         <ul className="grid list-disc gap-1 pl-5">{r.problems.map((p) => <li key={p}>{p}</li>)}</ul>
       </div>
     )
   }
   const local = r.localOwn + r.localOtherCount
+  const ships = toMain ? "land on main after CI" : "ship by pull request"
   return (
     <div className="grid gap-3">
       {r.create ? (
         <p>Creates the private repository {r.create} with your gh login and uploads all of {base} ({plural(r.commits, "commit")}, including {plural(r.localOwn, "forge settings commit")}).</p>
       ) : (
-        <p>github.com/{r.slug}, base {base}.</p>
+        <p>github.com/{r.slug}, base {base}.{toMain && r.ci ? ` ${r.ci}.` : ""}</p>
       )}
+      {r.warnings.length > 0 && <ul className="grid list-disc gap-1 pl-5 text-danger">{r.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
       {!r.create && local > 0 && (
         <div className="grid gap-1">
           <p>
@@ -44,7 +56,7 @@ function RaiseReport({ r, base }: { r: Raise; base: string }) {
         </div>
       )}
       {r.inProgress > 0 && (
-        <p>{local > 0 && !r.create ? `${plural(r.inProgress, "task")} in progress started from your ${base} and will go back to the lead to be rebuilt on GitHub's version.` : `${plural(r.inProgress, "task")} in progress will ship by pull request.`}</p>
+        <p>{from === "local" && local > 0 && !r.create ? `${plural(r.inProgress, "task")} in progress started from your ${base} and will go back to the lead to be rebuilt on GitHub's version.` : `${plural(r.inProgress, "task")} in progress will ${ships}.`}</p>
       )}
       <p className="text-muted">{SECRETS}</p>
     </div>
@@ -59,6 +71,8 @@ export function Release({ repo, reload }: RepoProps) {
   const [baseDraft, setBase] = useState<string | null>(null)
   const [askDraft, setAsk] = useState<string | null>(null)
   const [outsideDraft, setOutside] = useState<Ship["outsideTextLevel"] | null>(null)
+  const [requiredDraft, setRequired] = useState<string | null>(null)
+  const [waitDraft, setWait] = useState<boolean | null>(null)
   const [raise, setRaise] = useState<{ policy: Ship; check: Raise | null } | null>(null)
   const [accepting, setAccepting] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -68,9 +82,13 @@ export function Release({ repo, reload }: RepoProps) {
   const base = baseDraft ?? s.policy.base
   const ask = askDraft ?? s.policy.ask.join("\n")
   const outside = outsideDraft ?? s.policy.outsideTextLevel
-  const above = s.policy.level === "pr"
+  const savedCi = s.policy.ci ?? { wait: true, required: [] }
+  const required = requiredDraft ?? savedCi.required.join("\n")
+  const ciWait = waitDraft ?? savedCi.wait
+  const above = s.policy.level !== "local"
+  const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean)
   // Every save carries all edits on screen, so two quick saves never undo each other.
-  const policyNow = (over: Partial<Ship>): Ship => ({ ...s.policy, base, ask: ask.split("\n").map((l) => l.trim()).filter(Boolean), outsideTextLevel: outside, ...over })
+  const policyNow = (over: Partial<Ship>): Ship => ({ ...s.policy, base, ask: lines(ask), outsideTextLevel: outside, ci: { wait: ciWait, required: lines(required) }, ...over })
   const save = (field: string, over: Partial<Ship>) =>
     saves.run(field, async () => {
       await put(`/api/repos/${repo.id}/ship`, { policy: policyNow(over) })
@@ -78,6 +96,8 @@ export function Release({ repo, reload }: RepoProps) {
       setBase(null)
       setAsk(null)
       setOutside(null)
+      setRequired(null)
+      setWait(null)
       reload()
     })
   const act = async (task: () => Promise<unknown>) => {
@@ -95,15 +115,16 @@ export function Release({ repo, reload }: RepoProps) {
       setBusy(false)
     }
   }
-  const chooseLevel = async (level: string) => {
-    if (level === "local") return save("level", { level: "local" })
-    const policy = policyNow({ level: "pr" })
+  const chooseLevel = async (choice: string) => {
+    const level = choice as Ship["level"]
+    if (RANK[level] <= RANK[s.policy.level]) return save("level", { level })
+    const policy = policyNow({ level })
     setRaise({ policy, check: null })
     let check: Raise
     try {
       check = await post<Raise>(`/api/repos/${repo.id}/ship/check`, { policy })
     } catch (e) {
-      check = { ok: false, slug: null, create: null, commits: 0, localOwn: 0, localOther: [], localOtherCount: 0, inProgress: 0, problems: [e instanceof Error ? e.message : String(e)] }
+      check = { ok: false, slug: null, create: null, commits: 0, localOwn: 0, localOther: [], localOtherCount: 0, inProgress: 0, problems: [e instanceof Error ? e.message : String(e)], warnings: [], ci: "" }
     }
     // A late answer never reopens a dialog the owner closed (or one for another request).
     setRaise((r) => (r?.policy === policy ? { policy, check } : r))
@@ -135,7 +156,7 @@ export function Release({ repo, reload }: RepoProps) {
       {s.waiting.main && <Banner>{s.waiting.main}</Banner>}
 
       <Card title="Ship policy" flush>
-        <SettingRow name="Level" help="Local merges on this machine as today. Pull request pushes the exact commit forge verified to its own branch on GitHub and opens a pull request; people merge it there." aside={saves.note("level")}>
+        <SettingRow name="Level" help="Local merges on this machine as today. Pull request pushes the exact commit forge verified to its own branch on GitHub and opens a pull request; people merge it there. Land on main also waits for CI on that commit, then moves GitHub's base forward to exactly it." aside={saves.note("level")}>
           <Select aria-label="Level" value={s.policy.level} options={LEVELS} onChange={(e) => void chooseLevel(e.target.value)} />
         </SettingRow>
         <SettingRow name="Base branch" help={above ? "Set the project to Local to change it." : "The branch on GitHub that pull requests target."} aside={saves.note("base")}>
@@ -149,6 +170,14 @@ export function Release({ repo, reload }: RepoProps) {
         <SettingRow name="Tasks planned from outside text" help="GitHub issues and research: how far forge takes such a task without you." aside={saves.note("outside")}>
           <Select aria-label="Tasks planned from outside text" value={outside} options={OUTSIDE} onChange={(e) => { const v = e.target.value as Ship["outsideTextLevel"]; setOutside(v); void save("outside", { outsideTextLevel: v }) }} />
         </SettingRow>
+        <SettingRow name="CI before landing" help="Used at Land on main." aside={saves.note("ciWait")}>
+          <Select aria-label="CI before landing" value={ciWait ? "wait" : "none"} options={CI_WAIT} onChange={(e) => { const v = e.target.value === "wait"; setWait(v); void save("ciWait", { ci: { wait: v, required: lines(required) } }) }} />
+        </SettingRow>
+        <SettingRow name="Required checks" help="Used at Land on main. One name per line. Empty: every check that runs. Naming them is safer." aside={saves.note("required")}>
+          <Textarea aria-label="Required checks" rows={2} value={required} onChange={(e) => setRequired(e.target.value)} onBlur={() => {
+            if (lines(required).join("\n") !== savedCi.required.join("\n")) void save("required", {})
+          }} />
+        </SettingRow>
       </Card>
 
       <Card title="Open pull requests" flush>
@@ -160,7 +189,7 @@ export function Release({ repo, reload }: RepoProps) {
               <ListRow
                 key={p.number}
                 glyph={p.state === "merged_on_github" ? "waiting" : "verifying"}
-                title={`${p.task ?? "Job"} ${p.title ?? ""} · #${p.number}${p.state === "merged_on_github" ? " · merged on GitHub, counts once you accept" : ""}`}
+                title={`${p.task ?? "Job"} ${p.title ?? ""} · #${p.number}${p.state === "merged_on_github" ? " · merged on GitHub, counts once you accept" : prState(p) ? ` · ${prState(p)}` : ""}`}
                 meta={`${p.branch} · opened ${ago(p.opened)}`}
                 actions={<a className="text-flame underline" href={p.url} target="_blank" rel="noreferrer" aria-label={`Pull request #${p.number} on GitHub`}>On GitHub</a>}
               />
@@ -188,15 +217,15 @@ export function Release({ repo, reload }: RepoProps) {
         )}
       </Card>
 
-      <Dialog open={Boolean(raise)} onClose={() => setRaise(null)} title="Ship by pull request">
+      <Dialog open={Boolean(raise)} onClose={() => setRaise(null)} title={raise?.policy.level === "main" ? "Land on main" : "Ship by pull request"}>
         {!raise?.check ? (
           <p className="text-muted">Forge checks the project and GitHub…</p>
         ) : (
           <>
-            <RaiseReport r={raise.check} base={raise.policy.base} />
+            <RaiseReport r={raise.check} base={raise.policy.base} level={raise.policy.level} from={s.policy.level} />
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="ghost" onClick={() => setRaise(null)}>Close</Button>
-              {raise.check.ok && <Button disabled={busy} onClick={() => void confirmRaise()}>{raise.check.create ? `Create ${raise.check.create} and ship by pull request` : "Ship by pull request"}</Button>}
+              {raise.check.ok && <Button disabled={busy} onClick={() => void confirmRaise()}>{raise.policy.level === "main" ? "Land on main" : raise.check.create ? `Create ${raise.check.create} and ship by pull request` : "Ship by pull request"}</Button>}
             </div>
           </>
         )}

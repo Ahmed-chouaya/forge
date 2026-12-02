@@ -28,21 +28,52 @@ const DEFAULT_ASK: &[&str] = &[".github/**", "**/auth/**", "**/migrations/**"];
 /// When this process started (main touches it at start-up): a `started` step older than this was interrupted.
 pub static STARTED: std::sync::LazyLock<i64> = std::sync::LazyLock::new(now_secs);
 
-/// The owner's ship policy for one repository. Unknown keys are refused (C2b adds `ci`, C3 `deploys`).
+/// The owner's ship policy for one repository. Unknown keys are refused (C3 adds `deploys`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Ship {
+    /// "local" | "pr" | "main" (C2b: land on GitHub's base after CI)
     pub level: String,
     pub base: String,
     pub ask: Vec<String>,
     pub outside_text_level: String,
+    /// Written only when it differs from the default, so a ship file at defaults stays readable by the C2a binary.
+    #[serde(skip_serializing_if = "Ci::is_default")]
+    pub ci: Ci,
 }
 
 impl Default for Ship {
     fn default() -> Self {
-        Ship { level: "local".into(), base: "main".into(), ask: DEFAULT_ASK.iter().map(|s| s.to_string()).collect(), outside_text_level: "pr".into() }
+        Ship { level: "local".into(), base: "main".into(), ask: DEFAULT_ASK.iter().map(|s| s.to_string()).collect(), outside_text_level: "pr".into(), ci: Ci::default() }
     }
 }
+
+/// C2b's CI policy: wait for CI or not, and the checks that must pass (empty: every check that runs).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Ci {
+    pub wait: bool,
+    pub required: Vec<String>,
+}
+
+impl Default for Ci {
+    fn default() -> Self {
+        Ci { wait: true, required: vec![] }
+    }
+}
+
+impl Ci {
+    fn is_default(&self) -> bool {
+        *self == Ci::default()
+    }
+}
+
+/// "pr" or "main": forge ships through GitHub.
+pub fn above(level: &str) -> bool {
+    level != "local"
+}
+
+const CI_TIMEOUT_SECS: i64 = 3600;
 
 /// Notices that do not stop shipping: GitHub's newer commit waits for the owner's Accept; local main could not move.
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
@@ -74,6 +105,25 @@ pub struct Pr {
     #[serde(default)]
     pub merged_head: Option<String>,
     pub opened: i64,
+    /// Level main only: "" | "pending" | "green" | "reship" | "rework" | "owner" | "stop".
+    #[serde(default)]
+    pub ci: String,
+    /// When forge pushed the commit CI is awaited for (a rerun restarts it).
+    #[serde(default)]
+    pub ci_since: i64,
+    /// Every-check mode: when CI was first seen green (it must hold for a second look).
+    #[serde(default)]
+    pub green_at: i64,
+    #[serde(default)]
+    pub last_try: i64,
+    /// The failed check runs forge reran (they count as pending, not failed).
+    #[serde(default)]
+    pub failed_runs: Vec<u64>,
+    #[serde(default)]
+    pub why: Option<String>,
+    /// With state owner: "ci" | "rounds" | "ask".
+    #[serde(default)]
+    pub handoff: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -247,7 +297,7 @@ fn record(f: &mut ShipFile, mut s: Step, status: &str, note: &str) {
 /// `Ok(None)` at level local (or no file), `Ok(Some)` above it, an error when the file cannot be read.
 pub fn shipping(repo: &str) -> Result<Option<ShipFile>> {
     let f = load(repo)?;
-    Ok((f.policy.level == "pr").then_some(f))
+    Ok(above(&f.policy.level).then_some(f))
 }
 
 fn github_ref(base: &str) -> String {
@@ -535,8 +585,38 @@ pub struct Raise {
     pub local_other_count: usize,
     pub in_progress: usize,
     pub problems: Vec<String>,
+    /// Level main: required checks that did not run on the base's latest commit (not refusals).
+    pub warnings: Vec<String>,
+    /// Level main: the CI rule in one line.
+    pub ci: String,
     #[serde(skip)]
     fetched: Option<String>,
+}
+
+/// The raise dialog's CI line.
+fn ci_line(ci: &Ci) -> String {
+    match ci.required.as_slice() {
+        _ if !ci.wait => "No CI: forge lands right after its own checks".into(),
+        [] => "Forge lands a task when every CI check that runs is green (a named list is safer: a check that starts late can be missed)".into(),
+        [one] => format!("Forge lands a task when CI check {one} is green on its exact commit"),
+        many => format!("Forge lands a task when CI checks {} are green on its exact commit", many.join(", ")),
+    }
+}
+
+fn protected_why(base: &str, kind: &str) -> String {
+    format!("GitHub protects {base} ({kind}): forge never lands on a protected branch. Keep the project at Pull request")
+}
+
+/// Whether GitHub protects `base`: classic protection or any ruleset rule. An unreadable answer is an error.
+fn protection(g: &Github, slug: &str, base: &str) -> Result<Option<String>> {
+    // A `#` would cut the path short and ask about another branch.
+    let base = base.replace('%', "%25").replace('#', "%23");
+    if gh(g, &["api", &format!("repos/{slug}/branches/{base}"), "--jq", ".protected"], None)?.trim() == "true" {
+        return Ok(Some("branch protection".into()));
+    }
+    let rules: Value = serde_json::from_str(&gh(g, &["api", &format!("repos/{slug}/rules/branches/{base}")], None)?)?;
+    let arr = rules.as_array().ok_or_else(|| anyhow!("GitHub's rules answer is not a list"))?;
+    Ok((!arr.is_empty()).then(|| "a ruleset".into()))
 }
 
 /// Technical Plan §2: refusals in `problems`, the rest reported. Writes nothing but the fetched ref.
@@ -573,11 +653,30 @@ pub fn raise_check(repo: &str, policy: &Ship) -> Raise {
                 r.local_own = own;
                 r.local_other_count = others.len();
                 r.local_other = others.into_iter().take(10).collect();
+                if policy.level == "main" {
+                    match protection(&g, &s, base) {
+                        Ok(Some(kind)) => r.problems.push(protected_why(base, &kind)),
+                        Ok(None) => {}
+                        Err(e) => r.problems.push(format!("forge could not read GitHub's protection of {base}: {e:#}")),
+                    }
+                    if policy.ci.wait && !policy.ci.required.is_empty() {
+                        match ci_of(&g, &s, &sha) {
+                            Ok(checks) => r.warnings.extend(policy.ci.required.iter().filter(|n| !checks.iter().any(|c| &c.name == *n)).map(|n| format!("check {n} did not run on {base}'s latest commit: check the name"))),
+                            Err(e) => r.warnings.push(format!("forge could not read CI on {base}'s latest commit: {e:#}")),
+                        }
+                    }
+                }
                 r.fetched = Some(sha);
             }
             Err(e) => r.problems.push(format!("GitHub has no branch {base} in github.com/{s}, or it could not be read: {e:#}")),
         },
         _ => {}
+    }
+    if policy.level == "main" {
+        if r.create.is_some() {
+            r.problems.push("create the repository at Pull request first, then raise it to Land on main".into());
+        }
+        r.ci = ci_line(&policy.ci);
     }
     r.in_progress = crate::team::load(repo).map(|t| t.tasks.iter().filter(|x| matches!(x.status, crate::team::TaskStatus::Working | crate::team::TaskStatus::Verifying | crate::team::TaskStatus::Merging)).count()).unwrap_or(0);
     r.ok = r.problems.is_empty();
@@ -655,11 +754,14 @@ pub struct Confirm {
 
 /// The owner's PUT of the policy (only the owner's Release tab calls it).
 pub fn set_policy(repo: &str, new: Ship, confirm_create: Option<Confirm>) -> Result<ShipFile> {
-    if !["local", "pr"].contains(&new.level.as_str()) {
-        bail!("level must be local or pr");
+    if !["local", "pr", "main"].contains(&new.level.as_str()) {
+        bail!("level must be local, pr or main");
     }
-    if !["pr", "local"].contains(&new.outside_text_level.as_str()) {
-        bail!("outsideTextLevel must be pr or local");
+    if !["local", "pr", "main"].contains(&new.outside_text_level.as_str()) {
+        bail!("outsideTextLevel must be local, pr or main");
+    }
+    if new.ci.required.len() > 30 || new.ci.required.iter().any(|n| n.trim().is_empty() || n.trim() != n) {
+        bail!("required checks: at most 30 names, one per line, none empty");
     }
     if new.ask.len() > 50 || new.ask.iter().any(|p| p.trim().is_empty() || p.trim() != p || p.starts_with('-')) {
         bail!("the ask list holds at most 50 patterns, one per line, none starting with -");
@@ -671,41 +773,87 @@ pub fn set_policy(repo: &str, new: Ship, confirm_create: Option<Confirm>) -> Res
     if new.base != cur.policy.base && cur.policy.level != "local" {
         bail!("the base branch can change only while the project is at Local");
     }
-    if cur.policy.level == "local" && new.level == "pr" {
-        // No local merge may land while the merge point moves to GitHub.
+    let from_local = !above(&cur.policy.level);
+    if (from_local && above(&new.level)) || (cur.policy.level == "pr" && new.level == "main") {
+        // No local merge, ship or landing may run while the merge point or the rules change.
         let merges = crate::jobs::merge_lock(Path::new(repo));
         let _merging = merges.lock().unwrap_or_else(|e| e.into_inner());
         let r = raise_check(repo, &new);
         if !r.ok {
             bail!("{}", r.problems.join("; "));
         }
-        let fetched = match &r.create {
-            Some(slug) => match confirm_create {
-                None => bail!("confirm that forge creates github.com/{slug} and uploads main"),
-                Some(c) if c.slug == *slug && c.commits == r.commits => create(repo, &new.base)?,
-                Some(_) => bail!("the repository to create or this machine's main changed since you confirmed: check again"),
-            },
-            None => r.fetched.clone().ok_or_else(|| anyhow!("GitHub's {} could not be read", new.base))?,
+        let fetched = if !from_local {
+            None
+        } else {
+            Some(match &r.create {
+                Some(slug) => match confirm_create {
+                    None => bail!("confirm that forge creates github.com/{slug} and uploads main"),
+                    Some(c) if c.slug == *slug && c.commits == r.commits => create(repo, &new.base)?,
+                    Some(_) => bail!("the repository to create or this machine's main changed since you confirmed: check again"),
+                },
+                None => r.fetched.clone().ok_or_else(|| anyhow!("GitHub's {} could not be read", new.base))?,
+            })
         };
         let l = lock(repo);
         let _held = l.lock().unwrap_or_else(|e| e.into_inner());
-        crate::store::git(Path::new(repo), &["update-ref", &github_ref(&new.base), &fetched]).ok_or_else(|| anyhow!("could not record GitHub's {}", new.base))?;
+        if let Some(fetched) = &fetched {
+            crate::store::git(Path::new(repo), &["update-ref", &github_ref(&new.base), fetched]).ok_or_else(|| anyhow!("could not record GitHub's {}", new.base))?;
+        }
+        let note = if new.level == "main" { "set to Land on main" } else { "set to Pull request" };
+        let team = crate::team::load(repo);
         return edit(repo, |f| {
             f.policy = new;
-            f.held = None;
-            f.waiting = Waiting::default();
-            record(f, Step { sha: Some(fetched.clone()), ..step("raise") }, "done", "set to Pull request");
+            if f.policy.level == "main" {
+                rejudge(f, team.as_ref());
+            }
+            if fetched.is_some() {
+                f.held = None;
+                f.waiting = Waiting::default();
+            }
+            record(f, Step { sha: fetched.clone(), ..step("raise") }, "done", note);
             f.clone()
         });
     }
+    let team = crate::team::load(repo);
     with_ship(repo, |f| {
-        if f.policy.level == "pr" && new.level == "local" {
+        if above(&f.policy.level) && new.level == "local" {
             f.waiting.main = None;
             record(f, step("lower"), "done", "set to Local");
+        } else if f.policy.level == "main" && new.level == "pr" {
+            record(f, step("lower"), "done", "set to Pull request");
         }
+        let rules_changed = f.policy.level == "main" && new.level == "main" && (f.policy.ci != new.ci || f.policy.outside_text_level != new.outside_text_level);
         f.policy = new;
+        if rules_changed {
+            rejudge(f, team.as_ref());
+        }
         f.clone()
     })
+}
+
+/// Technical Plan §2's table, run on raising to main and on any change of the CI or outside-text rules at main: only
+/// commits shipped under the rules now in force land, and CI is read again under them.
+fn rejudge(f: &mut ShipFile, team: Option<&crate::team::Team>) {
+    let outside = |p: &Pr| team.is_some_and(|t| t.tasks.iter().any(|x| p.task.as_deref() == Some(x.id.as_str()) && x.outside.is_some()));
+    let (wait, outside_lands) = (f.policy.ci.wait, f.policy.outside_text_level == "main");
+    for p in f.prs.iter_mut().filter(|p| live(p)) {
+        match p.ci.as_str() {
+            "" => {
+                p.ci = "stop".into();
+                p.why = Some("opened at Pull request: people merge it on GitHub".into());
+            }
+            "pending" | "green" | "reship" | "rework" | "owner" if outside(p) && !outside_lands => {
+                p.ci = "stop".into();
+                p.why = Some("planned from outside text: people merge it on GitHub".into());
+            }
+            "pending" | "green" => {
+                p.ci = if wait { "pending" } else { "green" }.into();
+                p.ci_since = now_secs();
+                p.green_at = 0;
+            }
+            _ => {}
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -742,11 +890,10 @@ fn pr_text(task: Option<&crate::team::Task>, job: &Job, sha: &str, repo: &str) -
     }
 }
 
-/// The Keys panel's values (8 characters or more) found in the lines the push adds or in the PR text: `<KEY> from
-/// <file>`, never the value. Catches accidents; not a wall against an agent that wants to leak something.
-fn secret_hits(repo: &str, team: Option<&crate::team::Team>, followed: &str, sha: &str, text: &str) -> Vec<String> {
+/// (value, `<KEY> from <file>`) for the Keys panel's keys and every value in the env files forge copies into task
+/// clones, 8 characters or more.
+fn secret_values(repo: &str, team: Option<&crate::team::Team>) -> Vec<(String, String)> {
     let root = Path::new(repo);
-    // The Keys panel's keys, and every value in the env files forge copies into task clones.
     let mut values: Vec<(String, String)> = team.map(|t| t.keys.iter().filter_map(|k| crate::keys::value(&root.join(&k.file), &k.name).map(|v| (v, format!("{} from {}", k.name, k.file)))).collect()).unwrap_or_default();
     for f in crate::sandbox::env_files(root) {
         let rel = f.strip_prefix(root).unwrap_or(&f).display().to_string();
@@ -758,6 +905,13 @@ fn secret_hits(repo: &str, team: Option<&crate::team::Team>, followed: &str, sha
         }
     }
     values.retain(|(v, _)| v.chars().count() >= 8);
+    values
+}
+
+/// The Keys panel's values (8 characters or more) found in the lines the push adds or in the PR text: `<KEY> from
+/// <file>`, never the value. Catches accidents; not a wall against an agent that wants to leak something.
+fn secret_hits(repo: &str, team: Option<&crate::team::Team>, followed: &str, sha: &str, text: &str) -> Vec<String> {
+    let values = secret_values(repo, team);
     if values.is_empty() {
         return vec![];
     }
@@ -822,6 +976,9 @@ pub fn ship(jobs: &Jobs, job: &Job, sha: &str, owner: bool, force: bool, known_r
         return Err(wait(why));
     }
     if let Some(p) = f.prs.iter().find(|p| p.job == job.id && p.sha == sha && p.state == "open") {
+        if owner && p.ci == "owner" {
+            return owner_chose(jobs, job, p, f.policy.level == "main");
+        }
         jobs.set_review(&job.id, &format!("pr #{}", p.number))?;
         return Ok(opened(p.number, &p.url));
     }
@@ -845,7 +1002,13 @@ pub fn ship(jobs: &Jobs, job: &Job, sha: &str, owner: bool, force: bool, known_r
     // Ask before push, before forge's own verification: the owner is asked once and verification runs once.
     if !owner {
         let mut why = vec![];
-        match crate::temper::touches(repo, &followed, sha, false, &f.policy.ask) {
+        // At level main a landed commit becomes followed without follow's owner-owned check (OD5), so features.json,
+        // the one file that check adds, asks here.
+        let mut ask = f.policy.ask.clone();
+        if f.policy.level == "main" {
+            ask.push("features.json".into());
+        }
+        match crate::temper::touches(repo, &followed, sha, false, &ask) {
             Ok(files) if !files.is_empty() => why.push(format!("touches {}", files.join(", "))),
             Ok(_) => {}
             Err(e) => why.push(format!("touches files forge could not list ({e:#})")),
@@ -914,15 +1077,70 @@ pub fn ship(jobs: &Jobs, job: &Job, sha: &str, owner: bool, force: bool, known_r
             }
         }
     };
-    with_ship(repo, |f| match f.prs.iter_mut().find(|p| p.number == number && live(p)) {
+    // Level main: hand-started jobs (OD7) and outside-text tasks below outsideTextLevel main (OD8) stop at the PR.
+    let (state, why) = match &task {
+        _ if f.policy.level != "main" => ("", None),
+        None => ("stop", Some("started by hand outside a team: people merge it on GitHub")),
+        Some(t) if t.outside.is_some() && f.policy.outside_text_level != "main" => ("stop", Some("planned from outside text: people merge it on GitHub")),
+        _ if !f.policy.ci.wait => ("green", None),
+        _ => ("pending", None),
+    };
+    let reset = |p: &mut Pr| {
+        p.sha = sha.to_string();
+        p.job = job.id.clone();
+        p.ci = state.into();
+        p.ci_since = now_secs();
+        (p.green_at, p.last_try) = (0, 0);
+        p.failed_runs.clear();
+        p.why = why.map(String::from);
+        p.handoff = None;
+    };
+    let before = with_ship(repo, |f| match f.prs.iter_mut().find(|p| p.number == number && live(p)) {
         Some(p) => {
-            p.sha = sha.to_string();
-            p.job = job.id.clone();
+            let before = std::mem::take(&mut p.ci);
+            reset(p);
+            before
         }
-        None => f.prs.push(Pr { number, url: url.clone(), branch: branch.clone(), sha: sha.to_string(), job: job.id.clone(), task: task.as_ref().map(|t| t.id.clone()), title: task.as_ref().map_or_else(|| job.title.clone(), |t| t.title.clone()), state: "open".into(), merged_head: None, opened: now_secs() }),
+        None => {
+            let mut p = Pr { number, url: url.clone(), branch: branch.clone(), task: task.as_ref().map(|t| t.id.clone()), title: task.as_ref().map_or_else(|| job.title.clone(), |t| t.title.clone()), state: "open".into(), opened: now_secs(), ..Default::default() };
+            reset(&mut p);
+            f.prs.push(p);
+            String::new()
+        }
     })?;
     jobs.set_review(&job.id, &format!("pr #{number}"))?;
+    // The owner's Ship it after an ask hand-off (OD6): the task returns from Needs you.
+    if before == "owner" {
+        let _ = crate::team::pr_resumed(repo, &job.id, number);
+    }
     Ok(opened(number, &url))
+}
+
+/// The owner's Ship it on a task handed to them (OD2): after a CI hand-off the next look lands without CI; after the
+/// rounds limit forge counts again. Below level main the task just returns to an open C2a PR.
+fn owner_chose(jobs: &Jobs, job: &Job, p: &Pr, main: bool) -> Result<String> {
+    let repo = job.repo.as_str();
+    let kind = p.handoff.clone().unwrap_or_default();
+    with_ship(repo, |f| {
+        if let Some(x) = f.prs.iter_mut().find(|x| x.number == p.number && live(x)) {
+            x.ci = match kind.as_str() {
+                _ if !main => String::new(),
+                "ci" => "green".into(),
+                _ => "pending".into(),
+            };
+            x.ci_since = now_secs();
+            x.green_at = 0;
+            x.why = None;
+            x.handoff = None;
+        }
+        record(f, Step { job: Some(p.job.clone()), task: p.task.clone(), sha: Some(p.sha.clone()), number: Some(p.number), ..step("ship") }, "done", "the owner chose to land it");
+    })?;
+    if kind == "rounds" {
+        crate::team::rounds_reset(repo, &job.id)?;
+    }
+    crate::team::pr_resumed(repo, &job.id, p.number)?;
+    jobs.set_review(&job.id, &format!("pr #{}", p.number))?;
+    Ok(opened(p.number, &p.url))
 }
 
 impl Step {
@@ -968,6 +1186,16 @@ pub fn follow(repo: &str, g: &Github) -> Result<()> {
     } else if !is_ancestor(repo, &old, &fetched) {
         hold(repo, &format!("GitHub's {base} was rewritten: it no longer contains {}. Fix GitHub's branch, then Resume; if the rewrite was intended, set the project to Local and back to Pull request, which accepts GitHub's branch as it is now", short(&old)));
         return Ok(());
+    } else if f.log.iter().any(|s| s.kind == "land" && s.sha.as_deref() == Some(fetched.as_str())) {
+        // Forge's own landing (a crash between its push and recording it): asked about before the push (OD5).
+        let l = lock(repo);
+        let _held = l.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::store::git(Path::new(repo), &["update-ref", &github_ref(&base), &fetched, &old]).is_some() {
+            edit(repo, |f| {
+                (f.waiting.github, f.waiting.github_sha) = (None, None);
+                record(f, Step { sha: Some(fetched.clone()), ..step("land") }, "done", "followed forge's own landing");
+            })?;
+        }
     } else {
         // Owner-owned files and features.json (the bar forge verifies against; a fast-forward would bring it here).
         let note = match crate::temper::touches(repo, &old, &fetched, false, &["features.json".to_string()]) {
@@ -994,7 +1222,7 @@ pub fn follow(repo: &str, g: &Github) -> Result<()> {
             }
         }
     }
-    if f.policy.level == "pr" {
+    if above(&f.policy.level) {
         move_main(repo, &base);
     }
     Ok(())
@@ -1056,10 +1284,127 @@ fn move_main(repo: &str, base: &str) {
     }
 }
 
-/// Technical Plan §6: one question per open PR.
-pub fn poll_prs(jobs: &Jobs, repo: &str, g: &Github) -> Result<()> {
+// ---------------------------------------------------------------------------------------------------------------
+// The look at GitHub's PRs (C2a §6), and at level main CI, forge's update and landing (C2b, forge-company-c2b.md).
+
+/// The finishing steps for a PR GitHub already shows landed (C2a's merged path, shared with `land`).
+fn landed(jobs: &Jobs, repo: &str, p: &Pr, head: Option<String>, note: &str, task_note: &str) -> Result<()> {
+    // In this order, so the team's clean-up never discards the job (it would overwrite its review).
+    let _ = jobs.set_review(&p.job, &format!("landed on GitHub (#{})", p.number));
+    // A newer run of the task (back with its worker) works in the same checkout: it is not removed under it.
+    let moved_on = crate::team::load(repo).is_some_and(|t| t.tasks.iter().any(|x| x.jobs.contains(&p.job) && x.worker_job.as_deref() != Some(p.job.as_str())));
+    if let Some(j) = jobs.job(&p.job).filter(|_| !moved_on) {
+        if let (Some(wt), Some(br)) = (&j.worktree, &j.branch) {
+            crate::jobs::remove_worktree(repo, wt, br, false);
+        }
+    }
+    crate::jobs::drop_task_ref(Path::new(repo), &p.job);
+    if p.task.is_some() {
+        let _ = crate::team::pr_landed(repo, &p.job, note, task_note);
+    }
+    let s = Step { id: crate::auth::random_hex(6), at: now_secs(), kind: "landed".into(), job: Some(p.job.clone()), task: p.task.clone(), sha: Some(p.sha.clone()), branch: Some(p.branch.clone()), number: Some(p.number), ..Default::default() };
+    with_ship(repo, |f| {
+        f.prs.iter_mut().filter(|x| x.number == p.number).for_each(|x| {
+            x.state = "merged".into();
+            x.merged_head = head.clone();
+        });
+        record(f, s, "done", note);
+    })
+}
+
+/// Level main acts on a team task's entry only while its task waits in Review with this PR (Technical Plan §4 step 1).
+fn turn(team: Option<&crate::team::Team>, p: &Pr) -> bool {
+    team.is_some_and(|t| t.tasks.iter().any(|x| p.task.as_deref() == Some(x.id.as_str()) && x.worker_job.as_deref() == Some(p.job.as_str()) && x.status == crate::team::TaskStatus::Review && x.pr == Some(p.number)))
+}
+
+fn set_entry(repo: &str, number: u64, f: impl FnOnce(&mut Pr)) -> Result<()> {
+    with_ship(repo, |s| {
+        if let Some(x) = s.prs.iter_mut().find(|x| x.number == number && live(x)) {
+            f(x);
+        }
+    })
+}
+
+/// Changes the entry only while it is still the one `p` was read as (same commit, same state): a look's copy can be
+/// minutes old, and a write meant for an old commit must never reach a new one. True when it changed.
+fn change(repo: &str, p: &Pr, log: Option<(&str, &str, String)>, f: impl FnOnce(&mut Pr)) -> bool {
+    with_ship(repo, |s| {
+        let Some(x) = s.prs.iter_mut().find(|x| x.number == p.number && live(x) && x.sha == p.sha && x.ci == p.ci) else { return false };
+        f(x);
+        if let Some((kind, status, note)) = log {
+            record(s, entry_step(p, kind), status, &note);
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// The entry is still the one `p` was read as.
+fn same(repo: &str, p: &Pr) -> bool {
+    load(repo).is_ok_and(|s| s.prs.iter().any(|x| x.number == p.number && live(x) && x.sha == p.sha && x.ci == p.ci))
+}
+
+fn entry_step(p: &Pr, kind: &str) -> Step {
+    Step { job: Some(p.job.clone()), task: p.task.clone(), sha: Some(p.sha.clone()), branch: Some(p.branch.clone()), number: Some(p.number), ..step(kind) }
+}
+
+/// Hands a task to the owner (OD2): its PR stays open, the run page offers Ship it. `team` false when the team side
+/// is already done (merge_now's ask).
+pub(crate) fn handoff(jobs: &Jobs, repo: &str, p: &Pr, kind: &str, why: &str, team: bool) {
+    let changed = change(repo, p, Some(("handoff", "done", format!("handoff {kind}: {why}"))), |x| {
+        x.ci = "owner".into();
+        x.why = Some(why.into());
+        x.handoff = Some(kind.into());
+    });
+    if !changed {
+        return;
+    }
+    let _ = jobs.set_review(&p.job, &format!("pr #{} waits for you", p.number));
+    if team {
+        let _ = crate::team::pr_to_owner(repo, &p.job, p.number, why);
+    }
+}
+
+/// The plan's "stops at pr": people merge or close it on GitHub; forge only follows.
+pub(crate) fn stop_at_pr(repo: &str, p: &Pr, why: &str) {
+    let changed = change(repo, p, Some(("stop", "done", why.to_string())), |x| {
+        x.ci = "stop".into();
+        x.why = Some(why.into());
+    });
+    if changed {
+        let _ = crate::team::pr_note(repo, &p.job, &format!("{why}: forge stops at the pull request; merge or close it on GitHub"));
+    }
+}
+
+/// The live entry of a worker job.
+pub(crate) fn entry_of(repo: &str, job: &str) -> Option<Pr> {
+    load(repo).ok()?.prs.into_iter().find(|p| p.job == job && live(p))
+}
+
+/// After merge_now: the entry goes back with its worker (`rework`), or stops (the task was cancelled meanwhile).
+pub(crate) fn set_state(repo: &str, job: &str, state: &str) {
+    if let Some(p) = entry_of(repo, job) {
+        if state == "stop" {
+            return stop_at_pr(repo, &p, "cancelled");
+        }
+        change(repo, &p, None, |x| x.ci = state.into());
+    }
+}
+
+fn head_changed(n: u64) -> String {
+    format!("pull request #{n} was changed on GitHub after forge verified it")
+}
+
+const ROUNDS_WHY: &str = "moved 3 times from outside forge while this task waited";
+
+/// Technical Plan §6 (C2a) and §4 (C2b): one question per live PR, then the level-main steps, then at most one release
+/// action in the background. Never waits for the merge lock.
+pub fn poll_prs(jobs: &SharedJobs, repo: &str, g: &Github) -> Result<()> {
     let f = load(repo)?;
     let Some(slug) = slug(repo)? else { return Ok(()) };
+    let main = f.policy.level == "main";
+    let base = f.policy.base.clone();
+    let team = crate::team::load(repo);
     for p in f.prs.iter().filter(|p| live(p)) {
         let (state, head, merge) = match pr_view(g, &slug, p.number) {
             Ok(v) => v,
@@ -1068,40 +1413,26 @@ pub fn poll_prs(jobs: &Jobs, repo: &str, g: &Github) -> Result<()> {
                 continue;
             }
         };
-        let s = Step { job: Some(p.job.clone()), task: p.task.clone(), sha: Some(p.sha.clone()), branch: Some(p.branch.clone()), number: Some(p.number), ..Default::default() };
+        let followed = rev(repo, &github_ref(&base));
         match state.as_str() {
             "MERGED" => {
-                let followed = rev(repo, &github_ref(&f.policy.base));
-                let landed = merge.as_deref().zip(followed.as_deref()).is_some_and(|(m, fo)| is_ancestor(repo, m, fo));
-                if !landed {
+                let in_followed = merge.as_deref().zip(followed.as_deref()).is_some_and(|(m, fo)| is_ancestor(repo, m, fo));
+                if !in_followed {
                     if p.state != "merged_on_github" {
                         with_ship(repo, |f| f.prs.iter_mut().filter(|x| x.number == p.number).for_each(|x| x.state = "merged_on_github".into()))?;
                         if p.task.is_some() {
-                            let _ = crate::team::pr_merged_waiting(repo, &p.job, p.number);
+                            let _ = crate::team::pr_note(repo, &p.job, &format!("Pull request #{} merged on GitHub; counts once you accept GitHub's newer version", p.number));
                         }
                     }
                     continue;
                 }
-                let changed = head.as_deref().filter(|h| *h != p.sha).map(|h| format!("; changed on GitHub after forge verified it (head {})", short(h))).unwrap_or_default();
-                let note = format!("pull request #{} merged on GitHub{changed}", p.number);
-                // In this order, so the team's clean-up never discards the job (it would overwrite its review).
-                let _ = jobs.set_review(&p.job, &format!("landed on GitHub (#{})", p.number));
-                if let Some(j) = jobs.job(&p.job) {
-                    if let (Some(wt), Some(br)) = (&j.worktree, &j.branch) {
-                        crate::jobs::remove_worktree(repo, wt, br, false);
-                    }
+                let ours = f.log.iter().any(|s| s.kind == "land" && s.sha.as_deref() == Some(p.sha.as_str()));
+                if ours {
+                    landed(jobs, repo, p, head, &format!("landed on main: pull request #{}", p.number), &format!("Landed on main: pull request #{}", p.number))?;
+                } else {
+                    let changed = head.as_deref().filter(|h| *h != p.sha).map(|h| format!("; changed on GitHub after forge verified it (head {})", short(h))).unwrap_or_default();
+                    landed(jobs, repo, p, head, &format!("pull request #{} merged on GitHub{changed}", p.number), &format!("Landed: pull request #{} merged on GitHub", p.number))?;
                 }
-                crate::jobs::drop_task_ref(Path::new(repo), &p.job);
-                if p.task.is_some() {
-                    let _ = crate::team::pr_landed(repo, &p.job, p.number, &note);
-                }
-                with_ship(repo, |f| {
-                    f.prs.iter_mut().filter(|x| x.number == p.number).for_each(|x| {
-                        x.state = "merged".into();
-                        x.merged_head = head.clone();
-                    });
-                    record(f, Step { id: crate::auth::random_hex(6), at: now_secs(), kind: "landed".into(), ..s.clone() }, "done", &note);
-                })?;
             }
             "CLOSED" => {
                 let _ = jobs.set_review(&p.job, &format!("pr #{} closed", p.number));
@@ -1110,13 +1441,542 @@ pub fn poll_prs(jobs: &Jobs, repo: &str, g: &Github) -> Result<()> {
                 }
                 with_ship(repo, |f| {
                     f.prs.iter_mut().filter(|x| x.number == p.number).for_each(|x| x.state = "closed".into());
-                    record(f, Step { id: crate::auth::random_hex(6), at: now_secs(), kind: "closed".into(), ..s.clone() }, "done", &format!("pull request #{} was closed on GitHub without merging", p.number));
+                    record(f, entry_step(p, "closed"), "done", &format!("pull request #{} was closed on GitHub without merging", p.number));
                 })?;
+            }
+            "OPEN" if main && p.state == "open" && ["pending", "green", "reship"].contains(&p.ci.as_str()) && turn(team.as_ref(), p) => {
+                let Some(fo) = followed else { continue };
+                if is_ancestor(repo, &p.sha, &fo) {
+                    // GitHub already has it (a crashed landing, or someone pushed it): record what GitHub shows.
+                    landed(jobs, repo, p, head, &format!("landed on main: pull request #{}", p.number), &format!("Landed on main: pull request #{}", p.number))?;
+                } else if p.ci != "reship" && head.as_deref() != Some(p.sha.as_str()) {
+                    // A reship's head moves when forge pushes its update; the release worker owns that entry.
+                    stop_at_pr(repo, p, &head_changed(p.number));
+                } else if p.ci == "pending" && is_ancestor(repo, &fo, &p.sha) {
+                    read_ci(jobs, repo, g, &slug, p, &f.policy.ci);
+                } else if p.ci == "green" && f.waiting.github.is_some() {
+                    let _ = crate::team::pr_note(repo, &p.job, &format!("Pull request #{}: waits for you to accept GitHub's newer version (Release tab)", p.number));
+                }
             }
             _ => {}
         }
     }
+    if main {
+        if let Some(action) = next_action(repo) {
+            start_worker(jobs, repo, action, g.clone());
+        }
+    }
     Ok(())
+}
+
+/// Technical Plan §4's release worker paragraph: the green entry with the oldest last try whose commit contains
+/// `followed`; otherwise the oldest entry needing a re-ship or forge's update.
+fn next_action(repo: &str) -> Option<Action> {
+    let f = load(repo).ok()?;
+    let fo = rev(repo, &github_ref(&f.policy.base))?;
+    let team = crate::team::load(repo);
+    let mine: Vec<&Pr> = f.prs.iter().filter(|p| p.state == "open" && turn(team.as_ref(), p)).collect();
+    if f.waiting.github.is_none() {
+        if let Some(p) = mine.iter().filter(|p| p.ci == "green" && is_ancestor(repo, &fo, &p.sha)).min_by_key(|p| p.last_try) {
+            return Some(Action::Land(p.number));
+        }
+    }
+    let p = mine.iter().filter(|p| p.ci == "reship" || (["pending", "green"].contains(&p.ci.as_str()) && !is_ancestor(repo, &fo, &p.sha))).min_by_key(|p| p.opened)?;
+    Some(if p.ci == "reship" { Action::Reship(p.number) } else { Action::Update(p.number) })
+}
+
+/// Technical Plan §4 steps 5 to 7 for an entry waiting for CI.
+fn read_ci(jobs: &Jobs, repo: &str, g: &Github, slug: &str, p: &Pr, ci: &Ci) {
+    let n = p.number;
+    let verdict = match ci_of(g, slug, &p.sha) {
+        Ok(checks) => ci_verdict(&checks, ci, &p.failed_runs),
+        Err(e) => {
+            eprintln!("release: could not read CI of pull request #{n} of {repo}: {e:#}");
+            Verdict::Pending
+        }
+    };
+    let now = now_secs();
+    if verdict != Verdict::Green && p.green_at != 0 {
+        change(repo, p, None, |x| x.green_at = 0);
+    }
+    match verdict {
+        Verdict::Pending if now - p.ci_since >= CI_TIMEOUT_SECS => handoff(jobs, repo, p, "ci", "CI gave no result for 60 minutes", true),
+        Verdict::Pending => {
+            // The rerun note stays until CI answers.
+            if p.failed_runs.is_empty() && same(repo, p) {
+                let _ = crate::team::pr_note(repo, &p.job, &format!("Pull request #{n}: waiting for CI"));
+            }
+        }
+        Verdict::Owner(why) => handoff(jobs, repo, p, "ci", &why, true),
+        Verdict::Green if ci.required.is_empty() && (p.green_at == 0 || now - p.green_at < g.poll_secs as i64) => {
+            // Every check: green must hold at a second look a poll interval later (OD4).
+            if p.green_at == 0 {
+                change(repo, p, None, |x| x.green_at = now);
+            }
+        }
+        Verdict::Green => {
+            change(repo, p, Some(("ci", "done", "ci green".into())), |x| x.ci = "green".into());
+        }
+        Verdict::Failed(failed) => {
+            let mut runs: Vec<u64> = failed.iter().filter_map(|c| c.run).collect();
+            runs.sort();
+            runs.dedup();
+            // One rerun per commit, of GitHub Actions runs only (OD3); a rerun that fails means no rerun is possible.
+            if !same(repo, p) {
+                return;
+            }
+            if p.failed_runs.is_empty() && !runs.is_empty() && runs.iter().all(|r| rerun(g, slug, *r).is_ok()) {
+                let ids: Vec<u64> = failed.iter().filter(|c| c.run.is_some()).filter_map(|c| c.id).collect();
+                let names: Vec<String> = failed.iter().filter(|c| c.run.is_some()).map(|c| c.name.clone()).collect();
+                let changed = change(repo, p, Some(("rerun", "done", format!("rerun: check {} failed", names.join(", ")))), |x| {
+                    x.failed_runs = ids;
+                    x.ci_since = now;
+                });
+                if changed {
+                    let _ = crate::team::pr_note(repo, &p.job, &format!("Pull request #{n}: check {} failed; forge reran it once", names.join(", ")));
+                }
+            } else {
+                let output = ci_output(repo, g, slug, &failed);
+                if change(repo, p, Some(("ci", "failed", "ci failed".into())), |x| x.ci = "rework".into()) {
+                    let _ = crate::team::pr_ci_failed(repo, &p.job, n, &output);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CheckResult {
+    Success,
+    Failed,
+    Pending,
+    /// neutral, skipped or stale
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Check {
+    pub name: String,
+    pub result: CheckResult,
+    /// The check run's id (None for a commit status).
+    pub id: Option<u64>,
+    /// The GitHub Actions run it belongs to, the only kind forge can rerun.
+    pub run: Option<u64>,
+    pub summary: String,
+}
+
+/// The check runs (latest per name) and commit statuses (latest per context) GitHub reports for `sha`.
+fn ci_of(g: &Github, slug: &str, sha: &str) -> Result<Vec<Check>> {
+    // shortcut: one page of 100 check runs (more count as a pending check, never green); paginate when a repository needs it.
+    let runs: Value = serde_json::from_str(&gh(g, &["api", &format!("repos/{slug}/commits/{sha}/check-runs?per_page=100")], None)?)?;
+    let actions = format!("https://github.com/{}/actions/runs/", slug.to_lowercase());
+    let list = runs["check_runs"].as_array().ok_or_else(|| anyhow!("GitHub's check runs answer has no list"))?;
+    let mut out = vec![];
+    if runs["total_count"].as_u64().is_some_and(|t| t > list.len() as u64) {
+        out.push(Check { name: "(more than 100 check runs: forge reads only the first 100)".into(), result: CheckResult::Pending, id: None, run: None, summary: String::new() });
+    }
+    for r in list {
+        let result = if r["status"] != "completed" {
+            CheckResult::Pending
+        } else {
+            match r["conclusion"].as_str().unwrap_or("") {
+                "success" => CheckResult::Success,
+                "failure" | "timed_out" | "cancelled" | "startup_failure" | "action_required" => CheckResult::Failed,
+                w @ ("neutral" | "skipped" | "stale") => CheckResult::Other(w.into()),
+                _ => CheckResult::Pending,
+            }
+        };
+        // Only this repository's own Actions runs: a check from another app could name any run.
+        let url = r["details_url"].as_str().unwrap_or("").to_lowercase();
+        let run = url.strip_prefix(&actions).and_then(|t| t.split('/').next()).and_then(|n| n.parse().ok());
+        let summary = [r["output"]["title"].as_str(), r["output"]["summary"].as_str()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": ");
+        out.push(Check { name: r["name"].as_str().unwrap_or("").to_string(), result, id: r["id"].as_u64(), run, summary });
+    }
+    let st: Value = serde_json::from_str(&gh(g, &["api", &format!("repos/{slug}/commits/{sha}/status")], None)?)?;
+    for s in st["statuses"].as_array().into_iter().flatten() {
+        let result = match s["state"].as_str().unwrap_or("") {
+            "success" => CheckResult::Success,
+            "failure" | "error" => CheckResult::Failed,
+            _ => CheckResult::Pending,
+        };
+        out.push(Check { name: s["context"].as_str().unwrap_or("").to_string(), result, id: None, run: None, summary: s["description"].as_str().unwrap_or("").to_string() });
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Verdict {
+    Green,
+    Pending,
+    Failed(Vec<Check>),
+    Owner(String),
+}
+
+/// Technical Plan §4 step 6. Reports with the same name are one check (the worst counts), so a stray success never
+/// hides a failure or a pending check; zero checks are never green.
+pub(crate) fn ci_verdict(checks: &[Check], ci: &Ci, failed_runs: &[u64]) -> Verdict {
+    let result = |c: &Check| match &c.result {
+        CheckResult::Failed if c.id.is_some_and(|i| failed_runs.contains(&i)) => CheckResult::Pending,
+        r => r.clone(),
+    };
+    let rank = |r: &CheckResult| match r {
+        CheckResult::Failed => 3,
+        CheckResult::Pending => 2,
+        CheckResult::Other(_) => 1,
+        CheckResult::Success => 0,
+    };
+    let mut by: std::collections::BTreeMap<&str, CheckResult> = Default::default();
+    for c in checks {
+        let r = result(c);
+        let cur = by.entry(c.name.as_str()).or_insert_with(|| r.clone());
+        if rank(&r) > rank(cur) {
+            *cur = r;
+        }
+    }
+    let failed_of = |names: &dyn Fn(&str) -> bool| checks.iter().filter(|c| names(&c.name) && result(c) == CheckResult::Failed).cloned().collect::<Vec<_>>();
+    if !ci.required.is_empty() {
+        let named = |n: &str| ci.required.iter().any(|r| r == n);
+        if ci.required.iter().any(|n| by.get(n.as_str()) == Some(&CheckResult::Failed)) {
+            return Verdict::Failed(failed_of(&named));
+        }
+        if let Some((n, CheckResult::Other(w))) = ci.required.iter().find_map(|n| by.get(n.as_str()).filter(|r| matches!(r, CheckResult::Other(_))).map(|r| (n, r))) {
+            return Verdict::Owner(format!("required check {n} was {w}"));
+        }
+        if ci.required.iter().any(|n| by.get(n.as_str()).is_none_or(|r| *r == CheckResult::Pending)) {
+            return Verdict::Pending;
+        }
+        return Verdict::Green;
+    }
+    if by.values().any(|r| *r == CheckResult::Failed) {
+        return Verdict::Failed(failed_of(&|_| true));
+    }
+    if by.values().any(|r| *r == CheckResult::Pending) || !by.values().any(|r| *r == CheckResult::Success) {
+        return Verdict::Pending;
+    }
+    Verdict::Green
+}
+
+fn rerun(g: &Github, slug: &str, run: u64) -> Result<()> {
+    gh(g, &["run", "rerun", &run.to_string(), "--failed", "--repo", slug], None).map(|_| ())
+}
+
+/// Base64 of `value` as it can appear inside a longer encoded text: starting at each of the three byte offsets, with
+/// the edge characters that depend on the neighbouring bytes dropped.
+fn base64_forms(value: &str) -> Vec<String> {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    (0..3)
+        .map(|k| {
+            let bytes: Vec<u8> = std::iter::repeat_n(0u8, k).chain(value.bytes()).collect();
+            // Only characters fully made of known bits: the last partial one depends on what follows.
+            let full: String = (0..bytes.len() * 8 / 6)
+                .map(|i| {
+                    let (byte, off) = (i * 6 / 8, i * 6 % 8);
+                    let w = (u16::from(bytes[byte]) << 8) | u16::from(*bytes.get(byte + 1).unwrap_or(&0));
+                    A[((w >> (10 - off)) & 63) as usize] as char
+                })
+                .collect();
+            full[(8 * k).div_ceil(6)..].to_string()
+        })
+        .flat_map(|f| {
+            let url = f.replace('+', "-").replace('/', "_");
+            if url == f { vec![f] } else { vec![f, url] }
+        })
+        .collect()
+}
+
+/// OD10: what a worker learns from failed CI: each failed check's name and summary and the last 80 lines of each failed
+/// Actions run's log, without any line holding a stored secret value or its base64.
+fn ci_output(repo: &str, g: &Github, slug: &str, failed: &[Check]) -> String {
+    // Lines holding a value are removed before anything is cut, so a cut never leaves part of a value behind.
+    let forms: Vec<String> = secret_values(repo, crate::team::load(repo).as_ref()).into_iter().flat_map(|(v, _)| base64_forms(&v).into_iter().chain([v])).filter(|f| !f.is_empty()).collect();
+    let clean = |text: &str| text.lines().filter(|l| !forms.iter().any(|f| l.contains(f.as_str()))).collect::<Vec<_>>().join("\n");
+    let mut out = String::new();
+    for c in failed {
+        out.push_str(&clean(&format!("check {} failed", c.name)));
+        let summary = clean(&c.summary);
+        if !summary.is_empty() {
+            out.push_str(&format!(": {}", summary.chars().take(500).collect::<String>()));
+        }
+        out.push('\n');
+    }
+    let mut runs: Vec<u64> = failed.iter().filter_map(|c| c.run).collect();
+    runs.sort();
+    runs.dedup();
+    for r in runs {
+        match gh(g, &["run", "view", &r.to_string(), "--repo", slug, "--log-failed"], None) {
+            Ok(log) => {
+                let log = clean(&log);
+                let lines: Vec<&str> = log.lines().collect();
+                out.push_str(&format!("\nlast lines of the log of run {r}:\n{}\n", lines[lines.len().saturating_sub(80)..].join("\n")));
+            }
+            Err(e) => out.push_str(&format!("\nthe log of run {r} could not be read: {e:#}\n")),
+        }
+    }
+    clean(&out).chars().take(8000).collect()
+}
+
+/// A `follow` or `accept` step brought a commit into `followed` that `sha` lacks: GitHub moved from outside forge
+/// (forge's own landings are `land` steps). Steps from before a rewritten history are not in `followed`.
+fn outside_moved(f: &ShipFile, repo: &str, followed: &str, sha: &str) -> bool {
+    f.log.iter().filter(|s| s.kind == "follow" || s.kind == "accept").filter_map(|s| s.sha.as_deref()).any(|c| is_ancestor(repo, c, followed) && !is_ancestor(repo, c, sha))
+}
+
+/// The checks every release action repeats: level main, not held, never-ship, the method (a loosened method holds).
+fn still_allowed(repo: &str, f: &ShipFile) -> bool {
+    if f.policy.level != "main" || f.held.is_some() || never_ship_problem(repo).is_some() {
+        return false;
+    }
+    if let Some(why) = method_problem(repo) {
+        hold(repo, &why);
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BETWEEN_FETCH_AND_PUSH: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Technical Plan §6 steps 1 to 4: forge combines `followed` with the task's verified commit in its own checkout, with
+/// hardened git and attributes from `followed` (nothing the agent configured), writes the merge commit itself and moves
+/// the clone forward to it. True when it is ready to ship. The caller holds the merge lock.
+fn update(jobs: &Jobs, repo: &str, number: u64, g: &Github) -> Result<bool> {
+    let f = load(repo)?;
+    let Some(p) = f.prs.iter().find(|p| p.number == number && p.state == "open").cloned() else { return Ok(false) };
+    if !still_allowed(repo, &f) || !turn(crate::team::load(repo).as_ref(), &p) || !["pending", "green"].contains(&p.ci.as_str()) {
+        return Ok(false);
+    }
+    let base = f.policy.base.clone();
+    let followed = {
+        let l = lock(repo);
+        let _held = l.lock().unwrap_or_else(|e| e.into_inner());
+        rev(repo, &github_ref(&base))
+    }
+    .ok_or_else(|| anyhow!("{NO_FOLLOWED}"))?;
+    if is_ancestor(repo, &followed, &p.sha) {
+        return Ok(false);
+    }
+    let job = jobs.job(&p.job).ok_or_else(|| anyhow!("forge has no record of job {}", p.job))?;
+    let wt = job.worktree.clone().filter(|w| Path::new(w).is_dir()).ok_or_else(|| anyhow!("the task's checkout is gone"))?;
+    // An outside round counts once forge's merge gave an answer (a commit or a conflict), never on an error.
+    let outside = outside_moved(&f, repo, &followed, &p.sha);
+    let third_round = || -> Result<bool> {
+        if outside && crate::team::count_round(repo, &p.job)? {
+            handoff(jobs, repo, &p, "rounds", &format!("GitHub's {base} {ROUNDS_WHY}"), true);
+            return Ok(true);
+        }
+        Ok(false)
+    };
+    let attr = format!("attr.tree={followed}");
+    let out = git_cmd(repo, g, &["-c", &attr, "merge-tree", "--write-tree", "--name-only", "-z", &followed, &p.sha]).output()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut parts = text.split('\0');
+    let tree = parts.next().unwrap_or("").trim().to_string();
+    let conflict = |files: &str| -> Result<bool> {
+        if change(repo, &p, None, |x| x.ci = "rework".into()) {
+            crate::team::pr_conflict(&job, repo, number, files)?;
+        }
+        Ok(false)
+    };
+    match out.status.code() {
+        Some(0) => {}
+        // A conflict: the conflicting files follow the tree, then an empty entry and git's messages.
+        Some(1) if third_round()? => return Ok(false),
+        Some(1) => return conflict(&parts.take_while(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")),
+        _ => bail!("git merge-tree: {}", String::from_utf8_lossy(&out.stderr).trim()),
+    }
+    let msg = format!("Merge GitHub's {base} into {} (forge)", p.branch);
+    let mut c = git_cmd(repo, g, &["commit-tree", &tree, "-p", &p.sha, "-p", &followed, "-m", &msg]);
+    for (k, v) in [("GIT_AUTHOR_NAME", "forge"), ("GIT_AUTHOR_EMAIL", "forge@localhost"), ("GIT_COMMITTER_NAME", "forge"), ("GIT_COMMITTER_EMAIL", "forge@localhost")] {
+        c.env(k, v);
+    }
+    let out = c.output()?;
+    if !out.status.success() {
+        bail!("git commit-tree: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let m = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if third_round()? {
+        return Ok(false);
+    }
+    // The clone only moves forward to forge's commit (fenced, hooks off); anything else goes back to the worker.
+    let (dir, root) = (Path::new(&wt), Path::new(repo));
+    let moved = crate::jobs::git_task(dir, root, &["merge", "--ff-only", "--quiet", &m]).is_some_and(|o| o.status.success()) && crate::jobs::git_task_text(dir, root, &["rev-parse", "HEAD"]).as_deref() == Some(m.as_str());
+    if !moved || crate::jobs::fetch_task(root, dir, &job.id).ok().as_deref() != Some(m.as_str()) {
+        return conflict("your checkout (forge could not move it to the updated commit)");
+    }
+    // Verified is the clone's head either way; a ship of it runs every check, forge's own verification included.
+    jobs.set_verified(&job.id, Some(m.clone()));
+    if !change(repo, &p, Some(("update", "done", format!("forge combined GitHub's {base} with the task: {}", short(&m)))), |x| x.ci = "reship".into()) {
+        return Ok(false);
+    }
+    let _ = crate::team::pr_note(repo, &p.job, &format!("GitHub's {base} moved: forge checks the updated commit"));
+    Ok(true)
+}
+
+/// Technical Plan §5: GitHub's base moves forward to exactly the verified, CI-green commit, never anything else. The
+/// caller holds the merge lock.
+fn land(jobs: &Jobs, repo: &str, number: u64, g: &Github) -> Result<()> {
+    let f = load(repo)?;
+    let Some(p) = f.prs.iter().find(|p| p.number == number && p.state == "open").cloned() else { return Ok(()) };
+    set_entry(repo, number, |x| x.last_try = now_secs())?;
+    if !still_allowed(repo, &f) || p.ci != "green" || !turn(crate::team::load(repo).as_ref(), &p) {
+        return Ok(());
+    }
+    let base = f.policy.base.clone();
+    let slug = slug(repo)?.ok_or_else(|| anyhow!("the project has no origin on GitHub"))?;
+    let (state, head, _) = pr_view(g, &slug, number)?;
+    if state != "OPEN" {
+        return Ok(());
+    }
+    if head.as_deref() != Some(p.sha.as_str()) {
+        stop_at_pr(repo, &p, &head_changed(number));
+        return Ok(());
+    }
+    let fetched = fetch_base(repo, g, &slug, &base)?;
+    let followed = {
+        let l = lock(repo);
+        let _held = l.lock().unwrap_or_else(|e| e.into_inner());
+        rev(repo, &github_ref(&base))
+    }
+    .ok_or_else(|| anyhow!("{NO_FOLLOWED}"))?;
+    #[cfg(test)]
+    BETWEEN_FETCH_AND_PUSH.with(|h| {
+        if let Some(h) = h.borrow().as_ref() {
+            h();
+        }
+    });
+    // GitHub's base must be exactly what forge follows, and the commit must contain it: a fast-forward of it.
+    if fetched != followed {
+        return Ok(());
+    }
+    if !is_ancestor(repo, &p.sha, &followed) {
+        if !is_ancestor(repo, &followed, &p.sha) {
+            return Ok(());
+        }
+        match protection(g, &slug, &base) {
+            Ok(Some(kind)) => {
+                stop_at_pr(repo, &p, &protected_why(&base, &kind));
+                return Ok(());
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("release: could not read GitHub's protection of {base} for {repo}: {e:#}; forge tries again at a later look");
+                return Ok(());
+            }
+        }
+        // Cancelling takes the team lock, not the merge lock: ask again right before the push.
+        if !turn(crate::team::load(repo).as_ref(), &p) || !same(repo, &p) {
+            return Ok(());
+        }
+        let id = step_started(repo, Step { branch: Some(base.clone()), ..entry_step(&p, "land") })?;
+        // A normal push: GitHub takes it only as a fast-forward. The only push to a base outside repository creation.
+        match push(repo, g, &slug, &format!("{}:refs/heads/{base}", p.sha)) {
+            Ok(Pushed::Ok) => step_end(repo, &id, "done", &format!("landed on {base}: pull request #{number}")),
+            Ok(Pushed::Rejected(why)) => {
+                step_end(repo, &id, "failed", &why);
+                return Ok(());
+            }
+            Err(e) => {
+                step_end(repo, &id, "failed", &format!("{e:#}"));
+                return Ok(());
+            }
+        }
+        // Followed moves only from the value fetched to the commit; an Accept meanwhile leaves it to the next look.
+        let l = lock(repo);
+        let _held = l.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::store::git(Path::new(repo), &["update-ref", &github_ref(&base), &p.sha, &followed]).is_none() {
+            return Ok(());
+        }
+    }
+    landed(jobs, repo, &p, Some(p.sha.clone()), &format!("landed on main: pull request #{number}"), &format!("Landed on main: pull request #{number}"))?;
+    move_main(repo, &base);
+    Ok(())
+}
+
+// The release worker (Technical Plan §4): one action at a time per repository, holding the merge lock, while the team's
+// background work yields to it.
+static WANTS: std::sync::LazyLock<Mutex<HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+static ACTING: std::sync::LazyLock<Mutex<HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
+pub(crate) static SPAWN_WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static PANIC_IN_WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A release action waits for the repository's merge lock: the team's background work takes no further item.
+pub fn wants_lock(repo: &str) -> bool {
+    WANTS.lock().unwrap().contains(repo)
+}
+
+#[cfg(test)]
+pub(crate) fn set_wants(repo: &str, on: bool) {
+    if on { WANTS.lock().unwrap().insert(repo.into()) } else { WANTS.lock().unwrap().remove(repo) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Land(u64),
+    Update(u64),
+    Reship(u64),
+}
+
+fn start_worker(jobs: &SharedJobs, repo: &str, action: Action, g: Github) {
+    if !ACTING.lock().unwrap().insert(repo.to_string()) {
+        return;
+    }
+    let (j, r) = (jobs.clone(), repo.to_string());
+    let run = move || {
+        if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&j, &r, action, &g))) {
+            eprintln!("release: the release worker for {r} panicked: {:?}", p.downcast_ref::<&str>());
+        }
+        ACTING.lock().unwrap().remove(&r);
+    };
+    // In unit tests the worker runs on the calling thread, where the test stand-in for GitHub is set.
+    #[cfg(test)]
+    if !SPAWN_WORKER.load(std::sync::atomic::Ordering::SeqCst) {
+        return run();
+    }
+    tokio::task::spawn_blocking(run);
+}
+
+struct Yield(String);
+
+impl Drop for Yield {
+    fn drop(&mut self) {
+        WANTS.lock().unwrap().remove(&self.0);
+    }
+}
+
+fn act(jobs: &SharedJobs, repo: &str, action: Action, g: &Github) {
+    WANTS.lock().unwrap().insert(repo.to_string());
+    let _flag = Yield(repo.to_string());
+    #[cfg(test)]
+    if PANIC_IN_WORKER.load(std::sync::atomic::Ordering::SeqCst) {
+        panic!("test: the release worker panics");
+    }
+    let lock = crate::jobs::merge_lock(Path::new(repo));
+    let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let reship = match action {
+        Action::Land(n) => {
+            if let Err(e) = land(jobs, repo, n, g) {
+                eprintln!("release: could not land pull request #{n} of {repo}: {e:#}");
+            }
+            None
+        }
+        Action::Update(n) => match update(jobs, repo, n, g) {
+            Ok(ready) => ready.then_some(n),
+            Err(e) => {
+                eprintln!("release: could not update pull request #{n} of {repo}: {e:#}");
+                None
+            }
+        },
+        Action::Reship(n) => Some(n),
+    };
+    // Jobs::merge takes the lock itself; the flag stays up so the re-ship does not queue behind the team's work.
+    drop(held);
+    if let Some(p) = reship.and_then(|n| load(repo).ok()?.prs.into_iter().find(|p| p.number == n && live(p) && p.ci == "reship")) {
+        crate::team::merge_now(jobs, repo, &p.job);
+    }
 }
 
 static LOOKS: std::sync::LazyLock<Mutex<HashMap<String, i64>>> = std::sync::LazyLock::new(Default::default);
@@ -1158,7 +2018,7 @@ pub fn accept_github(repo: &str, sha: &str) -> Result<()> {
             record(f, Step { sha: Some(fetched.clone()), ..step("accept") }, "done", &format!("the owner accepted GitHub's {base} at {}", short(&fetched)));
         })?;
     }
-    if f.policy.level == "pr" {
+    if above(&f.policy.level) {
         move_main(repo, &base);
     }
     look_soon(repo);
@@ -1184,7 +2044,7 @@ pub fn tick(jobs: &SharedJobs) {
     let g = Github::current();
     for repo in crate::store::list_repos() {
         let Ok(f) = load(&repo) else { continue };
-        if f.policy.level != "pr" && !f.prs.iter().any(live) {
+        if !above(&f.policy.level) && !f.prs.iter().any(live) {
             continue;
         }
         let now = now_secs();
@@ -1219,7 +2079,7 @@ pub(crate) mod fixture {
         pub home: tempfile::TempDir,
         pub github: PathBuf,
         pub repo: String,
-        pub jobs: Jobs,
+        pub jobs: SharedJobs,
         _env: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -1266,7 +2126,7 @@ pub(crate) mod fixture {
         unsafe { std::env::set_var("FORGE_CLI", &cli) };
         Github::set_for_test(Some(Github { gh: fake_gh(), root: Some(github.clone()), poll_secs: 0 }));
         GIT_CALLS.lock().unwrap().clear();
-        Some(Fx { home, github, repo, jobs: Jobs::default(), _env: env })
+        Some(Fx { home, github, repo, jobs: Arc::new(Jobs::default()), _env: env })
     }
 
     impl Fx {
@@ -1924,5 +2784,729 @@ mod tests {
             with_ship("/r", |f| f.log.push(step("follow"))).unwrap();
         }
         assert_eq!(load("/r").unwrap().log.len(), 300);
+    }
+}
+
+/// Company C2b (docs/designs/forge-company-c2b.md): level main on the fake GitHub. Test ids R1 to R31 from the design.
+#[cfg(test)]
+mod c2b {
+    use super::fixture::*;
+    use super::*;
+    use crate::team::TaskStatus;
+    use serde_json::json;
+
+    const SLUG: &str = "owner/sandbox";
+
+    fn to_main(fx: &Fx, required: &[&str], wait: bool) {
+        set_policy(&fx.repo, Ship { level: "main".into(), ci: Ci { wait, required: required.iter().map(|s| s.to_string()).collect() }, ..Default::default() }, None).unwrap();
+    }
+
+    /// Ships one finished task and puts it in Review with its PR, as the team's merge does.
+    fn pr_open(fx: &Fx, tid: &str, id: &str) -> u64 {
+        let msg = fx.jobs.merge(id, false, false).unwrap();
+        let n: u64 = msg[PR_OPEN.len()..].split(':').next().unwrap().parse().unwrap();
+        review(fx, tid, n);
+        n
+    }
+
+    fn review(fx: &Fx, tid: &str, n: u64) {
+        crate::team::with_team(&fx.repo, |t| {
+            let x = t.tasks.iter_mut().find(|x| x.id == tid).unwrap();
+            x.status = TaskStatus::Review;
+            x.pr = Some(n);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Tasks `(id, job, files)`, all on today's followed, each shipped as a PR.
+    fn open(fx: &Fx, specs: &[(&str, &str, &[(&str, &str)])]) -> Vec<(String, String)> {
+        let made: Vec<(String, String)> = specs.iter().map(|(t, j, files)| fx.task(j, &format!("Task {t}"), files)).collect();
+        let rows: Vec<(&str, &str, &str, Option<&str>)> = specs.iter().zip(&made).map(|((t, _, _), (id, _))| (*t, id.as_str(), "merging", None)).collect();
+        fx.team(&rows);
+        for ((t, _, _), (id, _)) in specs.iter().zip(&made) {
+            pr_open(fx, t, id);
+        }
+        made
+    }
+
+    fn look(fx: &Fx) {
+        follow(&fx.repo, &fx.g()).unwrap();
+        poll_prs(&fx.jobs, &fx.repo, &fx.g()).unwrap();
+    }
+
+    fn entry(fx: &Fx, n: u64) -> Pr {
+        load(&fx.repo).unwrap().prs.into_iter().find(|p| p.number == n).unwrap()
+    }
+
+    fn check(fx: &Fx, sha: &str, name: &str, conclusion: &str) {
+        fx.gh(&["checks", "set", SLUG, sha, name, "completed", conclusion]);
+    }
+
+    fn verified(fx: &Fx, id: &str) -> String {
+        fx.jobs.job(id).unwrap().verified_sha.unwrap()
+    }
+
+    fn lands(fx: &Fx) -> usize {
+        load(&fx.repo).unwrap().log.iter().filter(|s| s.kind == "land" && s.status != "started" && s.note.starts_with("landed on")).count()
+    }
+
+    /// R1, R29: the CI judge.
+    #[test]
+    fn the_ci_judge_never_finds_green_in_nothing() {
+        let c = |name: &str, result: CheckResult, id: Option<u64>| Check { name: name.into(), result, id, run: None, summary: String::new() };
+        let named = Ci { wait: true, required: vec!["test".into()] };
+        let every = Ci::default();
+        use CheckResult::*;
+        assert_eq!(ci_verdict(&[c("test", Success, Some(1))], &named, &[]), Verdict::Green);
+        assert_eq!(ci_verdict(&[c("lint", Success, Some(1))], &named, &[]), Verdict::Pending, "a named check missing");
+        assert!(matches!(ci_verdict(&[c("test", Failed, Some(1))], &named, &[]), Verdict::Failed(f) if f.len() == 1));
+        assert_eq!(ci_verdict(&[c("test", Other("skipped".into()), Some(1))], &named, &[]), Verdict::Owner("required check test was skipped".into()));
+        assert_eq!(ci_verdict(&[], &every, &[]), Verdict::Pending, "zero checks are never green");
+        assert_eq!(ci_verdict(&[c("a", Success, Some(1)), c("b", Other("skipped".into()), Some(2))], &every, &[]), Verdict::Green);
+        assert_eq!(ci_verdict(&[c("a", Success, Some(1)), c("b", Pending, Some(2))], &every, &[]), Verdict::Pending);
+        assert_eq!(ci_verdict(&[c("b", Other("neutral".into()), Some(2))], &every, &[]), Verdict::Pending, "nothing succeeded");
+        assert!(matches!(ci_verdict(&[c("a", Success, Some(1)), c("ci/x", Failed, None)], &every, &[]), Verdict::Failed(_)), "a status error");
+        assert_eq!(ci_verdict(&[c("test", Success, None)], &named, &[]), Verdict::Green, "a status success satisfies a named check");
+        assert!(matches!(ci_verdict(&[c("test", Success, None), c("test", Failed, Some(3))], &named, &[]), Verdict::Failed(_)), "a stray success never hides a failure");
+        assert_eq!(ci_verdict(&[c("test", Success, None), c("test", Pending, Some(3))], &named, &[]), Verdict::Pending);
+        assert_eq!(ci_verdict(&[c("test", Failed, Some(7))], &named, &[7]), Verdict::Pending, "the run forge reran");
+    }
+
+    /// OD10: a stored value is caught in base64 at each offset inside a longer encoded text.
+    #[test]
+    fn base64_forms_catch_a_value_at_every_offset() {
+        let value = "sk_live_12345678";
+        let forms = base64_forms(value);
+        for prefix in ["", "x", "xy", "xyz"] {
+            let mut child = Command::new("base64").args(["-w", "0"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(format!("{prefix}{value};").as_bytes()).unwrap();
+            let enc = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+            assert!(forms.iter().any(|f| enc.contains(f.as_str())), "{prefix:?}: {enc} has none of {forms:?}");
+        }
+        assert!(forms.iter().all(|f| f.len() >= 16));
+    }
+
+    /// R2, R31: a task lands as exactly its verified commit after green CI; only a fast-forward push to the base.
+    #[test]
+    fn a_task_lands_on_main_as_its_verified_commit_after_green_ci() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000001-agent", &[("hello.txt", "hello\n")])]);
+        let (id, sha) = (&v[0].0, &v[0].1);
+        let before = fx.on_github("main");
+        assert_eq!(entry(&fx, 1).ci, "pending");
+        look(&fx);
+        assert_eq!(fx.on_github("main"), before, "nothing lands before CI");
+        assert_eq!(fx.task_of("T1").note.as_deref(), Some("Pull request #1: waiting for CI"));
+        check(&fx, sha, "test", "success");
+        look(&fx);
+        assert_eq!(fx.on_github("main").as_deref(), Some(sha.as_str()));
+        assert_eq!(fx.rev("refs/forge/github/main").as_deref(), Some(sha.as_str()));
+        assert_eq!(fx.rev("refs/heads/main").as_deref(), Some(sha.as_str()), "local main follows");
+        let t = fx.task_of("T1");
+        assert_eq!((t.status, t.note.as_deref(), t.pr), (TaskStatus::Done, Some("Landed on main: pull request #1"), None));
+        assert!(!Path::new(fx.jobs.job(id).unwrap().worktree.as_deref().unwrap()).exists(), "its clone is removed");
+        let f = load(&fx.repo).unwrap();
+        assert!(f.log.iter().any(|s| s.kind == "land" && s.status == "done" && s.sha.as_deref() == Some(sha.as_str())));
+        assert_eq!(f.prs[0].state, "merged");
+        look(&fx);
+        assert_eq!(lands(&fx), 1, "landed once");
+
+        // Every argument list: never forced; the only push to the base is the verified commit.
+        let calls = GIT_CALLS.lock().unwrap().clone();
+        let gh: Vec<Vec<String>> = fx.calls().lines().map(|l| l.split(' ').map(String::from).collect()).collect();
+        let mut to_base = 0;
+        for args in calls.iter().chain(gh.iter()) {
+            for a in args {
+                assert!(!["--force", "--force-with-lease", "--mirror", "--delete", "-f"].contains(&a.as_str()), "{args:?}");
+                assert!(!a.starts_with('+') || a.contains(":refs/forge/github-fetched/"), "{args:?}");
+                if a.ends_with(":refs/heads/main") {
+                    assert_eq!(a, &format!("{sha}:refs/heads/main"), "{args:?}");
+                    to_base += 1;
+                }
+            }
+        }
+        assert_eq!(to_base, 1);
+    }
+
+    /// R3, R4: every-check green must hold for a second look; with CI off forge lands at the next look.
+    #[test]
+    fn every_check_green_holds_for_two_looks_and_no_ci_lands_at_once() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &[], true);
+        let v = open(&fx, &[("T1", "1795662000002-agent", &[("a1.txt", "1\n")])]);
+        let sha = &v[0].1;
+        let before = fx.on_github("main");
+        check(&fx, sha, "lint", "success");
+        look(&fx);
+        assert_eq!((entry(&fx, 1).ci.as_str(), entry(&fx, 1).green_at != 0, fx.on_github("main")), ("pending", true, before.clone()), "the first green look only records it");
+        fx.gh(&["checks", "set", SLUG, sha, "late", "queued"]);
+        look(&fx);
+        assert_eq!((entry(&fx, 1).ci.as_str(), entry(&fx, 1).green_at), ("pending", 0), "a late check stops it");
+        check(&fx, sha, "late", "success");
+        look(&fx);
+        assert_eq!(fx.on_github("main"), before);
+        look(&fx);
+        assert_eq!(fx.on_github("main").as_deref(), Some(sha.as_str()));
+
+        let mut p = load(&fx.repo).unwrap().policy;
+        p.ci.wait = false;
+        set_policy(&fx.repo, p, None).unwrap();
+        let (id2, sha2) = fx.task("1795662000003-agent", "Task T2", &[("a2.txt", "2\n")]);
+        fx.team(&[("T2", &id2, "merging", None)]);
+        pr_open(&fx, "T2", &id2);
+        assert_eq!(entry(&fx, 2).ci, "green");
+        look(&fx);
+        assert_eq!(fx.on_github("main").as_deref(), Some(sha2.as_str()));
+    }
+
+    /// R5, R16, R23 (raising): protection refuses, unknown names warn, earlier PRs and hand-started or outside-text
+    /// work stop at their PRs, a green entry reads CI again after a raise.
+    #[test]
+    fn raising_to_main_refuses_protection_and_only_main_shipped_work_lands() {
+        let Some(fx) = new() else { return };
+        git_in(fx.root(), &["remote", "remove", "origin"]);
+        let main_policy = Ship { level: "main".into(), ci: Ci { wait: true, required: vec!["test".into()] }, ..Default::default() };
+        assert!(raise_check(&fx.repo, &main_policy).problems.join(" | ").contains("create the repository at Pull request first, then raise it to Land on main"));
+        git_in(fx.root(), &["remote", "add", "origin", "https://github.com/owner/sandbox.git"]);
+
+        fx.raise();
+        let (a, _) = fx.task("1795662000004-agent", "Task T1", &[("features.json", "{\"features\": [{\"id\": \"x\", \"path\": null}]}\n")]);
+        let (o, _) = fx.task("1795662000005-agent", "Task T3", &[("o.txt", "o\n")]);
+        let (solo, solo_sha) = fx.task("1795662000006-agent", "By hand", &[("s.txt", "s\n")]);
+        fx.team(&[("T1", &a, "merging", None), ("T3", &o, "merging", Some("GitHub issues #4"))]);
+        pr_open(&fx, "T1", &a);
+        pr_open(&fx, "T3", &o);
+        fx.jobs.merge(&solo, false, false).unwrap();
+        assert!(load(&fx.repo).unwrap().prs.iter().all(|p| p.ci.is_empty()));
+
+        for (how, refusal) in [("classic", "GitHub protects main (branch protection): forge never lands on a protected branch. Keep the project at Pull request"), ("ruleset", "GitHub protects main (a ruleset)")] {
+            fx.gh(&["protect", SLUG, "main", how]);
+            let e = set_policy(&fx.repo, main_policy.clone(), None).unwrap_err().to_string();
+            assert!(e.contains(refusal), "{e}");
+        }
+        fx.gh(&["protect", SLUG, "main", "off"]);
+        fx.gh(&["fail-protection", SLUG, "on"]);
+        assert!(set_policy(&fx.repo, main_policy.clone(), None).unwrap_err().to_string().contains("forge could not read GitHub's protection of main"));
+        fx.gh(&["fail-protection", SLUG, "off"]);
+        assert_eq!(load(&fx.repo).unwrap().policy.level, "pr");
+        let r = raise_check(&fx.repo, &Ship { ci: Ci { wait: true, required: vec!["nope".into()] }, ..main_policy.clone() });
+        assert!(r.ok, "{:?}", r.problems);
+        assert_eq!(r.warnings, ["check nope did not run on main's latest commit: check the name"]);
+        assert_eq!(r.ci, "Forge lands a task when CI check nope is green on its exact commit");
+        set_policy(&fx.repo, main_policy.clone(), None).unwrap();
+        assert_eq!(load(&fx.repo).unwrap().log.last().unwrap().note, "set to Land on main");
+        assert!(load(&fx.repo).unwrap().prs.iter().all(|p| p.ci == "stop"), "PRs opened at Pull request stay pull requests");
+        set_policy(&fx.repo, Ship { level: "pr".into(), ..main_policy.clone() }, None).unwrap();
+        assert_eq!(load(&fx.repo).unwrap().log.last().unwrap().note, "set to Pull request");
+        set_policy(&fx.repo, main_policy.clone(), None).unwrap();
+        assert!(load(&fx.repo).unwrap().prs.iter().all(|p| p.ci == "stop"), "stopped across main, pr, main");
+
+        // Shipped at main: outside text and a hand-started job stop; a plain task waits for CI.
+        let (o2, o2_sha) = fx.task("1795662000007-agent", "Task T5", &[("o2.txt", "o\n")]);
+        let (solo2, solo2_sha) = fx.task("1795662000008-agent", "By hand again", &[("s2.txt", "s\n")]);
+        let (p4, _) = fx.task("1795662000009-agent", "Task T4", &[("p4.txt", "p\n")]);
+        fx.team(&[("T1", &a, "review", None), ("T3", &o, "review", Some("GitHub issues #4")), ("T5", &o2, "merging", Some("GitHub issues #5")), ("T4", &p4, "merging", None)]);
+        review(&fx, "T1", 1);
+        review(&fx, "T3", 2);
+        let n5 = pr_open(&fx, "T5", &o2);
+        assert!(fx.jobs.merge(&solo2, false, false).unwrap().starts_with(PR_OPEN));
+        let n4 = pr_open(&fx, "T4", &p4);
+        assert_eq!((entry(&fx, n5).ci.as_str(), entry(&fx, n4).ci.as_str()), ("stop", "pending"));
+        assert_eq!(load(&fx.repo).unwrap().prs.iter().filter(|p| p.ci == "stop").count(), 5);
+        let before = fx.on_github("main");
+        for sha in [&o2_sha, &solo2_sha, &solo_sha] {
+            check(&fx, sha, "test", "success");
+        }
+        look(&fx);
+        look(&fx);
+        assert_eq!(fx.on_github("main"), before, "stopped entries never land");
+        // A green entry reads CI again after main, pr, main.
+        with_ship(&fx.repo, |f| f.prs.iter_mut().filter(|p| p.number == n4).for_each(|p| p.ci = "green".into())).unwrap();
+        set_policy(&fx.repo, Ship { level: "pr".into(), ..main_policy.clone() }, None).unwrap();
+        set_policy(&fx.repo, main_policy, None).unwrap();
+        assert_eq!((entry(&fx, n4).ci.as_str(), entry(&fx, n4).green_at), ("pending", 0));
+    }
+
+    /// R6: one rerun of a failed Actions check, then back to the worker with CI's log, stored values removed; a failed
+    /// commit status goes back at once.
+    #[test]
+    fn a_failed_check_is_rerun_once_then_goes_back_with_a_clean_log() {
+        let Some(fx) = new() else { return };
+        std::fs::write(fx.root().join(".env"), "STRIPE_KEY=sk_live_12345678\n").unwrap();
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000010-agent", &[("a1.txt", "1\n")]), ("T2", "1795662000011-agent", &[("a2.txt", "2\n")])]);
+        let (sha, sha2) = (&v[0].1, &v[1].1);
+        let mut child = Command::new("base64").args(["-w", "0"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"token=sk_live_12345678;").unwrap();
+        let encoded = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        fx.gh(&["log", "set", SLUG, "41", &format!("setup ok\nusing sk_live_12345678 here\nheader {encoded}\nError: expected hello")]);
+        fx.gh(&["checks", "set", SLUG, sha, "test", "completed", "failure", "41"]);
+        fx.gh(&["statuses", "set", SLUG, sha2, "test", "failure"]);
+        look(&fx);
+        assert!(fx.calls().contains("run rerun 41 --failed --repo owner/sandbox"), "{}", fx.calls());
+        assert_eq!(entry(&fx, 1).failed_runs, [1]);
+        assert_eq!(fx.task_of("T1").note.as_deref(), Some("Pull request #1: check test failed; forge reran it once"));
+        let t2 = fx.task_of("T2");
+        assert_eq!((t2.status, t2.attempts, entry(&fx, 2).ci.as_str()), (TaskStatus::Todo, 1, "rework"), "a failed status has no rerun");
+        assert_eq!(fx.calls().matches("run rerun").count(), 1);
+        look(&fx);
+        assert_eq!(fx.task_of("T1").status, TaskStatus::Review, "the rerun is pending");
+        fx.gh(&["checks", "set", SLUG, sha, "test", "completed", "failure", "41"]);
+        look(&fx);
+        let t = fx.task_of("T1");
+        assert_eq!((t.status, t.attempts, t.pr, entry(&fx, 1).ci.as_str()), (TaskStatus::Todo, 1, None, "rework"));
+        let fb = t.feedback.unwrap();
+        assert!(fb.starts_with("CI failed on GitHub (pull request #1):\n") && fb.contains("Error: expected hello") && fb.contains("setup ok"), "{fb}");
+        assert!(!fb.contains("sk_live") && !fb.contains(&encoded) && !fb.contains("header"), "{fb}");
+        assert_eq!(fx.calls().matches("run rerun").count(), 1, "one rerun per commit");
+    }
+
+    /// R7, R8, R10, R23 (landing): silent CI and a skipped named check go to the owner; Ship it lands without CI, but
+    /// never on a protected base; unreadable protection lands nothing; a merge on GitHub still finishes a task.
+    #[test]
+    fn the_owner_decides_silent_or_skipped_ci_and_protection_stops_a_landing() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000012-agent", &[("a1.txt", "1\n")]), ("T2", "1795662000013-agent", &[("a2.txt", "2\n")]), ("T3", "1795662000014-agent", &[("a3.txt", "3\n")])]);
+        with_ship(&fx.repo, |f| f.prs[0].ci_since = now_secs() - 61 * 60).unwrap();
+        check(&fx, &v[1].1, "test", "skipped");
+        look(&fx);
+        let t1 = fx.task_of("T1");
+        assert_eq!((t1.status, t1.awaiting_lead, t1.pr), (TaskStatus::Blocked, false, Some(1)));
+        assert_eq!(t1.note.as_deref(), Some("CI gave no result for 60 minutes: press Ship it, or merge or close pull request #1 on GitHub"));
+        assert_eq!(fx.jobs.job(&v[0].0).unwrap().review.as_deref(), Some("pr #1 waits for you"));
+        assert_eq!((entry(&fx, 1).ci.as_str(), entry(&fx, 1).handoff.as_deref()), ("owner", Some("ci")));
+        assert_eq!(entry(&fx, 2).why.as_deref(), Some("required check test was skipped"));
+        assert_eq!(fx.task_of("T2").status, TaskStatus::Blocked);
+
+        // Ship it on T2: green without waiting; then protection appears before the landing.
+        let job2 = fx.jobs.job(&v[1].0).unwrap();
+        shown_commit_matches(&job2, Some(&v[1].1)).unwrap();
+        assert_eq!(fx.jobs.merge(&v[1].0, false, true).unwrap(), "opened pull request #2: https://github.com/owner/sandbox/pull/2");
+        assert_eq!(entry(&fx, 2).ci, "green");
+        assert!(load(&fx.repo).unwrap().log.iter().any(|s| s.note == "the owner chose to land it"));
+        assert_eq!((fx.task_of("T2").status, fx.task_of("T2").pr), (TaskStatus::Review, Some(2)));
+        let before = fx.on_github("main");
+        fx.gh(&["protect", SLUG, "main", "classic"]);
+        look(&fx);
+        assert_eq!((entry(&fx, 2).ci.as_str(), fx.on_github("main")), ("stop", before.clone()));
+        let t2 = fx.task_of("T2");
+        assert_eq!(t2.status, TaskStatus::Review);
+        assert!(t2.note.unwrap().ends_with("forge stops at the pull request; merge or close it on GitHub"));
+
+        // Unreadable protection: nothing pushed, still green; readable again: it lands.
+        fx.gh(&["protect", SLUG, "main", "off"]);
+        fx.gh(&["fail-protection", SLUG, "on"]);
+        check(&fx, &v[2].1, "test", "success");
+        look(&fx);
+        assert_eq!((entry(&fx, 3).ci.as_str(), fx.on_github("main")), ("green", before));
+        fx.gh(&["fail-protection", SLUG, "off"]);
+        look(&fx);
+        assert_eq!(fx.on_github("main").as_deref(), Some(v[2].1.as_str()));
+
+        // T1 is merged on GitHub by a person: done, as at C2a.
+        fx.gh(&["pr", "merge", "1", "--repo", SLUG, "--squash"]);
+        look(&fx);
+        assert_eq!(fx.task_of("T1").status, TaskStatus::Done);
+    }
+
+    /// R11, R12, R17, R30: after a forge landing the other task is combined by forge itself (attributes and drivers of
+    /// the agent's clone ignored), checked by forge only, and lands after CI; auto-merge off asks nothing again.
+    #[test]
+    fn forge_updates_a_task_after_another_landed_without_another_review() {
+        let Some(fx) = new() else { return };
+        std::fs::write(fx.root().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        git_in(fx.root(), &["commit", "-qam", "longer a"]);
+        git_in(fx.root(), &["push", "-q", &fx.bare().to_string_lossy(), "HEAD:main"]);
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000015-agent", &[("a.txt", "zero\none\ntwo\nthree\n")]), ("T2", "1795662000016-agent", &[("a.txt", "one\ntwo\nthree\nfour\n"), (".gitattributes", "a.txt merge=evil\n")])]);
+        let wt2 = fx.jobs.job(&v[1].0).unwrap().worktree.unwrap();
+        git_in(Path::new(&wt2), &["config", "merge.evil.driver", "sh -c 'echo pwned > %A'"]);
+        crate::team::with_team(&fx.repo, |t| {
+            t.auto_merge = false;
+            Ok(())
+        })
+        .unwrap();
+        let jobs_before = fx.task_of("T2").jobs.len();
+        check(&fx, &v[0].1, "test", "success");
+        check(&fx, &v[1].1, "test", "success");
+        look(&fx);
+        assert_eq!(fx.on_github("main").as_deref(), Some(v[0].1.as_str()), "the first green lands");
+        assert_eq!(entry(&fx, 2).ci, "green");
+        look(&fx);
+        let m = verified(&fx, &v[1].0);
+        assert_ne!(m, v[1].1);
+        let parents = crate::store::git(fx.root(), &["rev-list", "--parents", "-n", "1", &m]).unwrap();
+        assert_eq!(parents, format!("{m} {} {}", v[1].1, v[0].1));
+        assert_eq!(crate::store::git(fx.root(), &["log", "-1", "--format=%an <%ae>|%cn|%s", &m]).unwrap(), format!("forge <forge@localhost>|forge|Merge GitHub's main into {} (forge)", entry(&fx, 2).branch));
+        assert_eq!(crate::store::git(Path::new(&wt2), &["rev-parse", "HEAD"]).as_deref(), Some(m.as_str()));
+        assert_eq!(crate::store::git(fx.root(), &["show", &format!("{m}:a.txt")]).unwrap(), "zero\none\ntwo\nthree\nfour", "the clone's merge driver never ran");
+        let plain = crate::store::git(fx.root(), &["merge-tree", "--write-tree", &v[0].1, &v[1].1]).unwrap();
+        assert_eq!(crate::store::git(fx.root(), &["rev-parse", &format!("{m}^{{tree}}")]).as_deref(), Some(plain.as_str()));
+        let t2 = fx.task_of("T2");
+        assert_eq!((t2.status, t2.pr, t2.base_rounds, t2.jobs.len(), t2.verify_job), (TaskStatus::Review, Some(2), 0, jobs_before, None), "no verifier or Spark ran");
+        assert_eq!(fx.on_github(&entry(&fx, 2).branch).as_deref(), Some(m.as_str()));
+        assert_eq!((entry(&fx, 2).ci.as_str(), entry(&fx, 2).sha.as_str()), ("pending", m.as_str()));
+        check(&fx, &m, "test", "success");
+        look(&fx);
+        assert_eq!(fx.on_github("main").as_deref(), Some(m.as_str()));
+        assert_eq!(fx.task_of("T2").status, TaskStatus::Done);
+    }
+
+    /// R13: a conflict goes back to the worker with GitHub's newer version in its clone; nothing is pushed.
+    #[test]
+    fn a_conflicting_update_goes_back_to_the_worker() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000017-agent", &[("a.txt", "t1\n")]), ("T2", "1795662000018-agent", &[("a.txt", "t2\n")])]);
+        check(&fx, &v[0].1, "test", "success");
+        look(&fx);
+        let branch = entry(&fx, 2).branch;
+        look(&fx);
+        let t2 = fx.task_of("T2");
+        assert_eq!((t2.status, t2.pr, t2.attempts, t2.verify_job, entry(&fx, 2).ci.as_str()), (TaskStatus::Todo, None, 0, None, "rework"));
+        assert!(t2.feedback.unwrap().contains("conflicts with your branch in: a.txt"));
+        let wt2 = fx.jobs.job(&v[1].0).unwrap().worktree.unwrap();
+        assert_eq!(crate::store::git(Path::new(&wt2), &["rev-parse", "refs/remotes/origin/main"]), fx.rev("refs/forge/github/main"));
+        assert_eq!(fx.on_github(&branch).as_deref(), Some(v[1].1.as_str()));
+    }
+
+    /// R9, R14: outside movement counts rounds (also when hidden behind a forge landing); the third goes to the owner,
+    /// whose Ship it starts counting again.
+    #[test]
+    fn main_moving_from_outside_three_times_goes_to_the_owner() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000019-agent", &[("a1.txt", "1\n")])]);
+        for round in 1..=2u32 {
+            fx.github_commit(&[(&format!("c{round}.txt"), "c\n")]);
+            look(&fx);
+            assert_eq!(fx.task_of("T1").base_rounds, round);
+            assert_eq!(entry(&fx, 1).ci, "pending");
+        }
+        let m2 = verified(&fx, &v[0].0);
+        fx.github_commit(&[("c3.txt", "c\n")]);
+        look(&fx);
+        let t = fx.task_of("T1");
+        assert_eq!((t.status, t.pr, verified(&fx, &v[0].0)), (TaskStatus::Blocked, Some(1), m2.clone()), "no third update");
+        assert_eq!(t.note.as_deref(), Some("GitHub's main moved 3 times from outside forge while this task waited: press Ship it, or merge or close pull request #1 on GitHub"));
+        fx.jobs.merge(&v[0].0, false, true).unwrap();
+        assert_eq!((fx.task_of("T1").base_rounds, entry(&fx, 1).ci.as_str(), fx.task_of("T1").status), (0, "pending", TaskStatus::Review));
+        look(&fx);
+        assert_ne!(verified(&fx, &v[0].0), m2, "updated again");
+        assert_eq!(fx.task_of("T1").base_rounds, 1);
+
+        // Hidden behind a forge landing: T3's update counts the outside commit T2's landing covered.
+        let w = open(&fx, &[("T2", "1795662000020-agent", &[("b2.txt", "2\n")]), ("T3", "1795662000021-agent", &[("b3.txt", "3\n")])]);
+        fx.github_commit(&[("c4.txt", "c\n")]);
+        look(&fx);
+        let t2m = verified(&fx, &w[0].0);
+        check(&fx, &t2m, "test", "success");
+        look(&fx);
+        assert_eq!(fx.task_of("T2").status, TaskStatus::Done);
+        look(&fx);
+        assert_eq!(fx.task_of("T3").base_rounds, 1);
+    }
+
+    /// R15: forge's updated commit asks again when it touches the ask list; features.json asks at level main.
+    #[test]
+    fn an_updated_ask_list_change_waits_for_ship_it_again() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let (a, _) = fx.task("1795662000022-agent", "Task T1", &[(".github/workflows/ci.yml", "on: push\n")]);
+        let (b, sha_b) = fx.task("1795662000023-agent", "Task T2", &[("b.txt", "b\n")]);
+        let (c, _) = fx.task("1795662000024-agent", "Task T3", &[("features.json", "{\"features\": [{\"id\": \"y\", \"path\": null}]}\n")]);
+        fx.team(&[("T1", &a, "merging", None), ("T2", &b, "merging", None), ("T3", &c, "merging", None)]);
+        assert!(fx.jobs.merge(&a, false, false).unwrap_err().to_string().starts_with(ASK_WAIT));
+        assert!(fx.jobs.merge(&a, false, true).unwrap().starts_with(PR_OPEN));
+        review(&fx, "T1", 1);
+        assert_eq!(pr_open(&fx, "T2", &b), 2);
+        assert_eq!(format!("{:#}", fx.jobs.merge(&c, false, false).unwrap_err()), "waits for your Ship it: touches features.json");
+        check(&fx, &sha_b, "test", "success");
+        look(&fx);
+        assert_eq!(fx.task_of("T2").status, TaskStatus::Done);
+        look(&fx);
+        let t1 = fx.task_of("T1");
+        assert_eq!((t1.status, t1.pr, entry(&fx, 1).ci.as_str(), entry(&fx, 1).handoff.as_deref()), (TaskStatus::Blocked, Some(1), "owner", Some("ask")));
+        assert_eq!(fx.jobs.job(&a).unwrap().review.as_deref(), Some("pr #1 waits for you"));
+        let m = verified(&fx, &a);
+        shown_commit_matches(&fx.jobs.job(&a).unwrap(), Some(&m)).unwrap();
+        assert!(fx.jobs.merge(&a, false, true).unwrap().starts_with("opened pull request #1"));
+        assert_eq!((fx.task_of("T1").status, entry(&fx, 1).ci.as_str(), entry(&fx, 1).sha.as_str()), (TaskStatus::Review, "pending", m.as_str()));
+    }
+
+    /// R18, R19: a memory wait during the re-ship keeps it for the next look; a cancelled task's green entry never lands.
+    #[test]
+    fn a_waiting_reship_is_retried_and_a_cancelled_task_never_lands() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000025-agent", &[("a1.txt", "1\n")]), ("T2", "1795662000026-agent", &[("a2.txt", "2\n")])]);
+        check(&fx, &v[0].1, "test", "success");
+        look(&fx);
+        let settings = fx.home.path().join("app/settings.json");
+        write_json(&settings, &json!({ "neverShip": ["/nowhere/never"], "memoryFreeGB": 64 })).unwrap();
+        look(&fx);
+        let m = verified(&fx, &v[1].0);
+        assert_eq!((entry(&fx, 2).ci.as_str(), fx.task_of("T2").status, fx.task_of("T2").pr), ("reship", TaskStatus::Review, Some(2)));
+        write_json(&settings, &json!({ "neverShip": ["/nowhere/never"], "memoryFreeGB": 0.5 })).unwrap();
+        look(&fx);
+        assert_eq!((entry(&fx, 2).ci.as_str(), entry(&fx, 2).sha.as_str()), ("pending", m.as_str()));
+        // Cancelled with a green entry: nothing lands.
+        crate::team::with_team(&fx.repo, |t| {
+            t.tasks[1].status = TaskStatus::Cancelled;
+            Ok(())
+        })
+        .unwrap();
+        check(&fx, &m, "test", "success");
+        let before = fx.on_github("main");
+        look(&fx);
+        look(&fx);
+        assert_eq!(fx.on_github("main"), before);
+    }
+
+    /// R22, R24, R25, R27, R28: waiting for Accept, a crash after the landing push, a push between fetch and push,
+    /// fairness between green entries, a changed PR head.
+    #[test]
+    fn landings_survive_crashes_races_and_changed_heads() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        // R24: crash after pushing T1 (it changed forge.json, shipped with Ship it).
+        let (a, sha_a) = fx.task("1795662000027-agent", "Task T1", &[("forge.json", "{\"version\": 2, \"checks\": [], \"verifiers\": [], \"method\": { \"gate\": true, \"requireVerification\": true, \"protectConfig\": true, \"sparks\": false }, \"x\": 1}\n")]);
+        fx.team(&[("T1", &a, "merging", None)]);
+        fx.jobs.merge(&a, false, true).unwrap();
+        review(&fx, "T1", 1);
+        git_in(&fx.bare(), &["update-ref", "refs/heads/main", &sha_a]);
+        with_ship(&fx.repo, |f| f.log.push(Step { sha: Some(sha_a.clone()), number: Some(1), ..step("land") })).unwrap();
+        GIT_CALLS.lock().unwrap().clear();
+        look(&fx);
+        let f = load(&fx.repo).unwrap();
+        assert_eq!((f.waiting.github.as_deref(), fx.rev("refs/forge/github/main").as_deref()), (None, Some(sha_a.as_str())), "forge's own landing is followed without Accept");
+        assert!(f.log.iter().any(|s| s.note == "followed forge's own landing"));
+        assert_eq!(fx.task_of("T1").note.as_deref(), Some("Landed on main: pull request #1"));
+        assert!(!GIT_CALLS.lock().unwrap().iter().any(|a| a.contains(&"push".to_string())), "no second push");
+        // The same when GitHub does not mark the PR merged: the already-contained check finishes it.
+        fx.gh(&["no-auto-merge", SLUG, "on"]);
+        let (b, sha_b) = fx.task("1795662000028-agent", "Task T2", &[("b.txt", "b\n")]);
+        fx.team(&[("T1", &a, "done", None), ("T2", &b, "merging", None)]);
+        pr_open(&fx, "T2", &b);
+        git_in(&fx.bare(), &["update-ref", "refs/heads/main", &sha_b]);
+        with_ship(&fx.repo, |f| f.log.push(Step { sha: Some(sha_b.clone()), number: Some(2), ..step("land") })).unwrap();
+        look(&fx);
+        assert_eq!(fx.task_of("T2").status, TaskStatus::Done);
+        fx.gh(&["no-auto-merge", SLUG, "off"]);
+
+        // R27: of two green entries the one with the older last try goes first; R28: a changed head stops.
+        let w = open(&fx, &[("T3", "1795662000029-agent", &[("c3.txt", "3\n")]), ("T4", "1795662000030-agent", &[("c4.txt", "4\n")]), ("T5", "1795662000031-agent", &[("c5.txt", "5\n")])]);
+        with_ship(&fx.repo, |f| f.prs.iter_mut().filter(|p| p.number == 3).for_each(|p| p.last_try = now_secs())).unwrap();
+        check(&fx, &w[0].1, "test", "success");
+        check(&fx, &w[1].1, "test", "success");
+        look(&fx);
+        assert_eq!(fx.on_github("main").as_deref(), Some(w[1].1.as_str()), "the entry tried longest ago lands first");
+        // T5 green; its branch gets a commit on GitHub before forge lands it.
+        with_ship(&fx.repo, |f| f.prs.iter_mut().filter(|p| p.number == 5).for_each(|p| p.ci = "green".into())).unwrap();
+        let branch = entry(&fx, 5).branch;
+        let dir = fx.home.path().join("extra");
+        git_in(fx.home.path(), &["clone", "-q", "-b", &branch, &fx.bare().to_string_lossy(), &dir.to_string_lossy()]);
+        std::fs::write(dir.join("extra.txt"), "x\n").unwrap();
+        git_in(&dir, &["add", "-A"]);
+        commit(&dir, &["-qm", "extra"]);
+        git_in(&dir, &["push", "-q", "origin", &format!("HEAD:{branch}")]);
+        land(&fx.jobs, &fx.repo, 5, &fx.g()).unwrap();
+        assert_eq!(entry(&fx, 5).ci, "stop");
+        assert_eq!(entry(&fx, 5).why.as_deref(), Some("pull request #5 was changed on GitHub after forge verified it"));
+        assert!(fx.task_of("T5").note.unwrap().starts_with("pull request #5 was changed on GitHub after forge verified it: forge stops"));
+
+        // R25: a collaborator pushes between forge's fetch and its push: GitHub refuses, nothing recorded as landed.
+        look(&fx);
+        let t3 = verified(&fx, &w[0].0);
+        check(&fx, &t3, "test", "success");
+        let root = fx.home.path().to_path_buf();
+        let bare = fx.bare();
+        BETWEEN_FETCH_AND_PUSH.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let dir = root.join(format!("race-{}", crate::auth::random_hex(3)));
+                git_in(&root, &["clone", "-q", &bare.to_string_lossy(), &dir.to_string_lossy()]);
+                std::fs::write(dir.join("race.txt"), "r\n").unwrap();
+                git_in(&dir, &["add", "-A"]);
+                commit(&dir, &["-qm", "race"]);
+                git_in(&dir, &["push", "-q", "origin", "HEAD:main"]);
+            }))
+        });
+        look(&fx);
+        BETWEEN_FETCH_AND_PUSH.with(|h| *h.borrow_mut() = None);
+        assert!(load(&fx.repo).unwrap().log.iter().any(|s| s.kind == "land" && s.status == "failed"));
+        assert_eq!((fx.task_of("T3").status, entry(&fx, 3).ci.as_str()), (TaskStatus::Review, "green"));
+        look(&fx);
+        assert_ne!(verified(&fx, &w[0].0), t3, "the next look updates it");
+
+        // R22: an owner-owned change on GitHub waits for Accept: nothing lands, the green task says why.
+        let t3m = verified(&fx, &w[0].0);
+        fx.github_commit(&[(".forge/checks/x.sh", "exit 0\n")]);
+        check(&fx, &t3m, "test", "success");
+        look(&fx);
+        look(&fx);
+        assert!(load(&fx.repo).unwrap().waiting.github.is_some());
+        assert_eq!(fx.task_of("T3").note.as_deref(), Some("Pull request #3: waits for you to accept GitHub's newer version (Release tab)"));
+        assert_ne!(fx.on_github("main").as_deref(), Some(t3m.as_str()));
+    }
+
+    /// R26: the release worker waits for the merge lock in the background while looks go on, and a panic clears its
+    /// flag and slot.
+    #[test]
+    fn a_landing_waits_for_the_merge_lock_while_looks_go_on() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000032-agent", &[("a1.txt", "1\n")])]);
+        check(&fx, &v[0].1, "test", "success");
+        struct Env;
+        impl Drop for Env {
+            fn drop(&mut self) {
+                SPAWN_WORKER.store(false, std::sync::atomic::Ordering::SeqCst);
+                PANIC_IN_WORKER.store(false, std::sync::atomic::Ordering::SeqCst);
+                for k in ["FORGE_TEST_RUNTIME", "FORGE_TEST_GH", "FORGE_TEST_GITHUB"] {
+                    unsafe { std::env::remove_var(k) };
+                }
+            }
+        }
+        let _env = Env;
+        unsafe {
+            std::env::set_var("FORGE_TEST_RUNTIME", "1");
+            std::env::set_var("FORGE_TEST_GH", fake_gh());
+            std::env::set_var("FORGE_TEST_GITHUB", &fx.github);
+        }
+        SPAWN_WORKER.store(true, std::sync::atomic::Ordering::SeqCst);
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let _in_rt = rt.enter();
+        let wait = |what: &str, f: &dyn Fn() -> bool| {
+            for _ in 0..600 {
+                if f() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("timed out waiting for {what}");
+        };
+        let lock = crate::jobs::merge_lock(fx.root());
+        let held = lock.lock().unwrap();
+        let before = fx.on_github("main");
+        poll_prs(&fx.jobs, &fx.repo, &fx.g()).unwrap();
+        wait("the worker's flag", &|| wants_lock(&fx.repo));
+        let calls = fx.calls().lines().count();
+        look(&fx);
+        assert!(fx.calls().lines().count() > calls, "the look still asks GitHub");
+        assert_eq!(fx.on_github("main"), before, "nothing lands while the lock is held");
+        assert!(ACTING.lock().unwrap().contains(&fx.repo), "one worker");
+        drop(held);
+        wait("the landing", &|| fx.task_of("T1").status == TaskStatus::Done);
+        wait("the worker to end", &|| !ACTING.lock().unwrap().contains(&fx.repo) && !wants_lock(&fx.repo));
+        assert_eq!(fx.on_github("main").as_deref(), Some(v[0].1.as_str()));
+        PANIC_IN_WORKER.store(true, std::sync::atomic::Ordering::SeqCst);
+        start_worker(&fx.jobs, &fx.repo, Action::Land(99), fx.g());
+        wait("the panicked worker to clear", &|| !ACTING.lock().unwrap().contains(&fx.repo) && !wants_lock(&fx.repo));
+    }
+
+    /// Security review 1, 7: a look's old copy never writes onto a newer commit's entry; a value cut at a summary's
+    /// 500th character never leaks a part of itself.
+    #[test]
+    fn a_stale_look_never_judges_a_newer_commit_and_cuts_never_leak() {
+        let Some(fx) = new() else { return };
+        std::fs::write(fx.root().join(".env"), "STRIPE_KEY=sk_live_12345678\n").unwrap();
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000040-agent", &[("a1.txt", "1\n")])]);
+        let stale = entry(&fx, 1);
+        // The task's newer commit took over the entry while the look still held its copy.
+        with_ship(&fx.repo, |f| f.prs[0].sha = "b".repeat(40)).unwrap();
+        check(&fx, &v[0].1, "test", "success");
+        read_ci(&fx.jobs, &fx.repo, &fx.g(), SLUG, &stale, &load(&fx.repo).unwrap().policy.ci);
+        assert_eq!(entry(&fx, 1).ci, "pending", "green for the old commit is not the new one's");
+        fx.gh(&["checks", "set", SLUG, &v[0].1, "test", "completed", "failure"]);
+        read_ci(&fx.jobs, &fx.repo, &fx.g(), SLUG, &stale, &load(&fx.repo).unwrap().policy.ci);
+        assert_eq!((entry(&fx, 1).ci.as_str(), fx.task_of("T1").status, fx.task_of("T1").attempts), ("pending", TaskStatus::Review, 0), "nor is its failure");
+
+        let summary = format!("{}sk_live_12345678 and more", "x".repeat(495));
+        let out = ci_output(&fx.repo, &fx.g(), SLUG, &[Check { name: "test".into(), result: CheckResult::Failed, id: None, run: None, summary }]);
+        assert!(!out.contains("sk_live") && !out.contains("xxxxx"), "{out}");
+        assert!(base64_forms("sk_live_12345678?>").iter().any(|f| f.contains('_') || f.contains('-')), "URL-safe forms too");
+    }
+
+    /// Security review 3: changing the CI or outside-text rules at main re-judges what waits; review 8: an outside
+    /// change forge follows moves local main at main too.
+    #[test]
+    fn rule_changes_at_main_rejudge_waiting_work_and_local_main_follows() {
+        let Some(fx) = new() else { return };
+        set_policy(&fx.repo, Ship { level: "main".into(), outside_text_level: "main".into(), ci: Ci { wait: false, required: vec![] }, ..Default::default() }, None).unwrap();
+        let (a, _) = fx.task("1795662000041-agent", "Task T1", &[("a1.txt", "1\n")]);
+        let (o, _) = fx.task("1795662000042-agent", "Task T2", &[("o.txt", "o\n")]);
+        fx.team(&[("T1", &a, "merging", None), ("T2", &o, "merging", Some("GitHub issues #9"))]);
+        pr_open(&fx, "T1", &a);
+        pr_open(&fx, "T2", &o);
+        assert_eq!((entry(&fx, 1).ci.as_str(), entry(&fx, 2).ci.as_str()), ("green", "green"));
+        let mut p = load(&fx.repo).unwrap().policy;
+        p.ci = Ci { wait: true, required: vec!["test".into()] };
+        p.outside_text_level = "pr".into();
+        set_policy(&fx.repo, p, None).unwrap();
+        assert_eq!((entry(&fx, 1).ci.as_str(), entry(&fx, 2).ci.as_str()), ("pending", "stop"));
+
+        let c = fx.github_commit(&[("c.txt", "c\n")]);
+        follow(&fx.repo, &fx.g()).unwrap();
+        assert_eq!(fx.rev("refs/heads/main").as_deref(), Some(c.as_str()));
+    }
+
+    /// Security review 2, 6: an obsolete PR of a task back with its worker never stops or removes its new run; a task
+    /// cancelled just before the push never lands.
+    #[test]
+    fn old_prs_errors_and_late_cancels_never_hit_newer_work() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000043-agent", &[("a1.txt", "1\n")]), ("T2", "1795662000044-agent", &[("a2.txt", "2\n")]), ("T3", "1795662000045-agent", &[("a3.txt", "3\n")])]);
+        // T1 went back to its worker: a new run in the same checkout; its old PR is closed on GitHub.
+        with_ship(&fx.repo, |f| f.prs[0].ci = "rework".into()).unwrap();
+        crate::team::with_team(&fx.repo, |t| {
+            t.tasks[0].status = TaskStatus::Working;
+            t.tasks[0].worker_job = Some("1795662000046-agent".into());
+            t.tasks[0].jobs.push("1795662000046-agent".into());
+            Ok(())
+        })
+        .unwrap();
+        fx.gh(&["pr", "close", "1", "--repo", SLUG]);
+        look(&fx);
+        assert_eq!(fx.task_of("T1").status, TaskStatus::Working, "the old PR's close does not stop the new run");
+        let wt1 = fx.jobs.job(&v[0].0).unwrap().worktree.unwrap();
+        assert!(Path::new(&wt1).exists());
+
+        // T3 is cancelled while forge lands it, after the fetch: nothing is pushed.
+        look(&fx);
+        let m3 = verified(&fx, &v[2].0);
+        check(&fx, &m3, "test", "success");
+        let repo = fx.repo.clone();
+        BETWEEN_FETCH_AND_PUSH.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                crate::team::with_team(&repo, |t| {
+                    t.tasks[2].status = TaskStatus::Cancelled;
+                    Ok(())
+                })
+                .unwrap();
+            }))
+        });
+        let before = fx.on_github("main");
+        look(&fx);
+        look(&fx);
+        BETWEEN_FETCH_AND_PUSH.with(|h| *h.borrow_mut() = None);
+        assert_eq!(fx.on_github("main"), before);
+    }
+
+    /// Security review 4: more check runs than one page are never read as green.
+    #[test]
+    fn more_check_runs_than_one_page_are_never_green() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &[], true);
+        let v = open(&fx, &[("T1", "1795662000047-agent", &[("a1.txt", "1\n")])]);
+        let runs: Vec<serde_json::Value> = (1..=101).map(|i| json!({ "id": i, "name": format!("c{i}"), "status": "completed", "conclusion": if i == 101 { "failure" } else { "success" }, "run": null, "details_url": "", "output": { "title": "", "summary": "" } })).collect();
+        let state = json!({ "repos": { SLUG: { "next": 2, "prs": serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(fx.github.join("prs.json")).unwrap()).unwrap()["repos"][SLUG]["prs"], "checks": { v[0].1.clone(): runs }, "nextCheck": 102 } } });
+        std::fs::write(fx.github.join("prs.json"), state.to_string()).unwrap();
+        let checks = ci_of(&fx.g(), SLUG, &v[0].1).unwrap();
+        assert_eq!(ci_verdict(&checks, &Ci::default(), &[]), Verdict::Pending);
     }
 }
