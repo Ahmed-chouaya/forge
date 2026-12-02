@@ -6,7 +6,7 @@ import { usePoll } from "../hooks/usePoll"
 import { ago } from "../ui/format"
 
 // `repo` is missing only for the briefing, which belongs to no project.
-export type InboxItem = { key: string; repo?: Repo; kind: "review" | "failed" | "verify" | "automation" | "team" | "briefing"; title: string; detail: string; link: string; job?: Job; at: number }
+export type InboxItem = { key: string; repo?: Repo; kind: "review" | "failed" | "verify" | "automation" | "team" | "briefing" | "release"; title: string; detail: string; link: string; job?: Job; at: number }
 type ScheduleLite = { id: string; repo: string; name: string; action?: string; lastNote: string | null; lastRun: number | null; enabled: boolean }
 
 export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[] = []): InboxItem[] {
@@ -30,6 +30,9 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
     if (!t) continue
     const parts = [t.decisions && `${t.decisions} decision${t.decisions > 1 ? "s" : ""} to make`, t.blocked && `${t.blocked} task${t.blocked > 1 ? "s" : ""} stuck`, t.review && `${t.review} to review`, t.keys && `${t.keys} key${t.keys > 1 ? "s" : ""} to enter`, !t.running && t.pausedReason && `paused: ${t.pausedReason}`].filter(Boolean)
     if (parts.length) items.push({ key: `team-${r.root}`, repo: r, kind: "team", title: `${r.name} team needs you`, detail: parts.join(", "), link: href.repo(r.id, "team"), at: Date.now() / 1000 })
+  }
+  for (const r of repos) {
+    if (r.ship?.deployText) items.push({ key: `deploy-${r.root}`, repo: r, kind: "release", title: `${r.name}: a deploy needs you`, detail: r.ship.deployText, link: href.repo(r.id, "release"), at: Date.now() / 1000 })
   }
   for (const sch of schedules) {
     // A briefing forge could not request (a failed chief turn shows in the Briefing chat instead).
@@ -67,7 +70,7 @@ function TeamRows({ repo, lit }: { repo: Repo; lit: boolean }) {
   )
 }
 
-const glyph: Record<InboxItem["kind"], GlyphState> = { review: "done", failed: "stuck", verify: "stuck", automation: "stuck", team: "waiting", briefing: "stuck" }
+const glyph: Record<InboxItem["kind"], GlyphState> = { review: "done", failed: "stuck", verify: "stuck", automation: "stuck", team: "waiting", briefing: "stuck", release: "stuck" }
 
 export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs: Job[]; schedules: ScheduleLite[]; reload: () => void }) {
   const items = inboxItems(repos, jobs, schedules)
@@ -110,7 +113,7 @@ export function Inbox({ repos, jobs, schedules, reload }: { repos: Repo[]; jobs:
             ) : it.kind === "verify" ? (
               <Button size="sm" lit={main} variant={main ? "primary" : "secondary"} onClick={go(it.link)}>See evidence</Button>
             ) : (
-              <Button size="sm" variant="secondary" onClick={go(it.link)}>{it.kind === "briefing" ? "Open Office of the chief" : "Open the automation"}</Button>
+              <Button size="sm" variant="secondary" onClick={go(it.link)}>{it.kind === "briefing" ? "Open Office of the chief" : it.kind === "release" ? "Open Release" : "Open the automation"}</Button>
             )
             const title = it.kind === "review" ? `${it.repo?.name}: an agent finished "${it.title}"` : it.kind === "failed" ? `${it.repo?.name}: an agent stopped on "${it.title}"` : it.title
             return <ListRow key={it.key} glyph={glyph[it.kind]} href={it.link} title={title} meta={meta} actions={actions} />

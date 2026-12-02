@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { Banner, Button, Card, Dialog, EmptyState, ErrorNote, Input, List, ListRow, Select, SettingRow, Table, Td, Textarea, Tr, useSaveQueue } from "../pyre"
-import { api, post, put, type Pr, type Raise, type Ship, type ShipState } from "../api"
+import { api, post, put, type Deploy, type DeployState, type Pr, type Raise, type Ship, type ShipState } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ago } from "../ui/format"
 import type { RepoProps } from "./RepoView"
@@ -25,6 +25,25 @@ const short = (sha: string | null) => (sha ? sha.slice(0, 10) : "")
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
 const prState = (p: Pr) =>
   ({ pending: "waiting for CI", green: "CI green", reship: "being updated", rework: "back with its worker", owner: `waits for you: ${p.why ?? ""}`, stop: "stops at a pull request" } as Record<string, string>)[p.ci ?? ""] ?? ""
+
+const NEW_DEPLOY: Deploy = { name: "", branch: "", healthUrl: "", environment: "", watchMinutes: 30, alertAfter: 3, auto: true }
+const DEPLOY_HINT = "Automatic rollbacks stop at paths on the ask list: make sure your database migrations folder is on it."
+const BELOW_MAIN = "Forge moves deploy branches forward only at Land on main; at Pull request it still watches what is live, and your Roll back works; at Local it does nothing"
+
+function deployState(st: DeployState | undefined, d: Deploy): string {
+  if (!st) return "nothing deployed yet"
+  if (st.want) return st.want.kind === "rollback" ? `rolling back to ${short(st.want.sha)}` : `deploying ${short(st.want.sha)}`
+  const minutes = st.liveAt ? Math.max(0, Math.floor((Date.now() / 1000 - st.liveAt) / 60)) : 0
+  const now = ({
+    "": "nothing deployed yet",
+    waiting: `waiting for the host to run ${short(st.source)}`,
+    watching: `watching (${minutes} of ${d.watchMinutes} minutes), ${st.health || "not checked yet"}`,
+    good: `good: ${short(st.source)}`,
+    unknown: `cannot judge ${short(st.source)}`,
+    alert: `alert: ${st.fails} failed health checks`,
+  } as Record<string, string>)[st.phase] ?? st.phase
+  return st.good ? `${now} · last good ${short(st.good.source)}` : now
+}
 
 /** What the raise check found, in the words of the dialog (Technical Plan §2). */
 function RaiseReport({ r, base, level, from }: { r: Raise; base: string; level: Ship["level"]; from: Ship["level"] }) {
@@ -77,6 +96,9 @@ export function Release({ repo, reload }: RepoProps) {
   const [accepting, setAccepting] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [editing, setEditing] = useState<{ index: number | null; d: Deploy; error: string | null } | null>(null)
+  const [shipTo, setShipTo] = useState<string | null>(null)
+  const [rollTo, setRollTo] = useState<string | null>(null)
   if (!s) return state.error ? <ErrorNote error={state.error} /> : <EmptyState>Loading the ship policy…</EmptyState>
 
   const base = baseDraft ?? s.policy.base
@@ -136,6 +158,24 @@ export function Release({ repo, reload }: RepoProps) {
     const done = await act(() => put(`/api/repos/${repo.id}/ship`, { policy: raise.policy, confirmCreate: check.create ? { slug: check.create, commits: check.commits } : null }))
     if (done) setRaise(null)
   }
+  const deploys = s.policy.deploys ?? []
+  const stateOf = (d: Deploy) => s.deploys.find((x) => x.name === d.name && x.branch === d.branch)
+  const deployAct = (name: string, action: string, sha?: string | null) => act(() => post(`/api/repos/${repo.id}/ship/deploy`, { name, action, sha }))
+  const saveDeploys = async (next: Deploy[]) => {
+    try {
+      await put(`/api/repos/${repo.id}/ship`, { policy: policyNow({ deploys: next }) })
+      await state.reload()
+      reload()
+      setEditing(null)
+    } catch (e) {
+      setEditing((x) => x && { ...x, error: e instanceof Error ? e.message : String(e) })
+    }
+  }
+  const notices = deploys.map((d) => ({ d, st: stateOf(d) })).filter((x) => x.st?.notice)
+  const litRoll = !s.held && !s.waiting.github ? notices.find((x) => x.st?.offer)?.d.name : undefined
+  const shipping = deploys.find((d) => d.name === shipTo)
+  const rolling = deploys.find((d) => d.name === rollTo)
+  const rollingState = rolling && stateOf(rolling)
   const live = s.prs.filter((p) => p.state === "open" || p.state === "merged_on_github")
   const interrupted = (at: number, status: string) => status === "started" && at < s.started
 
@@ -154,6 +194,20 @@ export function Release({ repo, reload }: RepoProps) {
         </Banner>
       )}
       {s.waiting.main && <Banner>{s.waiting.main}</Banner>}
+      {notices.map(({ d, st }) => (
+        <Banner
+          key={d.name}
+          tone="danger"
+          action={
+            <div className="flex flex-wrap gap-2">
+              {st?.offer && <Button variant={litRoll === d.name ? "primary" : "secondary"} disabled={busy || Boolean(st.want)} onClick={() => setRollTo(d.name)}>Roll back to {short(st.offer)}</Button>}
+              <Button variant="ghost" disabled={busy} onClick={() => void deployAct(d.name, "dismiss")}>Dismiss</Button>
+            </div>
+          }
+        >
+          {st?.notice}
+        </Banner>
+      ))}
 
       <Card title="Ship policy" flush>
         <SettingRow name="Level" help="Local merges on this machine as today. Pull request pushes the exact commit forge verified to its own branch on GitHub and opens a pull request; people merge it there. Land on main also waits for CI on that commit, then moves GitHub's base forward to exactly it." aside={saves.note("level")}>
@@ -178,6 +232,39 @@ export function Release({ repo, reload }: RepoProps) {
             if (lines(required).join("\n") !== savedCi.required.join("\n")) void save("required", {})
           }} />
         </SettingRow>
+      </Card>
+
+      <Card title="Deploys" flush>
+        {deploys.length > 0 && (
+          <List label="Deploys" className="border-0 border-b border-line">
+            {deploys.map((d, i) => {
+              const st = stateOf(d)
+              const onBase = d.branch === s.policy.base
+              const rule = onBase ? `deploys from ${s.policy.base}: every landing goes live` : d.auto ? "after each landing" : "when you press"
+              return (
+                <ListRow
+                  key={d.name}
+                  glyph={st?.notice || st?.phase === "alert" ? "stuck" : st?.want || st?.phase === "waiting" ? "waiting" : st?.phase === "watching" ? "verifying" : st?.phase === "good" ? "done" : "idle"}
+                  title={`${d.name} → ${d.branch}`}
+                  meta={`${rule} · ${deployState(st, d)}`}
+                  actions={
+                    <div className="flex flex-wrap gap-2">
+                      {!onBase && <Button size="sm" variant="secondary" disabled={busy || Boolean(st?.want)} onClick={() => setShipTo(d.name)}>Ship to {d.name}</Button>}
+                      {st?.offer && <Button size="sm" variant="ghost" disabled={busy || Boolean(st.want)} onClick={() => setRollTo(d.name)}>Roll back to {short(st.offer)}</Button>}
+                      <Button size="sm" variant="ghost" onClick={() => setEditing({ index: i, d, error: null })}>Edit</Button>
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(() => put(`/api/repos/${repo.id}/ship`, { policy: policyNow({ deploys: deploys.filter((_, j) => j !== i) }) }))}>Remove</Button>
+                    </div>
+                  }
+                />
+              )
+            })}
+          </List>
+        )}
+        <div className="grid gap-2 px-4 py-3.5">
+          <div><Button size="sm" variant="secondary" onClick={() => setEditing({ index: null, d: NEW_DEPLOY, error: null })}>Add deploy</Button></div>
+          <p className="text-muted">{DEPLOY_HINT}</p>
+          {s.policy.level !== "main" && <p className="text-muted">{BELOW_MAIN}</p>}
+        </div>
       </Card>
 
       <Card title="Open pull requests" flush>
@@ -229,6 +316,67 @@ export function Release({ repo, reload }: RepoProps) {
             </div>
           </>
         )}
+      </Dialog>
+
+      <Dialog open={Boolean(editing)} onClose={() => setEditing(null)} title={editing?.index === null ? "Add deploy" : `Edit ${editing?.d.name ?? ""}`}>
+        {editing && (() => {
+          const d = editing.d
+          const set = (over: Partial<Deploy>) => setEditing({ ...editing, d: { ...d, ...over } })
+          const num = (v: string) => (v.trim() === "" ? 0 : Number(v))
+          return (
+            <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); void saveDeploys(editing.index === null ? [...deploys, d] : deploys.map((x, j) => (j === editing.index ? d : x))) }}>
+              <Input label="Name" value={d.name} readOnly={editing.index !== null} onChange={(e) => set({ name: e.target.value })} />
+              <Input label="Branch" value={d.branch} onChange={(e) => set({ branch: e.target.value })} />
+              <Input label="Health URL" value={d.healthUrl} onChange={(e) => set({ healthUrl: e.target.value })} />
+              <Input label="GitHub environment" hint="The environment your host reports to GitHub, for example Production" value={d.environment} onChange={(e) => set({ environment: e.target.value })} />
+              <Input label="Watch minutes" inputMode="numeric" value={String(d.watchMinutes)} onChange={(e) => set({ watchMinutes: num(e.target.value) })} />
+              <Input label="Failed checks before an alert" inputMode="numeric" value={String(d.alertAfter)} onChange={(e) => set({ alertAfter: num(e.target.value) })} />
+              {d.branch === s.policy.base ? (
+                <p>Every landing goes live here</p>
+              ) : (
+                <Select label="Moves" value={d.auto ? "auto" : "press"} options={[{ value: "auto", label: "After each landing" }, { value: "press", label: `When I press Ship to ${d.name || "<name>"}` }]} onChange={(e) => set({ auto: e.target.value === "auto" })} />
+              )}
+              <ErrorNote error={editing.error} />
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="ghost" onClick={() => setEditing(null)}>Close</Button>
+                <Button type="submit">Save</Button>
+              </div>
+            </form>
+          )
+        })()}
+      </Dialog>
+
+      <Dialog open={Boolean(shipping)} onClose={() => setShipTo(null)} title={`Ship to ${shipping?.name ?? ""}`}>
+        {shipping && (() => {
+          const st = stateOf(shipping)
+          const n = s.newest
+          if (!n || n.sha === st?.source) {
+            return (
+              <>
+                <p>Nothing new to ship</p>
+                <div className="flex justify-end"><Button variant="ghost" onClick={() => setShipTo(null)}>Close</Button></div>
+              </>
+            )
+          }
+          return (
+            <>
+              <p>{n.task ? `${short(n.sha)} · ${n.task.id} ${n.task.title}` : short(n.sha)}</p>
+              {n.sha === st?.failed && <p className="text-danger">this commit failed on {shipping.name}</p>}
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="ghost" onClick={() => setShipTo(null)}>Close</Button>
+                <Button disabled={busy} onClick={() => void deployAct(shipping.name, "ship", n.sha).then((ok) => ok && setShipTo(null))}>Ship to {shipping.name}</Button>
+              </div>
+            </>
+          )
+        })()}
+      </Dialog>
+
+      <Dialog open={Boolean(rolling && rollingState?.offer)} onClose={() => setRollTo(null)} title={`Roll back ${rolling?.name ?? ""} to ${short(rollingState?.offer ?? null)}?`}>
+        {rollingState?.notice && <p>{rollingState.notice}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => setRollTo(null)}>Close</Button>
+          <Button disabled={busy} onClick={() => rolling && void deployAct(rolling.name, "rollback", rollingState?.offer).then((ok) => ok && setRollTo(null))}>Roll back to {short(rollingState?.offer ?? null)}</Button>
+        </div>
       </Dialog>
 
       <Dialog open={accepting} onClose={() => setAccepting(false)} title="Accept GitHub's version">

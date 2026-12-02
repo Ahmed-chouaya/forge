@@ -18,7 +18,7 @@ export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Ext
     { id: "runs", label: "Runs", count: awaiting },
     { id: "quality", label: "Quality" },
     { id: "automations", label: "Automations" },
-    { id: "release", label: "Release", count: repo.ship?.held ? 1 : 0 },
+    { id: "release", label: "Release", count: repo.ship?.held || repo.ship?.deployText ? 1 : 0 },
     { id: "settings", label: "Settings" },
   ].map((x) => ({ ...x, href: href.repo(repo.id, x.id) }))
   const props = { repo, jobs, reload, item: route.item }

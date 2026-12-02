@@ -1,0 +1,4 @@
+{ "steps": [
+  { "sh": "if [ -f hello.txt ]; then echo notes > notes.txt && git add notes.txt && git -c user.email=t@t -c user.name=t commit -qm 'Add notes.txt'; else echo hello > hello.txt && git add hello.txt && git -c user.email=t@t -c user.name=t commit -qm 'Add hello.txt'; fi && echo committed" },
+  { "result": "Done and committed." }
+] }

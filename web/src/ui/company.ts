@@ -5,7 +5,7 @@ import type { Schedule } from "../views/Automations"
 export const FIXED: { id: string; name: string; purpose: string }[] = [
   { id: "engineering", name: "Engineering", purpose: "Each project's team: lead, workers, verifier." },
   { id: "quality", name: "Quality", purpose: "Verifier, Sparks, Judge and gate. Cannot be switched off." },
-  { id: "release", name: "Release", purpose: "Ships each project by its ship policy (Release tab)." },
+  { id: "release", name: "Release", purpose: "Ships and deploys each project by its ship policy (Release tab)." },
 ]
 
 // Built-in records: they can be switched off, never removed.
