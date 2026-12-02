@@ -800,25 +800,12 @@ pub fn set_policy(repo: &str, new: Ship, confirm_create: Option<Confirm>) -> Res
             crate::store::git(Path::new(repo), &["update-ref", &github_ref(&new.base), fetched]).ok_or_else(|| anyhow!("could not record GitHub's {}", new.base))?;
         }
         let note = if new.level == "main" { "set to Land on main" } else { "set to Pull request" };
+        let team = crate::team::load(repo);
         return edit(repo, |f| {
-            if new.level == "main" {
-                // Only commits shipped at level main ever land (Technical Plan §2's table).
-                for p in f.prs.iter_mut().filter(|p| live(p)) {
-                    match p.ci.as_str() {
-                        "" => {
-                            p.ci = "stop".into();
-                            p.why = Some("opened at Pull request: people merge it on GitHub".into());
-                        }
-                        "pending" | "green" => {
-                            p.ci = "pending".into();
-                            p.ci_since = now_secs();
-                            p.green_at = 0;
-                        }
-                        _ => {}
-                    }
-                }
-            }
             f.policy = new;
+            if f.policy.level == "main" {
+                rejudge(f, team.as_ref());
+            }
             if fetched.is_some() {
                 f.held = None;
                 f.waiting = Waiting::default();
@@ -827,6 +814,7 @@ pub fn set_policy(repo: &str, new: Ship, confirm_create: Option<Confirm>) -> Res
             f.clone()
         });
     }
+    let team = crate::team::load(repo);
     with_ship(repo, |f| {
         if above(&f.policy.level) && new.level == "local" {
             f.waiting.main = None;
@@ -834,9 +822,38 @@ pub fn set_policy(repo: &str, new: Ship, confirm_create: Option<Confirm>) -> Res
         } else if f.policy.level == "main" && new.level == "pr" {
             record(f, step("lower"), "done", "set to Pull request");
         }
+        let rules_changed = f.policy.level == "main" && new.level == "main" && (f.policy.ci != new.ci || f.policy.outside_text_level != new.outside_text_level);
         f.policy = new;
+        if rules_changed {
+            rejudge(f, team.as_ref());
+        }
         f.clone()
     })
+}
+
+/// Technical Plan §2's table, run on raising to main and on any change of the CI or outside-text rules at main: only
+/// commits shipped under the rules now in force land, and CI is read again under them.
+fn rejudge(f: &mut ShipFile, team: Option<&crate::team::Team>) {
+    let outside = |p: &Pr| team.is_some_and(|t| t.tasks.iter().any(|x| p.task.as_deref() == Some(x.id.as_str()) && x.outside.is_some()));
+    let (wait, outside_lands) = (f.policy.ci.wait, f.policy.outside_text_level == "main");
+    for p in f.prs.iter_mut().filter(|p| live(p)) {
+        match p.ci.as_str() {
+            "" => {
+                p.ci = "stop".into();
+                p.why = Some("opened at Pull request: people merge it on GitHub".into());
+            }
+            "pending" | "green" | "reship" | "rework" | "owner" if outside(p) && !outside_lands => {
+                p.ci = "stop".into();
+                p.why = Some("planned from outside text: people merge it on GitHub".into());
+            }
+            "pending" | "green" => {
+                p.ci = if wait { "pending" } else { "green" }.into();
+                p.ci_since = now_secs();
+                p.green_at = 0;
+            }
+            _ => {}
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1205,7 +1222,7 @@ pub fn follow(repo: &str, g: &Github) -> Result<()> {
             }
         }
     }
-    if f.policy.level == "pr" {
+    if above(&f.policy.level) {
         move_main(repo, &base);
     }
     Ok(())
@@ -1274,7 +1291,9 @@ fn move_main(repo: &str, base: &str) {
 fn landed(jobs: &Jobs, repo: &str, p: &Pr, head: Option<String>, note: &str, task_note: &str) -> Result<()> {
     // In this order, so the team's clean-up never discards the job (it would overwrite its review).
     let _ = jobs.set_review(&p.job, &format!("landed on GitHub (#{})", p.number));
-    if let Some(j) = jobs.job(&p.job) {
+    // A newer run of the task (back with its worker) works in the same checkout: it is not removed under it.
+    let moved_on = crate::team::load(repo).is_some_and(|t| t.tasks.iter().any(|x| x.jobs.contains(&p.job) && x.worker_job.as_deref() != Some(p.job.as_str())));
+    if let Some(j) = jobs.job(&p.job).filter(|_| !moved_on) {
         if let (Some(wt), Some(br)) = (&j.worktree, &j.branch) {
             crate::jobs::remove_worktree(repo, wt, br, false);
         }
@@ -1306,6 +1325,25 @@ fn set_entry(repo: &str, number: u64, f: impl FnOnce(&mut Pr)) -> Result<()> {
     })
 }
 
+/// Changes the entry only while it is still the one `p` was read as (same commit, same state): a look's copy can be
+/// minutes old, and a write meant for an old commit must never reach a new one. True when it changed.
+fn change(repo: &str, p: &Pr, log: Option<(&str, &str, String)>, f: impl FnOnce(&mut Pr)) -> bool {
+    with_ship(repo, |s| {
+        let Some(x) = s.prs.iter_mut().find(|x| x.number == p.number && live(x) && x.sha == p.sha && x.ci == p.ci) else { return false };
+        f(x);
+        if let Some((kind, status, note)) = log {
+            record(s, entry_step(p, kind), status, &note);
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// The entry is still the one `p` was read as.
+fn same(repo: &str, p: &Pr) -> bool {
+    load(repo).is_ok_and(|s| s.prs.iter().any(|x| x.number == p.number && live(x) && x.sha == p.sha && x.ci == p.ci))
+}
+
 fn entry_step(p: &Pr, kind: &str) -> Step {
     Step { job: Some(p.job.clone()), task: p.task.clone(), sha: Some(p.sha.clone()), branch: Some(p.branch.clone()), number: Some(p.number), ..step(kind) }
 }
@@ -1313,14 +1351,14 @@ fn entry_step(p: &Pr, kind: &str) -> Step {
 /// Hands a task to the owner (OD2): its PR stays open, the run page offers Ship it. `team` false when the team side
 /// is already done (merge_now's ask).
 pub(crate) fn handoff(jobs: &Jobs, repo: &str, p: &Pr, kind: &str, why: &str, team: bool) {
-    let _ = with_ship(repo, |f| {
-        if let Some(x) = f.prs.iter_mut().find(|x| x.number == p.number && live(x)) {
-            x.ci = "owner".into();
-            x.why = Some(why.into());
-            x.handoff = Some(kind.into());
-        }
-        record(f, entry_step(p, "handoff"), "done", &format!("handoff {kind}: {why}"));
+    let changed = change(repo, p, Some(("handoff", "done", format!("handoff {kind}: {why}"))), |x| {
+        x.ci = "owner".into();
+        x.why = Some(why.into());
+        x.handoff = Some(kind.into());
     });
+    if !changed {
+        return;
+    }
     let _ = jobs.set_review(&p.job, &format!("pr #{} waits for you", p.number));
     if team {
         let _ = crate::team::pr_to_owner(repo, &p.job, p.number, why);
@@ -1329,14 +1367,13 @@ pub(crate) fn handoff(jobs: &Jobs, repo: &str, p: &Pr, kind: &str, why: &str, te
 
 /// The plan's "stops at pr": people merge or close it on GitHub; forge only follows.
 pub(crate) fn stop_at_pr(repo: &str, p: &Pr, why: &str) {
-    let _ = with_ship(repo, |f| {
-        if let Some(x) = f.prs.iter_mut().find(|x| x.number == p.number && live(x)) {
-            x.ci = "stop".into();
-            x.why = Some(why.into());
-        }
-        record(f, entry_step(p, "stop"), "done", why);
+    let changed = change(repo, p, Some(("stop", "done", why.to_string())), |x| {
+        x.ci = "stop".into();
+        x.why = Some(why.into());
     });
-    let _ = crate::team::pr_note(repo, &p.job, &format!("{why}: forge stops at the pull request; merge or close it on GitHub"));
+    if changed {
+        let _ = crate::team::pr_note(repo, &p.job, &format!("{why}: forge stops at the pull request; merge or close it on GitHub"));
+    }
 }
 
 /// The live entry of a worker job.
@@ -1350,7 +1387,7 @@ pub(crate) fn set_state(repo: &str, job: &str, state: &str) {
         if state == "stop" {
             return stop_at_pr(repo, &p, "cancelled");
         }
-        let _ = set_entry(repo, p.number, |x| x.ci = state.into());
+        change(repo, &p, None, |x| x.ci = state.into());
     }
 }
 
@@ -1412,7 +1449,8 @@ pub fn poll_prs(jobs: &SharedJobs, repo: &str, g: &Github) -> Result<()> {
                 if is_ancestor(repo, &p.sha, &fo) {
                     // GitHub already has it (a crashed landing, or someone pushed it): record what GitHub shows.
                     landed(jobs, repo, p, head, &format!("landed on main: pull request #{}", p.number), &format!("Landed on main: pull request #{}", p.number))?;
-                } else if head.as_deref() != Some(p.sha.as_str()) {
+                } else if p.ci != "reship" && head.as_deref() != Some(p.sha.as_str()) {
+                    // A reship's head moves when forge pushes its update; the release worker owns that entry.
                     stop_at_pr(repo, p, &head_changed(p.number));
                 } else if p.ci == "pending" && is_ancestor(repo, &fo, &p.sha) {
                     read_ci(jobs, repo, g, &slug, p, &f.policy.ci);
@@ -1459,13 +1497,13 @@ fn read_ci(jobs: &Jobs, repo: &str, g: &Github, slug: &str, p: &Pr, ci: &Ci) {
     };
     let now = now_secs();
     if verdict != Verdict::Green && p.green_at != 0 {
-        let _ = set_entry(repo, n, |x| x.green_at = 0);
+        change(repo, p, None, |x| x.green_at = 0);
     }
     match verdict {
         Verdict::Pending if now - p.ci_since >= CI_TIMEOUT_SECS => handoff(jobs, repo, p, "ci", "CI gave no result for 60 minutes", true),
         Verdict::Pending => {
             // The rerun note stays until CI answers.
-            if p.failed_runs.is_empty() {
+            if p.failed_runs.is_empty() && same(repo, p) {
                 let _ = crate::team::pr_note(repo, &p.job, &format!("Pull request #{n}: waiting for CI"));
             }
         }
@@ -1473,42 +1511,35 @@ fn read_ci(jobs: &Jobs, repo: &str, g: &Github, slug: &str, p: &Pr, ci: &Ci) {
         Verdict::Green if ci.required.is_empty() && (p.green_at == 0 || now - p.green_at < g.poll_secs as i64) => {
             // Every check: green must hold at a second look a poll interval later (OD4).
             if p.green_at == 0 {
-                let _ = set_entry(repo, n, |x| x.green_at = now);
+                change(repo, p, None, |x| x.green_at = now);
             }
         }
         Verdict::Green => {
-            let _ = with_ship(repo, |f| {
-                if let Some(x) = f.prs.iter_mut().find(|x| x.number == n && live(x)) {
-                    x.ci = "green".into();
-                }
-                record(f, entry_step(p, "ci"), "done", "ci green");
-            });
+            change(repo, p, Some(("ci", "done", "ci green".into())), |x| x.ci = "green".into());
         }
         Verdict::Failed(failed) => {
             let mut runs: Vec<u64> = failed.iter().filter_map(|c| c.run).collect();
             runs.sort();
             runs.dedup();
             // One rerun per commit, of GitHub Actions runs only (OD3); a rerun that fails means no rerun is possible.
+            if !same(repo, p) {
+                return;
+            }
             if p.failed_runs.is_empty() && !runs.is_empty() && runs.iter().all(|r| rerun(g, slug, *r).is_ok()) {
                 let ids: Vec<u64> = failed.iter().filter(|c| c.run.is_some()).filter_map(|c| c.id).collect();
                 let names: Vec<String> = failed.iter().filter(|c| c.run.is_some()).map(|c| c.name.clone()).collect();
-                let _ = with_ship(repo, |f| {
-                    if let Some(x) = f.prs.iter_mut().find(|x| x.number == n && live(x)) {
-                        x.failed_runs = ids;
-                        x.ci_since = now;
-                    }
-                    record(f, entry_step(p, "rerun"), "done", &format!("rerun: check {} failed", names.join(", ")));
+                let changed = change(repo, p, Some(("rerun", "done", format!("rerun: check {} failed", names.join(", ")))), |x| {
+                    x.failed_runs = ids;
+                    x.ci_since = now;
                 });
-                let _ = crate::team::pr_note(repo, &p.job, &format!("Pull request #{n}: check {} failed; forge reran it once", names.join(", ")));
+                if changed {
+                    let _ = crate::team::pr_note(repo, &p.job, &format!("Pull request #{n}: check {} failed; forge reran it once", names.join(", ")));
+                }
             } else {
                 let output = ci_output(repo, g, slug, &failed);
-                let _ = with_ship(repo, |f| {
-                    if let Some(x) = f.prs.iter_mut().find(|x| x.number == n && live(x)) {
-                        x.ci = "rework".into();
-                    }
-                    record(f, entry_step(p, "ci"), "failed", "ci failed");
-                });
-                let _ = crate::team::pr_ci_failed(repo, &p.job, n, &output);
+                if change(repo, p, Some(("ci", "failed", "ci failed".into())), |x| x.ci = "rework".into()) {
+                    let _ = crate::team::pr_ci_failed(repo, &p.job, n, &output);
+                }
             }
         }
     }
@@ -1536,11 +1567,15 @@ pub(crate) struct Check {
 
 /// The check runs (latest per name) and commit statuses (latest per context) GitHub reports for `sha`.
 fn ci_of(g: &Github, slug: &str, sha: &str) -> Result<Vec<Check>> {
-    // shortcut: one page of 100 check runs; paginate when a repository has more.
+    // shortcut: one page of 100 check runs (more count as a pending check, never green); paginate when a repository needs it.
     let runs: Value = serde_json::from_str(&gh(g, &["api", &format!("repos/{slug}/commits/{sha}/check-runs?per_page=100")], None)?)?;
     let actions = format!("https://github.com/{}/actions/runs/", slug.to_lowercase());
+    let list = runs["check_runs"].as_array().ok_or_else(|| anyhow!("GitHub's check runs answer has no list"))?;
     let mut out = vec![];
-    for r in runs["check_runs"].as_array().ok_or_else(|| anyhow!("GitHub's check runs answer has no list"))? {
+    if runs["total_count"].as_u64().is_some_and(|t| t > list.len() as u64) {
+        out.push(Check { name: "(more than 100 check runs: forge reads only the first 100)".into(), result: CheckResult::Pending, id: None, run: None, summary: String::new() });
+    }
+    for r in list {
         let result = if r["status"] != "completed" {
             CheckResult::Pending
         } else {
@@ -1642,17 +1677,25 @@ fn base64_forms(value: &str) -> Vec<String> {
                 .collect();
             full[(8 * k).div_ceil(6)..].to_string()
         })
+        .flat_map(|f| {
+            let url = f.replace('+', "-").replace('/', "_");
+            if url == f { vec![f] } else { vec![f, url] }
+        })
         .collect()
 }
 
 /// OD10: what a worker learns from failed CI: each failed check's name and summary and the last 80 lines of each failed
 /// Actions run's log, without any line holding a stored secret value or its base64.
 fn ci_output(repo: &str, g: &Github, slug: &str, failed: &[Check]) -> String {
+    // Lines holding a value are removed before anything is cut, so a cut never leaves part of a value behind.
+    let forms: Vec<String> = secret_values(repo, crate::team::load(repo).as_ref()).into_iter().flat_map(|(v, _)| base64_forms(&v).into_iter().chain([v])).filter(|f| !f.is_empty()).collect();
+    let clean = |text: &str| text.lines().filter(|l| !forms.iter().any(|f| l.contains(f.as_str()))).collect::<Vec<_>>().join("\n");
     let mut out = String::new();
     for c in failed {
-        out.push_str(&format!("check {} failed", c.name));
-        if !c.summary.is_empty() {
-            out.push_str(&format!(": {}", c.summary.chars().take(500).collect::<String>()));
+        out.push_str(&clean(&format!("check {} failed", c.name)));
+        let summary = clean(&c.summary);
+        if !summary.is_empty() {
+            out.push_str(&format!(": {}", summary.chars().take(500).collect::<String>()));
         }
         out.push('\n');
     }
@@ -1662,15 +1705,14 @@ fn ci_output(repo: &str, g: &Github, slug: &str, failed: &[Check]) -> String {
     for r in runs {
         match gh(g, &["run", "view", &r.to_string(), "--repo", slug, "--log-failed"], None) {
             Ok(log) => {
+                let log = clean(&log);
                 let lines: Vec<&str> = log.lines().collect();
                 out.push_str(&format!("\nlast lines of the log of run {r}:\n{}\n", lines[lines.len().saturating_sub(80)..].join("\n")));
             }
             Err(e) => out.push_str(&format!("\nthe log of run {r} could not be read: {e:#}\n")),
         }
     }
-    let forms: Vec<String> = secret_values(repo, crate::team::load(repo).as_ref()).into_iter().flat_map(|(v, _)| base64_forms(&v).into_iter().chain([v])).filter(|f| !f.is_empty()).collect();
-    let kept: Vec<&str> = out.lines().filter(|l| !forms.iter().any(|f| l.contains(f.as_str()))).collect();
-    kept.join("\n").chars().take(8000).collect()
+    clean(&out).chars().take(8000).collect()
 }
 
 /// A `follow` or `accept` step brought a commit into `followed` that `sha` lacks: GitHub moved from outside forge
@@ -1717,23 +1759,30 @@ fn update(jobs: &Jobs, repo: &str, number: u64, g: &Github) -> Result<bool> {
     }
     let job = jobs.job(&p.job).ok_or_else(|| anyhow!("forge has no record of job {}", p.job))?;
     let wt = job.worktree.clone().filter(|w| Path::new(w).is_dir()).ok_or_else(|| anyhow!("the task's checkout is gone"))?;
-    if outside_moved(&f, repo, &followed, &p.sha) && crate::team::count_round(repo, &p.job)? {
-        handoff(jobs, repo, &p, "rounds", &format!("GitHub's {base} {ROUNDS_WHY}"), true);
-        return Ok(false);
-    }
+    // An outside round counts once forge's merge gave an answer (a commit or a conflict), never on an error.
+    let outside = outside_moved(&f, repo, &followed, &p.sha);
+    let third_round = || -> Result<bool> {
+        if outside && crate::team::count_round(repo, &p.job)? {
+            handoff(jobs, repo, &p, "rounds", &format!("GitHub's {base} {ROUNDS_WHY}"), true);
+            return Ok(true);
+        }
+        Ok(false)
+    };
     let attr = format!("attr.tree={followed}");
     let out = git_cmd(repo, g, &["-c", &attr, "merge-tree", "--write-tree", "--name-only", "-z", &followed, &p.sha]).output()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut parts = text.split('\0');
     let tree = parts.next().unwrap_or("").trim().to_string();
     let conflict = |files: &str| -> Result<bool> {
-        set_entry(repo, number, |x| x.ci = "rework".into())?;
-        crate::team::pr_conflict(&job, repo, number, files)?;
+        if change(repo, &p, None, |x| x.ci = "rework".into()) {
+            crate::team::pr_conflict(&job, repo, number, files)?;
+        }
         Ok(false)
     };
     match out.status.code() {
         Some(0) => {}
         // A conflict: the conflicting files follow the tree, then an empty entry and git's messages.
+        Some(1) if third_round()? => return Ok(false),
         Some(1) => return conflict(&parts.take_while(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")),
         _ => bail!("git merge-tree: {}", String::from_utf8_lossy(&out.stderr).trim()),
     }
@@ -1747,19 +1796,20 @@ fn update(jobs: &Jobs, repo: &str, number: u64, g: &Github) -> Result<bool> {
         bail!("git commit-tree: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     let m = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if third_round()? {
+        return Ok(false);
+    }
     // The clone only moves forward to forge's commit (fenced, hooks off); anything else goes back to the worker.
     let (dir, root) = (Path::new(&wt), Path::new(repo));
     let moved = crate::jobs::git_task(dir, root, &["merge", "--ff-only", "--quiet", &m]).is_some_and(|o| o.status.success()) && crate::jobs::git_task_text(dir, root, &["rev-parse", "HEAD"]).as_deref() == Some(m.as_str());
     if !moved || crate::jobs::fetch_task(root, dir, &job.id).ok().as_deref() != Some(m.as_str()) {
         return conflict("your checkout (forge could not move it to the updated commit)");
     }
+    // Verified is the clone's head either way; a ship of it runs every check, forge's own verification included.
     jobs.set_verified(&job.id, Some(m.clone()));
-    with_ship(repo, |f| {
-        if let Some(x) = f.prs.iter_mut().find(|x| x.number == number && live(x)) {
-            x.ci = "reship".into();
-        }
-        record(f, Step { sha: Some(m.clone()), ..entry_step(&p, "update") }, "done", &format!("forge combined GitHub's {base} with the task: {}", short(&m)));
-    })?;
+    if !change(repo, &p, Some(("update", "done", format!("forge combined GitHub's {base} with the task: {}", short(&m)))), |x| x.ci = "reship".into()) {
+        return Ok(false);
+    }
     let _ = crate::team::pr_note(repo, &p.job, &format!("GitHub's {base} moved: forge checks the updated commit"));
     Ok(true)
 }
@@ -1814,6 +1864,10 @@ fn land(jobs: &Jobs, repo: &str, number: u64, g: &Github) -> Result<()> {
                 eprintln!("release: could not read GitHub's protection of {base} for {repo}: {e:#}; forge tries again at a later look");
                 return Ok(());
             }
+        }
+        // Cancelling takes the team lock, not the merge lock: ask again right before the push.
+        if !turn(crate::team::load(repo).as_ref(), &p) || !same(repo, &p) {
+            return Ok(());
         }
         let id = step_started(repo, Step { branch: Some(base.clone()), ..entry_step(&p, "land") })?;
         // A normal push: GitHub takes it only as a fast-forward. The only push to a base outside repository creation.
@@ -3351,5 +3405,108 @@ mod c2b {
         PANIC_IN_WORKER.store(true, std::sync::atomic::Ordering::SeqCst);
         start_worker(&fx.jobs, &fx.repo, Action::Land(99), fx.g());
         wait("the panicked worker to clear", &|| !ACTING.lock().unwrap().contains(&fx.repo) && !wants_lock(&fx.repo));
+    }
+
+    /// Security review 1, 7: a look's old copy never writes onto a newer commit's entry; a value cut at a summary's
+    /// 500th character never leaks a part of itself.
+    #[test]
+    fn a_stale_look_never_judges_a_newer_commit_and_cuts_never_leak() {
+        let Some(fx) = new() else { return };
+        std::fs::write(fx.root().join(".env"), "STRIPE_KEY=sk_live_12345678\n").unwrap();
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000040-agent", &[("a1.txt", "1\n")])]);
+        let stale = entry(&fx, 1);
+        // The task's newer commit took over the entry while the look still held its copy.
+        with_ship(&fx.repo, |f| f.prs[0].sha = "b".repeat(40)).unwrap();
+        check(&fx, &v[0].1, "test", "success");
+        read_ci(&fx.jobs, &fx.repo, &fx.g(), SLUG, &stale, &load(&fx.repo).unwrap().policy.ci);
+        assert_eq!(entry(&fx, 1).ci, "pending", "green for the old commit is not the new one's");
+        fx.gh(&["checks", "set", SLUG, &v[0].1, "test", "completed", "failure"]);
+        read_ci(&fx.jobs, &fx.repo, &fx.g(), SLUG, &stale, &load(&fx.repo).unwrap().policy.ci);
+        assert_eq!((entry(&fx, 1).ci.as_str(), fx.task_of("T1").status, fx.task_of("T1").attempts), ("pending", TaskStatus::Review, 0), "nor is its failure");
+
+        let summary = format!("{}sk_live_12345678 and more", "x".repeat(495));
+        let out = ci_output(&fx.repo, &fx.g(), SLUG, &[Check { name: "test".into(), result: CheckResult::Failed, id: None, run: None, summary }]);
+        assert!(!out.contains("sk_live") && !out.contains("xxxxx"), "{out}");
+        assert!(base64_forms("sk_live_12345678?>").iter().any(|f| f.contains('_') || f.contains('-')), "URL-safe forms too");
+    }
+
+    /// Security review 3: changing the CI or outside-text rules at main re-judges what waits; review 8: an outside
+    /// change forge follows moves local main at main too.
+    #[test]
+    fn rule_changes_at_main_rejudge_waiting_work_and_local_main_follows() {
+        let Some(fx) = new() else { return };
+        set_policy(&fx.repo, Ship { level: "main".into(), outside_text_level: "main".into(), ci: Ci { wait: false, required: vec![] }, ..Default::default() }, None).unwrap();
+        let (a, _) = fx.task("1795662000041-agent", "Task T1", &[("a1.txt", "1\n")]);
+        let (o, _) = fx.task("1795662000042-agent", "Task T2", &[("o.txt", "o\n")]);
+        fx.team(&[("T1", &a, "merging", None), ("T2", &o, "merging", Some("GitHub issues #9"))]);
+        pr_open(&fx, "T1", &a);
+        pr_open(&fx, "T2", &o);
+        assert_eq!((entry(&fx, 1).ci.as_str(), entry(&fx, 2).ci.as_str()), ("green", "green"));
+        let mut p = load(&fx.repo).unwrap().policy;
+        p.ci = Ci { wait: true, required: vec!["test".into()] };
+        p.outside_text_level = "pr".into();
+        set_policy(&fx.repo, p, None).unwrap();
+        assert_eq!((entry(&fx, 1).ci.as_str(), entry(&fx, 2).ci.as_str()), ("pending", "stop"));
+
+        let c = fx.github_commit(&[("c.txt", "c\n")]);
+        follow(&fx.repo, &fx.g()).unwrap();
+        assert_eq!(fx.rev("refs/heads/main").as_deref(), Some(c.as_str()));
+    }
+
+    /// Security review 2, 6: an obsolete PR of a task back with its worker never stops or removes its new run; a task
+    /// cancelled just before the push never lands.
+    #[test]
+    fn old_prs_errors_and_late_cancels_never_hit_newer_work() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &["test"], true);
+        let v = open(&fx, &[("T1", "1795662000043-agent", &[("a1.txt", "1\n")]), ("T2", "1795662000044-agent", &[("a2.txt", "2\n")]), ("T3", "1795662000045-agent", &[("a3.txt", "3\n")])]);
+        // T1 went back to its worker: a new run in the same checkout; its old PR is closed on GitHub.
+        with_ship(&fx.repo, |f| f.prs[0].ci = "rework".into()).unwrap();
+        crate::team::with_team(&fx.repo, |t| {
+            t.tasks[0].status = TaskStatus::Working;
+            t.tasks[0].worker_job = Some("1795662000046-agent".into());
+            t.tasks[0].jobs.push("1795662000046-agent".into());
+            Ok(())
+        })
+        .unwrap();
+        fx.gh(&["pr", "close", "1", "--repo", SLUG]);
+        look(&fx);
+        assert_eq!(fx.task_of("T1").status, TaskStatus::Working, "the old PR's close does not stop the new run");
+        let wt1 = fx.jobs.job(&v[0].0).unwrap().worktree.unwrap();
+        assert!(Path::new(&wt1).exists());
+
+        // T3 is cancelled while forge lands it, after the fetch: nothing is pushed.
+        look(&fx);
+        let m3 = verified(&fx, &v[2].0);
+        check(&fx, &m3, "test", "success");
+        let repo = fx.repo.clone();
+        BETWEEN_FETCH_AND_PUSH.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                crate::team::with_team(&repo, |t| {
+                    t.tasks[2].status = TaskStatus::Cancelled;
+                    Ok(())
+                })
+                .unwrap();
+            }))
+        });
+        let before = fx.on_github("main");
+        look(&fx);
+        look(&fx);
+        BETWEEN_FETCH_AND_PUSH.with(|h| *h.borrow_mut() = None);
+        assert_eq!(fx.on_github("main"), before);
+    }
+
+    /// Security review 4: more check runs than one page are never read as green.
+    #[test]
+    fn more_check_runs_than_one_page_are_never_green() {
+        let Some(fx) = new() else { return };
+        to_main(&fx, &[], true);
+        let v = open(&fx, &[("T1", "1795662000047-agent", &[("a1.txt", "1\n")])]);
+        let runs: Vec<serde_json::Value> = (1..=101).map(|i| json!({ "id": i, "name": format!("c{i}"), "status": "completed", "conclusion": if i == 101 { "failure" } else { "success" }, "run": null, "details_url": "", "output": { "title": "", "summary": "" } })).collect();
+        let state = json!({ "repos": { SLUG: { "next": 2, "prs": serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(fx.github.join("prs.json")).unwrap()).unwrap()["repos"][SLUG]["prs"], "checks": { v[0].1.clone(): runs }, "nextCheck": 102 } } });
+        std::fs::write(fx.github.join("prs.json"), state.to_string()).unwrap();
+        let checks = ci_of(&fx.g(), SLUG, &v[0].1).unwrap();
+        assert_eq!(ci_verdict(&checks, &Ci::default(), &[]), Verdict::Pending);
     }
 }

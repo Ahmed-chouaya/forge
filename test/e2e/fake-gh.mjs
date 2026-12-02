@@ -72,7 +72,8 @@ const FAILED = ['failure', 'timed_out', 'cancelled', 'startup_failure', 'action_
 const key = `${cmd} ${sub}`;
 if (apiPath && apiPath[3] === 'commits' && apiPath[5] === 'check-runs') {
   const runs = latest(ci(slug).checks[apiPath[4]] ?? []);
-  console.log(JSON.stringify({ total_count: runs.length, check_runs: runs }));
+  const perPage = Number(new URLSearchParams(sub.split('?')[1] ?? '').get('per_page') ?? 30);
+  console.log(JSON.stringify({ total_count: runs.length, check_runs: runs.slice(0, perPage) }));
 } else if (apiPath && apiPath[3] === 'commits' && apiPath[5] === 'status') {
   const statuses = Object.entries(ci(slug).statuses[apiPath[4]] ?? {}).map(([context, state]) => ({ context, state, description: '' }));
   const st = statuses.map((x) => x.state);

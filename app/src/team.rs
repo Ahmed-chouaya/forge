@@ -2743,12 +2743,11 @@ fn stuck_for_lead(team: &mut Team, tid: &str, why: String) {
     team.event(format!("{tid} is stuck: {why}. The lead decides what to do with it first."), None);
 }
 
-/// Runs `f` on the task one of whose runs is `job` (its PR entry may name an earlier run while the task is back with
-/// its worker), unless it was cancelled meanwhile.
+/// Runs `f` on the task whose current worker job is `job`, unless it was cancelled meanwhile. A PR entry naming an
+/// earlier run (the task went back to its worker since) never acts on the task's newer work.
 fn with_pr_task(repo: &str, job: &str, f: impl FnOnce(&mut Team, &str)) -> Result<()> {
     with_team(repo, |team| {
-        let ours = |t: &Task| t.worker_job.as_deref() == Some(job) || t.jobs.iter().any(|j| j == job);
-        if let Some(tid) = team.tasks.iter().find(|t| ours(t) && t.status != TaskStatus::Cancelled).map(|t| t.id.clone()) {
+        if let Some(tid) = team.tasks.iter().find(|t| t.worker_job.as_deref() == Some(job) && t.status != TaskStatus::Cancelled).map(|t| t.id.clone()) {
             f(team, &tid);
         }
         Ok(())
