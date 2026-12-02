@@ -4,7 +4,9 @@
 // <root>/prs.json; every call is appended to <root>/calls.log as `<owner/name or -> <args…>`.
 // Only the calls forge's release code makes (app/src/release.rs), plus `pr merge`, `pr close` and `reset` for tests,
 // and (C2b) test-only commands that script CI, logs and protection: `checks set|list`, `statuses set`, `log set`
-// (repository as the third word), `protect`, `fail-protection`, `no-auto-merge` (repository as the second word).
+// (repository as the third word), `protect`, `fail-protection`, `no-auto-merge` (repository as the second word);
+// (C3) GitHub deployments: `api repos/<o/r>/deployments?environment=…` and `…/deployments/<id>/statuses`, scripted with
+// `deployments add <o/r> <environment> <sha> <state>`.
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -24,6 +26,7 @@ const slug = flag('--repo')
   : cmd === 'repo' && sub === 'view' ? args[2]
   : cmd === 'repo' && sub === 'create' ? `forge-e2e/${args[2]}`
   : ['reset', 'protect', 'fail-protection', 'no-auto-merge'].includes(cmd) ? args[1]
+  : cmd === 'deployments' ? args[2]
   : ['checks', 'statuses', 'log'].includes(cmd) ? args[2]
   : '-');
 appendFileSync(join(root, 'calls.log'), `${slug} ${args.join(' ')}\n`);
@@ -81,10 +84,24 @@ if (apiPath && apiPath[3] === 'commits' && apiPath[5] === 'check-runs') {
   console.log(JSON.stringify({ state, statuses }));
 } else if (apiPath && apiPath[3] === 'branches' && flag('--jq') === '.protected') {
   if (ci(slug).failProtection) fail('HTTP 403: Resource not accessible by integration');
+  if (!head(slug, decodeURIComponent(apiPath.slice(4).join('/')))) fail('gh: Branch not found (HTTP 404)');
   console.log(ci(slug).protected[apiPath.slice(4).join('/')] === 'classic' ? 'true' : 'false');
 } else if (apiPath && apiPath[3] === 'rules' && apiPath[4] === 'branches') {
   if (ci(slug).failProtection) fail('HTTP 403: Resource not accessible by integration');
   console.log(JSON.stringify(ci(slug).protected[apiPath.slice(5).join('/')] === 'ruleset' ? [{ type: 'pull_request' }] : []));
+} else if (apiPath && apiPath[3] === 'deployments' && apiPath.length === 4) {
+  const env = decodeURIComponent(new URLSearchParams(sub.split('?')[1] ?? '').get('environment') ?? '');
+  const list = (repo(slug).deployments ?? []).filter((d) => d.environment === env).reverse();
+  console.log(JSON.stringify(list.slice(0, 1).map((d) => ({ id: d.id, sha: d.sha }))));
+} else if (apiPath && apiPath[3] === 'deployments' && apiPath[5] === 'statuses') {
+  const d = (repo(slug).deployments ?? []).find((x) => x.id === Number(apiPath[4]));
+  console.log(JSON.stringify(d ? [{ state: d.state }] : []));
+} else if (cmd === 'deployments' && sub === 'add') {
+  const [, , , environment, sha, st] = args;
+  const r = repo(slug);
+  r.nextDeployment ??= 1;
+  (r.deployments ??= []).push({ id: r.nextDeployment++, environment, sha, state: st });
+  save();
 } else if (key === 'run rerun' && args.includes('--failed')) {
   const r = ci(slug);
   const run = Number(args[2]);

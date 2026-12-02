@@ -581,7 +581,7 @@ pub const BRIEFING: &str = "briefing";
 pub fn wake_briefing(model: &str, created: &[crate::company::Created]) -> Result<()> {
     let made = if created.is_empty() { "nothing".to_string() } else { created.iter().map(|c| format!("{} {} ({})", c.kind, c.name, repo_name(&c.repo))).collect::<Vec<_>>().join("; ") };
     let text = format!(
-        "Write the owner's daily briefing: what merged in the last 24 hours, what is in progress, what waits for the owner (decisions, stuck tasks, open proposals), results of department research, and what you created. Read the boards with forge_api GET. Under 15 lines, plain words. Forge's list of what you created in the last 24 hours: {made}."
+        "Write the owner's daily briefing: what merged in the last 24 hours, what is in progress, what waits for the owner (decisions, stuck tasks, open proposals, deploy notices), results of department research, and what you created. Read the boards with forge_api GET. Under 15 lines, plain words. Forge's list of what you created in the last 24 hours: {made}."
     );
     let _g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     let mut t = load_thread(BRIEFING).unwrap_or_else(|| Thread { id: BRIEFING.into(), title: "Briefing".into(), created: now_secs(), answered_upto: Some(0), ..Default::default() });

@@ -108,8 +108,8 @@ async fn list_repos_api(State(jobs): State<SharedJobs>) -> ApiResult {
             let spend = json!({ "today": today, "week": jobs.spent_since(r, jobs::day_start() - 6 * 86_400), "dailyLimit": settings["dailyRepoUsd"], "taskLimit": settings["maxTaskUsd"] });
             let team = team::load(r).map(|t| json!({ "running": t.running, "done": t.done, "decisions": t.decisions.iter().filter(|d| d.answer.is_none()).count(), "blocked": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Blocked && !x.awaiting_lead).count(), "review": t.tasks.iter().filter(|x| x.status == team::TaskStatus::Review && x.pr.is_none()).count(), "pausedReason": t.paused_reason, "keys": t.keys.iter().filter(|k| !keys::is_set(&PathBuf::from(r).join(&k.file), &k.name)).count() }));
             let ship = match release::load(r) {
-                Ok(f) => json!({ "level": f.policy.level, "held": f.held, "slug": crate::store::git(&root, &["config", "--get", "remote.origin.url"]).and_then(|u| company::github_slug(&u)) }),
-                Err(_) => json!({ "level": "local", "held": "the ship state cannot be read", "slug": null }),
+                Ok(f) => json!({ "level": f.policy.level, "held": f.held, "slug": crate::store::git(&root, &["config", "--get", "remote.origin.url"]).and_then(|u| company::github_slug(&u)), "deployText": release::deploy_text(&f) }),
+                Err(_) => json!({ "level": "local", "held": "the ship state cannot be read", "slug": null, "deployText": null }),
             };
             json!({ "id": i, "root": r, "name": name, "exists": root.is_dir(), "stats": root.is_dir().then(|| stats(&root)), "spend": spend, "team": team, "ship": ship })
         })
@@ -556,6 +556,23 @@ mod file_tests {
     }
 
     #[tokio::test]
+    async fn only_the_owner_acts_on_deploys_and_the_ship_state_names_the_newest_landing() {
+        let Some(fx) = release::fixture::new() else { return };
+        fx.main();
+        let l1 = fx.landed("one.txt");
+        let body = json!({ "name": "x", "action": "dismiss" });
+        assert_eq!(tools::call_api(&fx.jobs, chief(), "POST", "/api/repos/0/ship/deploy", Some(&body)).await.0, 403);
+        let (status, out) = tools::call_api(&fx.jobs, None, "POST", "/api/repos/0/ship/deploy", Some(&body)).await;
+        assert_eq!((status, out["error"].as_str().unwrap_or("")), (400, "there is no deploy line named x"));
+        let (status, out) = tools::call_api(&fx.jobs, None, "GET", "/api/repos/0/ship", None).await;
+        assert_eq!(status, 200);
+        assert_eq!(out["newest"]["sha"].as_str(), Some(l1.as_str()));
+        assert!(out["deploys"].is_array());
+        let (_, repos) = tools::call_api(&fx.jobs, None, "GET", "/api/repos", None).await;
+        assert!(repos[0]["ship"].get("deployText").is_some_and(|t| t.is_null()), "{repos}");
+    }
+
+    #[tokio::test]
     async fn the_chief_creates_projects_only_in_the_folder_and_within_the_limit() {
         let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _cli = FakeCli::set();
@@ -891,6 +908,10 @@ fn ship_state(r: &str) -> anyhow::Result<Value> {
     let mut prs: Vec<&release::Pr> = f.prs.iter().filter(live).collect();
     prs.extend(f.prs.iter().filter(|p| !live(p)).rev().take(20));
     let local_forge = followed.as_ref().map(|fo| release::local_only(r, fo, &base).0).unwrap_or(0);
+    let newest = release::newest_landed(&f, r).map(|(sha, task)| {
+        let task = task.and_then(|id| team::load(r)?.tasks.into_iter().find(|t| t.id == id)).map(|t| json!({ "id": t.id, "title": t.title }));
+        json!({ "sha": sha, "task": task })
+    });
     Ok(json!({
         "policy": f.policy,
         "held": f.held,
@@ -904,6 +925,8 @@ fn ship_state(r: &str) -> anyhow::Result<Value> {
         "acceptPreview": release::accept_preview(r),
         "log": f.log.iter().rev().take(50).collect::<Vec<_>>(),
         "started": *release::STARTED,
+        "deploys": f.deploys,
+        "newest": newest,
     }))
 }
 
@@ -962,6 +985,24 @@ async fn accept_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body
     let r = root_str(&repo(id)?);
     Ok(Json(blocking(move || {
         release::accept_github(&r, &body.sha)?;
+        ship_state(&r)
+    })
+    .await?))
+}
+
+#[derive(Deserialize)]
+struct ShipDeploy {
+    name: String,
+    action: String,
+    #[serde(default)]
+    sha: Option<String>,
+}
+
+async fn deploy_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(b): Json<ShipDeploy>) -> ApiResult {
+    ship_owner_only(&caller)?;
+    let r = root_str(&repo(id)?);
+    Ok(Json(blocking(move || {
+        release::deploy_action(&r, &b.name, &b.action, b.sha)?;
         ship_state(&r)
     })
     .await?))
@@ -2268,6 +2309,7 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/repos/{id}/ship/check", post(check_ship))
         .route("/api/repos/{id}/ship/resume", post(resume_ship))
         .route("/api/repos/{id}/ship/accept", post(accept_ship))
+        .route("/api/repos/{id}/ship/deploy", post(deploy_ship))
         .route("/api/presets", get(list_presets))
         .route("/api/repos/{id}/git", get(diff_api))
         .route("/api/repos/{id}/jobs", post(start_job))
