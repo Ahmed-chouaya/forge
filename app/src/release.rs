@@ -323,7 +323,7 @@ fn is_ancestor(repo: &str, a: &str, b: &str) -> bool {
 }
 
 fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(10)]
+    sha.get(..10).unwrap_or(sha)
 }
 
 /// The ref every comparison uses: `followed` above local (an error when forge has no copy of it), `local` otherwise.
@@ -399,8 +399,10 @@ fn fetch_base(repo: &str, g: &Github, slug: &str, base: &str) -> Result<String> 
 }
 
 fn remote_branch(repo: &str, g: &Github, slug: &str, branch: &str) -> Result<Option<String>> {
-    let out = git_out(repo, g, &["ls-remote", "--upload-pack=git-upload-pack", &github_url(slug), &format!("refs/heads/{branch}")])?;
-    Ok(out.split_whitespace().next().map(String::from))
+    let want = format!("refs/heads/{branch}");
+    let out = git_out(repo, g, &["ls-remote", "--upload-pack=git-upload-pack", &github_url(slug), &want])?;
+    // ls-remote matches the pattern as a tail (`a/refs/heads/<branch>` too): only the exact ref counts.
+    Ok(out.lines().find_map(|l| l.split_once('\t').filter(|(_, r)| *r == want).map(|(sha, _)| sha.to_string())))
 }
 
 #[derive(Debug, PartialEq)]
@@ -1807,7 +1809,7 @@ fn update(jobs: &Jobs, repo: &str, number: u64, g: &Github) -> Result<bool> {
         _ => bail!("git merge-tree: {}", String::from_utf8_lossy(&out.stderr).trim()),
     }
     let msg = format!("Merge GitHub's {base} into {} (forge)", p.branch);
-    let mut c = git_cmd(repo, g, &["commit-tree", &tree, "-p", &p.sha, "-p", &followed, "-m", &msg]);
+    let mut c = git_cmd(repo, g, &["commit-tree", "--no-gpg-sign", &tree, "-p", &p.sha, "-p", &followed, "-m", &msg]);
     for (k, v) in [("GIT_AUTHOR_NAME", "forge"), ("GIT_AUTHOR_EMAIL", "forge@localhost"), ("GIT_COMMITTER_NAME", "forge"), ("GIT_COMMITTER_EMAIL", "forge@localhost")] {
         c.env(k, v);
     }
@@ -2220,8 +2222,13 @@ fn check_deploys(repo: &str, new: &Ship) -> Result<()> {
 fn keep_states(f: &mut ShipFile) {
     let lines = f.policy.deploys.clone();
     f.deploys.retain(|s| lines.iter().any(|d| d.name == s.name && d.branch == s.branch));
-    if f.policy.level == "local" {
-        f.deploys.iter_mut().for_each(|s| s.want = None);
+    let local = f.policy.level == "local";
+    for s in &mut f.deploys {
+        // A line switched to press-only never carries out forge's own forward deploy.
+        let press_only = lines.iter().any(|d| d.name == s.name && !d.auto);
+        if local || (press_only && s.want.as_ref().is_some_and(|w| w.by == "forge" && w.kind == "deploy")) {
+            s.want = None;
+        }
     }
 }
 
@@ -2276,7 +2283,7 @@ pub fn newest_landed(f: &ShipFile, repo: &str) -> Option<(String, Option<String>
 /// The branch head is a commit forge pushed there (also one pushed just before a crash).
 fn forges_head(f: &ShipFile, st: &DeployState, head: &str) -> bool {
     // shortcut: reads the 300-step log; keep the sha in its own field if the log ever scrolls past it between deploy passes.
-    st.pushed.as_deref() == Some(head) || f.log.iter().any(|s| (s.kind == "deploy" || s.kind == "rollback") && s.sha.as_deref() == Some(head) && s.branch.as_deref() == Some(st.branch.as_str()))
+    st.pushed.as_deref() == Some(head) || f.log.iter().any(|s| (s.kind == "deploy" || s.kind == "rollback") && s.status != "adopted" && s.sha.as_deref() == Some(head) && s.branch.as_deref() == Some(st.branch.as_str()))
 }
 
 #[cfg(test)]
@@ -2301,7 +2308,7 @@ fn first_sha(text: &str) -> Option<String> {
 /// no redirects, no credential, 10 seconds, at most 1 MB; only the code and the commit are kept.
 fn health(url: &str, pushed: Option<&str>) -> (bool, Option<String>, String) {
     use std::io::Read;
-    let args = ["-q", "-s", "-S", "--max-time", "10", "--max-redirs", "0", "--proto", "=http,https", "--max-filesize", "1048576", "-o", "-", "-w", "\n%{http_code}", url];
+    let args = ["-q", "-s", "-S", "-g", "--max-time", "10", "--max-redirs", "0", "--proto", "=http,https", "--max-filesize", "1048576", "-o", "-", "-w", "\n%{http_code}", url];
     #[cfg(test)]
     CURL_CALLS.lock().unwrap().push(args.iter().map(|a| a.to_string()).collect());
     let mut child = match Command::new("curl").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
@@ -2359,7 +2366,7 @@ fn same_files_commit(repo: &str, g: &Github, source: &str, head: &str, message: 
     let tree = format!("{source}^{{tree}}");
     #[cfg(test)]
     let tree = WRONG_TREE.lock().unwrap().clone().unwrap_or(tree);
-    git_out_env(repo, g, &["commit-tree", &tree, "-p", head, "-m", message], &FORGE_AUTHOR)
+    git_out_env(repo, g, &["commit-tree", "--no-gpg-sign", &tree, "-p", head, "-m", message], &FORGE_AUTHOR)
 }
 
 #[derive(Debug)]
@@ -2379,7 +2386,8 @@ fn guard(repo: &str, e: &Deploy, want: &Want) -> std::result::Result<(), String>
     let _held = l.lock().unwrap_or_else(|x| x.into_inner());
     let f = load(repo).map_err(|x| format!("{x:#}"))?;
     let b = e.branch.as_str();
-    if b == f.policy.base || b == "forge" || b.starts_with("forge/") || !f.policy.deploys.iter().any(|d| d.name == e.name && d.branch == b) {
+    let Some(line) = f.policy.deploys.iter().find(|d| d.name == e.name && d.branch == b) else { return Err(refuse) };
+    if b == f.policy.base || b == "forge" || b.starts_with("forge/") || (want.by == "forge" && want.kind == "deploy" && !line.auto) {
         return Err(refuse);
     }
     if state_of(&f, e).and_then(|s| s.want.as_ref()).is_none_or(|w| (&w.sha, &w.kind, &w.by) != (&want.sha, &want.kind, &want.by)) {
@@ -2422,11 +2430,13 @@ fn deploy(repo: &str, g: &Github, slug: &str, e: &Deploy, want: &Want, st: &Depl
         && tree(repo, h).as_deref() == Some(src_tree.as_str())
     {
         let n = format!("{note} was already on {branch}");
-        let _ = with_ship(repo, |f| record(f, Step { sha: Some(h.clone()), branch: Some(branch.into()), ..step(kind) }, "done", &n));
+        // "adopted", not "done": a head forge did not push never becomes forge's own through this step.
+        let _ = with_ship(repo, |f| record(f, Step { sha: Some(h.clone()), branch: Some(branch.into()), ..step(kind) }, "adopted", &n));
         return Done { pushed: h.clone() };
     }
     let contained = head.as_deref().is_none_or(|h| is_ancestor(repo, h, src));
-    if let Some(h) = head.as_deref().filter(|_| !contained)
+    // Forge on its own never moves a head it did not push, not even back to older files (someone's hand rollback).
+    if let Some(h) = head.as_deref().filter(|_| !contained || want.by == "forge")
         && !forges_head(f, st, h)
     {
         // Only the owner's next press replaces someone else's push, never forge on its own.
@@ -2805,6 +2815,9 @@ pub fn deploy_action(repo: &str, name: &str, action: &str, sha: Option<String>) 
             bail!("a deploy to {name} is in progress: wait a few seconds");
         }
         let sha = sha.unwrap_or_default();
+        if first_sha(&sha).as_deref() != Some(sha.as_str()) {
+            bail!("{} is not a commit: look again", short(&sha));
+        }
         let want = if action == "ship" {
             if e.branch == f.policy.base {
                 bail!("{name} deploys from {}: forge does not ship to it", f.policy.base);
@@ -3951,6 +3964,9 @@ mod c2b {
         })
         .unwrap();
         let jobs_before = fx.task_of("T2").jobs.len();
+        // Security review (C3): the checkout's own signing config never runs a program in forge's commit.
+        git_in(fx.root(), &["config", "commit.gpgSign", "true"]);
+        git_in(fx.root(), &["config", "gpg.program", "false"]);
         check(&fx, &v[0].1, "test", "success");
         check(&fx, &v[1].1, "test", "success");
         look(&fx);
@@ -4514,7 +4530,7 @@ mod c3 {
         assert!(pushes().is_empty(), "nothing is pushed twice");
         let d = steps(&fx, "deploy");
         assert_eq!(d.len(), 1);
-        assert_eq!((d[0].status.as_str(), d[0].sha.as_deref(), d[0].note.clone()), ("done", Some(l1.as_str()), format!("staging: {} was already on staging", short(&l1))));
+        assert_eq!((d[0].status.as_str(), d[0].sha.as_deref(), d[0].note.clone()), ("adopted", Some(l1.as_str()), format!("staging: {} was already on staging", short(&l1))));
         assert_eq!(st(&fx, "staging").pushed.as_deref(), Some(l1.as_str()));
         // D14: the host answers without a commit: never watched, then unknown after the window, never rolled back.
         pass(&fx);
@@ -5009,6 +5025,76 @@ mod c3 {
         pass(&fx);
         assert_eq!(st(&fx, "staging").want.map(|w| w.by), Some("owner".into()));
         assert_eq!(fx.on_github("staging"), staging_before);
+    }
+
+    /// The security review's findings (C3), one check each.
+    #[test]
+    fn security_review_findings_stay_fixed() {
+        let Some(fx) = fixture::new() else { return };
+        fx.main();
+        let host = fx.host();
+        host.set("staging", "staging", 200, true, "");
+        host.set("production", "production", 500, true, "");
+        let mut staging = line("staging", "staging", &host.url("staging"), true);
+        let production = line("production", "production", &host.url("production"), false);
+        set_lines(&fx, vec![staging.clone(), production.clone()]).unwrap();
+        let l1 = fx.landed("one.txt");
+        // 1. A line switched to press-only drops forge's pending deploy, and the guard refuses one anyway.
+        fx.gh(&["fail-protection", SLUG, "on"]);
+        pass(&fx);
+        assert_eq!(st(&fx, "staging").want.map(|w| (w.by, w.tries)), Some(("forge".into(), 1)));
+        staging.auto = false;
+        set_lines(&fx, vec![staging.clone(), production.clone()]).unwrap();
+        assert!(st(&fx, "staging").want.is_none());
+        fx.gh(&["fail-protection", SLUG, "off"]);
+        edit_st(&fx, "staging", |x| x.want = Some(Want { sha: l1.clone(), kind: "deploy".into(), by: "forge".into(), tries: 0 }));
+        let f = load(&fx.repo).unwrap();
+        let w = st(&fx, "staging").want.unwrap();
+        assert!(matches!(deploy(&fx.repo, &fx.g(), SLUG, &staging, &w, &st(&fx, "staging"), &f), Outcome::Lasting { .. }));
+        assert!(fx.on_github("staging").is_none());
+        edit_st(&fx, "staging", |x| x.want = None);
+        // 2. Forge's own rollback never fast-forwards over a head someone moved back by hand.
+        let l2 = fx.landed("two.txt");
+        let old = bare(&fx, &["rev-parse", &format!("{l1}^")]);
+        bare(&fx, &["update-ref", "refs/heads/production", &old]);
+        watching(&fx, "production", &l2, Some(&l1), "deploy");
+        pass(&fx);
+        let n = st(&fx, "production").notice.unwrap();
+        assert!(n.ends_with(&format!("production holds {}, which forge did not push: press Roll back again to replace it", short(&old))), "{n}");
+        assert_eq!(fx.on_github("production").as_deref(), Some(old.as_str()));
+        // 3. The checkout's signing config never runs a program in a same-files commit.
+        git_in(fx.root(), &["config", "commit.gpgSign", "true"]);
+        git_in(fx.root(), &["config", "gpg.program", "false"]);
+        let c = same_files_commit(&fx.repo, &fx.g(), &l1, &l2, "test").unwrap();
+        assert_eq!(tree(&fx.repo, &c), tree(&fx.repo, &l1));
+        // 4. curl never expands a health URL's brackets into other addresses.
+        host.set("x1", "staging", 200, true, "");
+        assert!(!health(&format!("http://127.0.0.1:{}/x[1-1]", host.port), None).0);
+        assert!(CURL_CALLS.lock().unwrap().last().unwrap().contains(&"-g".to_string()));
+        // 5. Only the exact branch counts on GitHub, never a ref ending in its name.
+        bare(&fx, &["update-ref", "refs/heads/a/refs/heads/elsewhere", &l1]);
+        assert_eq!(remote_branch(&fx.repo, &fx.g(), SLUG, "elsewhere").unwrap(), None);
+        // 6. A head adopted because it had the files never counts as forge's own push later.
+        set_lines(&fx, vec![line("staging", "staging", &host.url("staging"), true)]).unwrap();
+        let theirs = bare(&fx, &["commit-tree", &format!("{l2}^{{tree}}"), "-p", &old, "-m", "theirs"]);
+        bare(&fx, &["update-ref", "refs/heads/staging", &theirs]);
+        pass(&fx);
+        assert!(steps(&fx, "deploy").iter().any(|s| s.status == "adopted" && s.sha.as_deref() == Some(theirs.as_str())));
+        let l3 = fx.landed("three.txt");
+        edit_st(&fx, "staging", |x| x.phase = "good".into());
+        pass(&fx);
+        let mine = fx.on_github("staging").unwrap();
+        assert_eq!(tree_of(&fx, &mine), tree_of(&fx, &l3), "forge goes on from the head it adopted");
+        bare(&fx, &["update-ref", "refs/heads/staging", &theirs]);
+        fx.landed("four.txt");
+        edit_st(&fx, "staging", |x| x.phase = "good".into());
+        pass(&fx);
+        assert!(st(&fx, "staging").notice.unwrap().contains(&format!("staging holds {}, which forge did not push", short(&theirs))));
+        assert_eq!(fx.on_github("staging").as_deref(), Some(theirs.as_str()));
+        // 7. A request's sha that is not a commit id is refused, never sliced.
+        assert_eq!(short("aééééé"), "aééééé", "never cut inside a character");
+        let e = err(act(&fx, "staging", "rollback", Some("éééééééé")));
+        assert!(e.ends_with("is not a commit: look again"), "{e}");
     }
 
     /// D23: the deploy guard refuses the base, forge's branches and unnamed branches before anything runs.
