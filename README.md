@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="assets/banner.png" alt="forge: a runtime that stops coding agents finishing bad work" width="100%">
+  <img src="assets/lockup.png" alt="forge" width="300">
 </p>
-
-# forge
 
 The quality gate for coding agents. A Rust runtime, a Node CLI, and a local app for every repository it watches. It turns a correction into a check, and makes that check impossible for an agent to get around.
 
@@ -156,6 +154,12 @@ Agents can never push, and the copy uses its own databases (`sponsrs_forge`, plu
 ## The forge app
 
 A Rust app (`app/`, axum) with a React UI built on the Pyre design system (`web/`, `web/src/pyre`). One binary, the UI is embedded.
+
+<p align="center">
+  <img src="assets/mark.gif" alt="the forge mark: a six by six pixel fire, still burning" width="48">
+</p>
+
+<p align="center"><i>The mark is a live canvas, not a drawing: <code>FireMark</code>, six cells wide, the same flame mode the composer burns with.</i></p>
 
 ```sh
 forge app --open        # builds on first run, then serves http://127.0.0.1:4545
