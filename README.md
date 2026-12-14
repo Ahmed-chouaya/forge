@@ -191,6 +191,13 @@ The product from the user's side. Each feature has an `id` and either a `path` (
 
 Corrections become rules in the repository's own tools: a rule for its linter (for oxlint or ESLint, a JavaScript plugin in `.forge/rules/local.mjs`), a Semgrep rule, or a small script check under `.forge/checks/` registered as a `lines` check. The app's rule forge and rule ideas do this for you; `forge baseline --add-rule <rule>` records a new rule's existing cases as debt.
 
+## Known limits
+
+- **The fence suite needs a real Linux fence.** Forge runs agents and repository commands inside bubblewrap + pasta. On GitHub's hosted runner pasta cannot create its namespace (`RTNETLINK answers: File exists`), so `available()` fails there and every test that needs a live fence returns early with a `skipped: ...` line in the log. On a machine with `bubblewrap` and `passt` installed (this one), all 151 run and pass.
+- **One test is excluded in CI**, by name and in the open: `jobs::tests::a_restart_decides_each_job_from_its_pid_and_log` spawns a process and expects forge to see it alive after a reload. On the runner that process reads as gone every time while the rest of the suite passes. The workflow step says so in its name; locally it runs and passes.
+- **The app's UI is not covered by CI.** `forge app` builds a release binary and a browser bundle; the suite covers the CLI and the app's server routes, not the React screens.
+- **`forge check` on this repository is not green today**: `types` fails and the ratchet reports new problems from work in progress. CI runs the test suites, not `forge check` on forge itself.
+
 ## Develop
 
 ```sh
