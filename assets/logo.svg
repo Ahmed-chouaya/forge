@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="forge">
+  <title>forge</title>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="none" stroke="#e6edf3" stroke-width="14"/>
+  <path d="M60 104 H170 L202 112 L170 120 H158 V150 L180 180 H192 V196 H64 V180 H76 L98 150 V120 H60 Z" fill="#e6edf3"/>
+  <path d="M204 42 L210 56 L224 62 L210 68 L204 82 L198 68 L184 62 L198 56 Z" fill="#f0a038"/>
+</svg>
