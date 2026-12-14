@@ -375,7 +375,18 @@ pub fn available() -> Result<(), String> {
         return Err(format!("bubblewrap is too old ({}): forge needs 0.11 or newer", version.trim()));
     }
     std::process::Command::new("pasta").arg("--version").output().map_err(|_| "pasta (passt) is not installed".to_string())?;
-    Ok(())
+    // A version is not a fence: pasta builds its namespace on every call, and a machine that forbids it
+    // (a container sandbox, a locked-down CI runner) would give agents commands that cannot run. Probe once,
+    // and fail closed like a missing binary: forge refuses work it cannot fence.
+    let (prog, args) = wrap("true", &[], &[], Path::new("/"), &Fence::default());
+    match std::process::Command::new(prog).args(args).current_dir("/").output() {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let why = String::from_utf8_lossy(&out.stderr);
+            Err(format!("the fence cannot run on this machine: {}", why.lines().next().unwrap_or("pasta failed").trim()))
+        }
+        Err(e) => Err(format!("the fence cannot run on this machine: {e}")),
+    }
 }
 
 /// bwrap's `--new-session` (setsid) keeps a fenced process from pushing keystrokes into the owner's terminal with
