@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { readJson, upgradeConfig, writeJson, type Check, type ForgeConfig } from "./config.ts";
+import { readJson, upgradeConfig, writeJson, configFile, readForgeJson, checkChecks, type Check, type ForgeConfig } from "./config.ts";
 
 export type Preset = {
   name: string;
@@ -40,8 +40,8 @@ export function applyPreset(root: string, name: string, opts: { install: boolean
     copyFileSync(join(dir, src), target);
     log.push(`${dest}: copied from the preset (yours to edit)`);
   }
-  const file = join(root, "forge.json");
-  const config = upgradeConfig(readJson<Record<string, unknown>>(file));
+  const file = configFile(root);
+  const config = upgradeConfig(readForgeJson(file));
   const c = preset.config ?? {};
   const next: ForgeConfig = {
     ...config,
@@ -52,6 +52,7 @@ export function applyPreset(root: string, name: string, opts: { install: boolean
     rules: { ...c.rules, ...config.rules },
     browser: { ...c.browser, ...config.browser },
   };
+  checkChecks(next);
   writeJson(file, next);
   log.push(`forge.json: ${(c.checks ?? []).length} check(s) added from ${name}`);
   if (preset.install && opts.install) {
