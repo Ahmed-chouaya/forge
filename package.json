@@ -2,6 +2,7 @@
   "name": "forge",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "description": "Quality environment for AI coding agents: lint ratchet, runtime verification, evidence dashboard.",
   "bin": {
