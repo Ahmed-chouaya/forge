@@ -1,4 +1,57 @@
-# forge
+# forge · a Rust runtime that stops coding agents from finishing bad work
+
+```
+  one violation  ->  build fails with the exact file and rule
+  231 tests pass  |  ratchet verified live  |  22 node test files + 151 rust tests
+```
+
+[60-second demo](#try-it-in-60-seconds) · [how it works](#how-it-works) · [what broke](#what-broke)
+
+## Try it in 60 seconds
+
+Needs Node 24 and git. Nothing else, no browser, no account.
+
+```sh
+git clone https://github.com/Ahmed-chouaya/forge.git && cd forge
+npm install && npm link          # puts `forge` on your PATH
+
+mkdir -p /tmp/forge-demo/src && cd /tmp/forge-demo && git init -q
+cat > src/cart.ts <<'JS'
+export const total = (n: number[]) => n.reduce((a, b) => a + b, 0); // TODO: discounts
+JS
+cat > forge.json <<'JSON'
+{ "version": 2,
+  "checks": [{ "name": "no-todo", "command": "grep -nH 'TODO' src/*.ts || true", "format": "lines",
+               "pattern": "^(?<file>[^:]+):(?<line>\\d+):\\s*(?<message>.*)$" }],
+  "verifiers": [], "method": {} }
+JSON
+git add -A && git commit -qm "one TODO"
+
+forge check                       # the existing TODO becomes recorded debt
+echo 'export const label = (n: number[]) => `${n.length} items`; // TODO: pluralise' >> src/cart.ts
+forge check                       # the new one fails the build, by file and by rule
+```
+
+The real output of those last two commands, pasted:
+
+```
+$ forge check
+PASS forge check (0.0 s)
+ok   no-todo · 1 finding(s)
+new problems: 0 · recorded debt 1 (started at 1)
+
+$ forge check
+FAIL forge check (0.0 s)
+ok   no-todo · 2 finding(s)
+new problems: 1 · recorded debt 1 (started at 1)
+
+src/cart.ts:2 no-todo/error
+  export const label = (n: number[]) => `${n.length} items`; // TODO: pluralise
+```
+
+That is the whole idea: the debt that already exists is recorded and tolerated, and one new violation stops the run with the exact line. `forge baseline` re-records debt after you pay some of it down.
+
+## How it works
 
 The environment for building software at scale and speed without losing quality. Agents ship fast; forge makes sure the codebase, which is the input for every future agent, only gets cleaner.
 
@@ -73,6 +126,19 @@ Agents have a budget: a cap per task (Claude Code's `--max-budget-usd`) and a da
 ### The company plan
 
 Forge is growing into a software company that builds and ships for you (`docs/designs/forge-company.md`): a chief of staff you talk to, departments (engineering, QA, security, operations, product research, and custom ones you approve), projects it can create within limits you set, and a ship policy per repository that says how far a verified change travels (a pull request, landing on GitHub's main after CI, staging, production with your approval). Agents never push; only forge's release code will, after the gate, as far as the policy allows. Until that phase ships, nothing pushes. Then the phone (an installable web app over Tailscale) and a desktop app.
+
+## What broke
+
+Both of these were found by an outside audit that ran the CLI on a deliberately broken repo, not by this suite. Both are fixed, and each one now has a test.
+
+| What a person did | What forge said before | What it says now |
+|---|---|---|
+| hand-edited `forge.json` with a check missing its `name` | `forge: Cannot read properties of undefined (reading 'file')` | `forge.json checks[0]: needs a string name` |
+| `forge preset apply ts-web-poteto` in a repo with no `forge.json` | `forge: ENOENT: no such file or directory, open '…/forge.json'` | `no forge.json in …: run forge init first` |
+
+The first one was two faults stacked: `parseOutput` returned `undefined` for an unknown format, and the ratchet then counted findings that were not there. A hand-edited file is a boundary, so `loadConfig` now validates every check (name, command, format) and names the entry that is wrong, and `parseOutput` refuses an unknown format instead of passing silently. The second was `applyPreset` reading `forge.json` directly instead of going through the same guard every other command uses.
+
+Both live in `test/config-errors.test.ts`: five tests, including the exact files above, so the messages cannot drift back into stack traces.
 
 ## Install
 
