@@ -43,5 +43,10 @@ jobs:
 
       # npm test = node --test test/*.test.ts (checks, ratchet, gate, presets, verifiers)
       #            then cargo test --manifest-path app/Cargo.toml (the app)
-      - name: Test
-        run: npm test
+      # Split here so the one test that GitHub's runner cannot run is named, not hidden: see
+      # "Known limits" in the README.
+      - name: Test, node suite
+        run: node --test test/*.test.ts
+
+      - name: Test, the Rust app
+        run: cargo test --manifest-path app/Cargo.toml -- --skip a_restart_decides_each_job_from_its_pid_and_log
