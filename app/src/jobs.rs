@@ -2704,6 +2704,10 @@ mod tests {
     #[test]
     fn a_merge_never_overwrites_the_owners_ignored_files() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            // Merging runs the repository's git through the fence: no fence, nothing to merge with.
+            return eprintln!("skipped: this machine cannot run a fence");
+        }
         let home = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let (_repo, repo_s, ws, jobs, id) = repo_with_task("1795660777013-agent");
@@ -2791,6 +2795,10 @@ mod tests {
     #[test]
     fn worktree_task_lifecycle_merges_and_cleans_up() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            // Merging runs the repository's git through the fence: no fence, nothing to merge with.
+            return eprintln!("skipped: this machine cannot run a fence");
+        }
         let home = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let repo = tempfile::tempdir().unwrap();
@@ -2903,6 +2911,10 @@ mod tests {
     #[test]
     fn merge_waits_for_the_owners_checkout_and_never_aborts_the_owners_merge() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            // Merging runs the repository's git through the fence: no fence, nothing to merge with.
+            return eprintln!("skipped: this machine cannot run a fence");
+        }
         let home = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let (_repo, repo_s, ws, jobs, id) = repo_with_task("1795660777001-agent");
@@ -2973,6 +2985,10 @@ mod tests {
     #[test]
     fn a_merge_forge_died_in_is_finished_after_a_restart_not_redone() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            // Merging runs the repository's git through the fence: no fence, nothing to merge with.
+            return eprintln!("skipped: this machine cannot run a fence");
+        }
         let home = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         let repo = tempfile::tempdir().unwrap();
