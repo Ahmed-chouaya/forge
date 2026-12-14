@@ -2383,6 +2383,9 @@ mod tests {
     #[test]
     fn stop_reaches_agents_still_being_set_up_and_a_restart_never_blames_them() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            return eprintln!("skipped: this machine cannot run a fence, so no agent can start");
+        }
         let home = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("FORGE_HOME", home.path()) };
         unsafe { std::env::set_var("FORGE_TEST_RUNTIME", "1") };
@@ -2567,6 +2570,9 @@ mod tests {
     #[test]
     fn only_a_real_agent_fence_gets_the_owners_login() {
         let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::sandbox::available().is_err() {
+            return eprintln!("skipped: this machine cannot run a fence");
+        }
         let home = tempfile::tempdir().unwrap();
         let old_home = std::env::var_os("HOME");
         unsafe {

@@ -28,13 +28,18 @@ jobs:
       - name: Install the headless browser the verifier uses
         run: npx playwright install --with-deps chromium
 
-      # The fence tests run code inside bubblewrap + pasta, and the app's tests commit in temp repos.
+      # The fence tests run code inside bubblewrap + pasta, and the app's tests commit in temp repos
+      # that get their own HOME, so the identity has to come from the environment, not from ~/.gitconfig.
       - name: Prepare the machine the app's tests need
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap passt
-          git config --global user.name "forge CI"
-          git config --global user.email "ci@forge.invalid"
+      - name: Give git an identity the tests' throwaway HOMEs keep
+        run: |
+          echo "GIT_AUTHOR_NAME=forge CI" >> "$GITHUB_ENV"
+          echo "GIT_AUTHOR_EMAIL=ci@forge.invalid" >> "$GITHUB_ENV"
+          echo "GIT_COMMITTER_NAME=forge CI" >> "$GITHUB_ENV"
+          echo "GIT_COMMITTER_EMAIL=ci@forge.invalid" >> "$GITHUB_ENV"
 
       # npm test = node --test test/*.test.ts (checks, ratchet, gate, presets, verifiers)
       #            then cargo test --manifest-path app/Cargo.toml (the app)
