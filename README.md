@@ -1,5 +1,7 @@
 # forge · a Rust runtime that stops coding agents from finishing bad work
 
+[![CI](https://github.com/Ahmed-chouaya/forge/actions/workflows/ci.yml/badge.svg)](https://github.com/Ahmed-chouaya/forge/actions/workflows/ci.yml)
+
 ```
   one violation  ->  build fails with the exact file and rule
   231 tests pass  |  ratchet verified live  |  22 node test files + 151 rust tests
