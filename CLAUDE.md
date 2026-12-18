@@ -99,6 +99,9 @@ test.
   request pushes only the verified commit to forge's own branch and opens a PR; every project starts at Local).
   Level Land on main (C2b, built) moves GitHub's base only by a fast-forward to a commit forge checked itself, after
   green CI on that exact commit (or CI off, or the owner's Ship it on a CI hand-off), never on a protected base.
+  Deploys (C3, built) push to a configured deploy branch only a landed commit's files (or the last good commit's for
+  a rollback), never to the base, a `forge/` or a protected branch; a line that moves on the owner's press moves only
+  on that press or a pre-authorized rollback; forge never replaces someone else's push without the owner's press.
 - Secrets only through the secret request tool, never in chat or logs.
 - Commit only when asked or as part of finished, tested work on forge's own `main` (local, not pushed).
 
@@ -110,7 +113,9 @@ test.
   Phase C1 (chief of staff, departments, routines, intake, briefing) is built (`docs/designs/forge-company-c1.md`);
   C2a (Release I, pull requests) is built (`docs/designs/forge-company-c2a.md`; the manual run on the owner's
   sandbox repository waits for the owner's token); C2b (Release II, landing on main after CI) is built
-  (`docs/designs/forge-company-c2b.md`; its manual run waits for the owner's token too); C3 (deploys) is next.
+  (`docs/designs/forge-company-c2b.md`; its manual run waits for the owner's token too); C3 (Release III, deploys,
+  health and rollback) is built (`docs/designs/forge-company-c3.md`; its manual run with GitHub Pages waits for the
+  owner's token); C4 (department triggers and the error tracker) is next.
 - **Protected / approved features (Phase 5): discuss with the owner before building.** The problem: a vague prompt
   ("fix the search bar UX") makes an agent remove filters the owner already approved and loves. Proposed design:
   "Approved feature" contracts with levels Open / Approved / Frozen; a contract holds a structure (aria) snapshot,

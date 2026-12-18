@@ -1,15 +1,15 @@
 # Forge company Phase C3: Release III, deploys, health and rollback
 
 *   **Author:** Ahmed Chouaya (with Claude)
-*   **Status:** Reviewed with EGM 2026-12-02: all five stages, one re-review each of Stages 7 and 9; every finding
-    resolved or recorded, one contested (`.egm/c3/consolidated_review_report.md`). Not built. Mockup approval waived for
+*   **Status:** Built 2026-12-18. Reviewed with EGM 2026-12-02, all five stages, one re-review each of Stages 7 and 9; every finding
+    resolved or recorded, one contested (`.egm/c3/consolidated_review_report.md`). Mockup approval waived for
     this run (owner, 2026-11-28); owner decisions OD1 to OD10 taken by default; OD2, OD3 and OD10 change the approved
     plan
 *   **Date:** 2026-12-02
 *   **Builds on:** [forge-company.md](forge-company.md) (approved 2026-11-27: Phase C3 under "Detailed Implementation
     Plan", Technical Plan §3 "Deploys (Q7 a)", Q7, CUJ 3), [forge-company-c2a.md](forge-company-c2a.md) (built
     2026-12-01: the ship file, `followed`, the look, the fake `gh`), [forge-company-c2b.md](forge-company-c2b.md)
-    (designed and reviewed 2026-12-02, being built as of 2026-12-02: level Land on main, the `land` log step,
+    (built 2026-12-02, level Land on main, the `land` log step,
     `protection`)
 *   **Imitates:** [forge-company-c2b.md](forge-company-c2b.md) (layout of a finished forge EGM design)
 
@@ -44,8 +44,8 @@
 that work live and watch it. On a project's Release tab you add one line per environment: its name, the GitHub branch
 its host deploys from, and its health URL. Each environment moves in one of three ways:
 
-*   **After each landing** (staging, on its own branch): forge moves the branch to the landed commit; the host deploys
-    it.
+*   **After each landing** (staging, on its own branch): forge moves the branch to the newest landed commit
+    once the previous watch finishes and no notice is waiting. Several landings can yield one deploy.
 *   **When you press** (production, on its own branch): the Release tab shows **Ship to production** with the newest
     landed commit. Forge moves that branch only when you press, or for a rollback (below).
 *   **With main** (a host that deploys main itself): every landing goes live there, because the host deploys whatever
@@ -81,15 +81,16 @@ the same rules, or asks you).
 
 **Forge asks before replacing other people's pushes to deploy branches.** Every environment on its own branch has a
 **Ship to <name>** button (Ship to staging, Ship to production). If someone else pushes a commit to a deploy branch,
-forge's next deploy there (automatic, pressed, or a rollback) stops and asks you; pressing the button again (or Roll
-back) then puts forge's files back on top. The other commit stays in the branch's history, its files leave the live
+forge pauses its automatic move and asks you. If a manual move would replace divergent work, press again to
+confirm the replacement. A branch that already has the requested files needs no push. The other commit stays in the branch's history, its files leave the live
 site, and the release log names it.
 
 **What forge cannot see.** Forge judges a deploy only when it can read which commit is live: either the health URL's
 answer contains the commit, or the host reports its deploys to GitHub and you enter, in the deploy line, the
 environment name the host uses there. Vercel, Netlify and Render say they report deploys this way; forge has not tried
-them yet. If forge cannot read the live commit, it says so and never rolls back. Until Phase C4 adds the error
-tracker, forge watches only the health URL, and only during the watch window.
+them yet. Forge needs confirmation of the live commit to start the watch. During the watch, failed health checks count
+even if the host stops reporting the commit. A different reported commit ends the watch. The C4 error tracker
+is separate and cannot cause a rollback.
 
 **What changes for you.** Nothing when this update is installed: no project has deploy lines until you add them.
 Forge moves deploy branches forward to new work only at Land on main. At Pull request, or while a project is held, a
@@ -97,11 +98,8 @@ deploy already in its watch window is still watched and can raise an alert, and 
 rolls back on its own only at Land on main. At Local nothing leaves this machine, so forge also stops watching. An
 environment that deploys with main is watched only at Land on main.
 
-**Not tested yet.** All of this is a plan. Its tests use stand-ins on this machine: stand-ins for GitHub (local
-copies of repositories and a fake `gh`) and a fake host with a fake health URL; never real GitHub or a real host. A
-manual run on
-your test repository `forge-release-sandbox` with GitHub Pages as the host comes later and is not part of the build's
-checks.
+**What remains untested.** The automated tests use local bare repositories, a fake GitHub CLI and a local
+host. The manual run on `forge-release-sandbox` with GitHub Pages still needs the owner's token.
 
 **Owner decisions** (taken by default; you can change any of them, before the build or later; details in Open
 Questions). Three of them, marked **changes the approved plan**, change what the company plan said forge would do:
@@ -596,7 +594,7 @@ Deploys card says so.
 
 ### 4. The owner's actions
 
-`deploy_action(repo, name, action, sha)` (route `POST /api/repos/{id}/ship/deploy`, owner only) checks and writes in
+`deploy_action(repo, name, branch, action, sha)` (route `POST /api/repos/{id}/ship/deploy`, owner only) checks and writes in
 one section under the ship mutex, calls `look_soon(repo)` so the next tick (within 4 seconds) carries it out, and
 returns. It never pushes. While the entry has a `want`, `ship` and `rollback` are refused (`a deploy to <name> is in
 progress: wait a few seconds`), and the page shows "deploying".
@@ -605,7 +603,7 @@ progress: wait a few seconds`), and the page shows "deploying".
 |---|---|---|
 | `ship` | the entry is not watch-only; `sha` equals the newest landed commit (the page showed it); the move gate passes | `want` = `sha`, `deploy`, by the owner; notice and offer cleared |
 | `rollback` | `sha` equals the entry's `offer` (offers exist only on entries that are not watch-only); not on the never-ship list | `want` = `sha`, `rollback`, by the owner; notice cleared |
-| `dismiss` | a notice is set (also on the never-ship list) | notice and `replace` cleared; the offer stays, so the row keeps its Roll back until a newer deploy is recorded |
+| `dismiss` | a notice is set (also on the never-ship list) | notice and `replace` cleared. The offer retains its warning and stays, so the row keeps its Roll back until a newer deploy is recorded |
 
 At level `local`, `ship` and `rollback` are refused (`forge does nothing at Local: set the project to Pull request or
 Land on main`). A deploy carried out while a watch runs replaces that watch (the old deploy never becomes good). Refusals return the
@@ -663,11 +661,11 @@ approval is waived for this run (owner, 2026-11-28; recorded under Mockups).
     so every save carries all edits on screen); a refusal shows in the dialog. Edit opens the same dialog filled in;
     the name is read-only there.
 *   `Ship to <name>` opens a `Dialog`: the newest landed commit (short sha and its task), and `this commit failed on
-    <name>` when it is that entry's failed commit; its primary, also `Ship to <name>`, posts `{ name, action: "ship",
+    <name>` when it is that entry's failed commit; its primary, also `Ship to <name>`, posts `{ name, branch, action: "ship",
     sha }`.
     Without a newest landed commit, or when it is already the entry's source: "Nothing new to ship" and only Close.
 *   **Roll back** (from a banner or the row) opens a `Dialog`: `Roll back <name> to <short>?` and the notice's text
-    (which names the ask-list files a rollback would undo); primary `Roll back to <short>` posts `{ name, action:
+    (which names the ask-list files a rollback would undo); primary `Roll back to <short>` posts `{ name, branch, action:
     "rollback", sha }`.
 *   **Notice banners:** one `Banner` (danger) per entry with a notice, with its text; actions `Roll back to <short>`
     (the offer) when there is an offer, and **Dismiss**.
@@ -955,7 +953,7 @@ file) as part of item 1:
     static BETWEEN_READ_AND_WRITE: RefCell<Option<Box<dyn Fn()>>> }` is called after an entry's network work (health,
     live commit, or `deploy`) and before its `with_ship` write; `Fx::between_read_and_write(f)` sets it (as C2b's
     `BETWEEN_FETCH_AND_PUSH`).
-*   **`pub fn deploy_action(repo, name, action, sha: Option<String>) -> Result<()>`**: Technical Plan §4; the checks
+*   **`pub fn deploy_action(repo, name, branch, action, sha: Option<String>) -> Result<()>`**: Technical Plan §4; the checks
     (`want_allowed` included) and the write happen in one `with_ship` closure; then `look_soon(repo)`. Refusals use the
     "Exact strings" texts.
 *   **`pub fn deploy_text(f: &ShipFile) -> Option<String>`** for the repository list.
@@ -994,7 +992,7 @@ file) as part of item 1:
     - **D6** Tree check: with `WRONG_TREE` set, `deploy` returns `Lasting` with the tree-check text and nothing is
       pushed.
     - **D7** Already there: the branch head already has the source's tree → no argument list with `push`, state
-      recorded with `pushed` = head, one `deploy done` step with `sha` = head and the "was already on staging" note.
+      recorded with `pushed` = head, one `deploy adopted` step with `sha` = head and the "was already on staging" note.
     - **D8** Automatic rollback: production (`auto` false) with `good.source` = `L1`; `deploy_action(ship, L2)` then a
       pass deploys `L2`; the host reports `L2`, then status 500 for `alertAfter` passes → in the same pass a commit on
       top of `production` with `L1`'s tree and one parent is pushed; log `rollback done`; notice "production was
@@ -1078,10 +1076,10 @@ file) as part of item 1:
 
 #### 2. `app/src/main.rs`, `app/src/orchestrator.rs` (Modify)
 
-*   main.rs: `#[derive(Deserialize)] struct ShipDeploy { name: String, action: String, #[serde(default)] sha:
+*   main.rs: `#[derive(Deserialize)] struct ShipDeploy { name: String, branch: String, action: String, #[serde(default)] sha:
     Option<String> }` and `async fn deploy_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(b):
     Json<ShipDeploy>) -> ApiResult`: `ship_owner_only(&caller)?` (agents get C2a's 403), `let r =
-    root_str(&repo(id)?)`, then `blocking(move || { release::deploy_action(&r, &b.name, &b.action, b.sha)?;
+    root_str(&repo(id)?)`, then `blocking(move || { release::deploy_action(&r, &b.name, &b.branch, &b.action, b.sha)?;
     ship_state(&r) })`, as `resume_ship` and `accept_ship` do
     (refusals become 400 with the sentence). Route `POST /api/repos/{id}/ship/deploy`, registered beside the other ship
     routes. `ship_state` adds `"deploys": f.deploys` and `"newest": { sha, task: { id, title } | null } | null` (from
@@ -1232,5 +1230,39 @@ None. If the build finds one missing, it stops and lists it for the owner instea
 *   **Review:** Goldfish diff review after Phases 1 and 2.
 
 --------------------------------------------------------------------------------
+
+## Build notes (2026-12-18)
+
+The owner can add up to five environments on Release. Existing projects start without any. For production,
+choose **When I press Ship to production** on a separate branch. The name alone does not determine the rule.
+Automatic rollback still applies to a manual deployment when every rollback condition holds.
+
+### Changes from the plan
+
+*   The confirmation keeps the selected branch and commit across page refreshes caused by polling. A changed
+    target requires reopening the dialog. The API requires the branch as well as the name. Dismissing a notice
+    keeps its migration warning available in the rollback dialog.
+*   Before a push, forge checks that the actual destination's base contains the requested commit. A newly
+    advertised commit missing locally waits for another fetch. A missing or unrelated base blocks the push.
+    Every automatic rollback attempt checks the current ask list, including retries.
+*   A successful push remains visible if automatic deployment was just switched off. Its result keeps any
+    newer owner request. A matching remote tree gets an `adopted` log entry, distinct from a push.
+*   The health call disables curl URL expansion. Same-files commits explicitly disable signing. The lookup of
+    landed commits uses the 300 most recent release steps. A landing outside that history may no longer be offered.
+
+### Verification
+
+The [full browser suite](forge-company-c3/evidence/e2e-suite-2026-12-18.txt) passed 30 tests in 21 files with
+no retries or skips. Rust passed 265 tests with two ignored. All 86 Node tests passed, as did both TypeScript
+checks and the web build. Oxlint still reports the same 96 comment violations and one effect violation as
+the C2b baseline. The separate restart test fix passed 30 consecutive runs.
+
+The local stand-ins cover a staging deploy, manual production shipment, two failing health checks and a
+rollback. The test compares the rollback's tree with the first release and checks its parent is the failed
+release. It holds an open production dialog through the second landing. The old build failed that assertion.
+
+See [the recording](forge-company-c3/evidence/deploy.webm) and screenshots at
+[1440](forge-company-c3/evidence/deploys-1440.png), [1024](forge-company-c3/evidence/deploys-1024.png)
+and [390](forge-company-c3/evidence/deploys-390.png) pixels. The real GitHub and host run remains outstanding.
 
 *Drafted with EGM*
