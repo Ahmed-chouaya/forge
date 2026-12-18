@@ -2859,11 +2859,11 @@ mod tests {
         let done = saved(Status::Ok, Some(gone.id()), true);
         let cancelled_no_pid = saved(Status::Cancelled, None, true);
         let again = Jobs::load();
+        let live_jobs = [live_with_log, live_no_log].map(|id| again.job(&id).unwrap());
         let _ = live.kill();
         let _ = live.wait();
         let followed = |id: &str| again.job(id).unwrap().lines.iter().any(|l| l.contains("following this job again"));
-        for id in [&live_with_log, &live_no_log] {
-            let j = again.job(id).unwrap();
+        for j in live_jobs {
             assert_eq!((j.status, j.pid), (Status::Running, Some(live.id())), "a live agent keeps its pid and keeps running");
         }
         assert_eq!(again.job(&dead_no_log).unwrap().status, Status::Failed, "a dead agent that never wrote a log failed");
