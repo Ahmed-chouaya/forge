@@ -88,9 +88,26 @@ From it you control every registered repository:
 
 **Memory.** `forge app --install` writes the service with `MemoryMax` = half the machine's memory (total − 4 GiB was tried and starved the owner's other programs), `MemorySwapMax=0` (swap is not counted in the limit; a runaway check would swap instead of being killed) and `OOMPolicy=continue`: forge and everything it starts share one limit, so when forge runs out the kernel kills inside forge (normally a check's browser or dev server, which then fails like any failed check), never your other programs. Forge starts no agent and no pre-merge check while free memory is below `memoryFreeGB` in `~/.forge/app/settings.json` (default 2 GiB, no screen for it yet; the team waits without spending a try). Only one browser check (dev server, services, browser) runs at a time on the machine (a lock in `~/.forge.locks/`): an agent's `forge verify` waits for it and for free memory at most `checkWaitMinutes` (default 15), then stops ("run it again later"); forge's pre-merge check never waits and retries on the next pass. A check of main or a setup-fix proof that opens more than 3 features (a full Systms check peaked at 5.1 GB) starts only with `memoryFreeGB` plus 5 GiB free and 5 GiB of room inside forge's own limit; one killed by the memory limit never counts as a result and pauses that repository's main checks for 15 minutes. A `forge verify` you run by hand takes no lock. Processes left in forge's limit by crashed runs show in App settings with a Stop button.
 
-It listens on 127.0.0.1 by default. Writes need an `x-forge` header, so other websites cannot drive it. A request counts as local only when it comes from this machine with a local Host, so DNS rebinding gets nothing. To use it from your phone: set a password in App settings → Remote access (salted hash; sessions are HttpOnly cookies stored hashed), then `forge app --install --host 0.0.0.0`. Remote devices must sign in; only this machine can change the password.
+The app listens on `127.0.0.1:4545`. It requires a loopback connection, a local Host and an `x-forge` header on writes. Each engine needs its own `FORGE_HOME`. The old `--host` option now warns and stays local. Reinstall any old service unit to remove the flag. To use another device, see [phone access](#phone-access).
 
 Agents have a budget: a cap per task (Claude Code's `--max-budget-usd`) and a daily cap per repository; spend shows on Overview and Agents. Agents can never push: their git has every push URL rewritten to an invalid one, and `git push`, `git remote` and `git config` are disallowed tools. Per-repository agent instructions (Settings → Agents) are added to every task and override AGENTS.md/CLAUDE.md, e.g. "skip the workflow that waits for a human".
+
+### Phone access
+
+1. Start the engine on its standard port. Install Tailscale on both devices and sign in to the same private network. The network needs MagicDNS and HTTPS. The certificate puts the machine’s DNS name in public certificate logs. **Never enable Funnel for Forge.** Anyone with access to the network can reach the sign-in page unless your network policy restricts it.
+2. On the engine, open **App settings → Remote access**. Set a new password of at least 12 characters. Old network passwords and sessions expire on upgrade. Select **Set up Tailscale**. Forge checks for conflicts and asks [Tailscale Serve](https://tailscale.com/kb/1312/serve) to map HTTPS port 8443 to `http://127.0.0.1:4547`. Other ports stay untouched. Use **Verify Tailscale** to check the mapping again and see the link.
+3. Open the verified link on the phone. Sign in, then install from the browser or choose Add to Home Screen. The installed app may need its own sign-in. **Needs you** accepts the first final answer to each decision. The team page lets you reopen it. In App settings, **Enable alerts** requests notification permission. On iPhone open the installed app first. Alerts use generic titles. Missing permission or a missed alert does not hide work from the inbox.
+4. A signed-in device can control projects, jobs and releases. On the engine, **Refresh devices** lists sign-ins by an unverified Tailscale label, short ID and last use. Each expires after 30 days. **Remove device** revokes one. Changing the password revokes all. Already dispatched messages may arrive.
+
+**Turn off remote access** denies new remote calls. The Serve mapping persists when Forge stops. Before retiring the engine, inspect `tailscale serve status`. Only if 8443 still serves this Forge instance, remove that mapping with `tailscale serve --https=8443 off`. If setup fails after creating a mapping, use the same check. Another local program could otherwise use the port while Forge is down. Do not reset other services.
+
+### Linux desktop
+
+Run `./desktop/install.sh` from this checkout. It needs Rust, a C toolchain, pkg-config, GTK 3 and WebKitGTK 4.1 development files. The client uses `notify-send` for native alerts and a running notification service. A tray also needs an AppIndicator library, `gdbus` and a panel with a StatusNotifier host. Without a tray the menu stays in the window and closing it quits the client.
+
+Start the Forge engine first. Open **Forge** from the application menu, or run `~/.local/bin/forge-desktop`. It connects to `http://127.0.0.1:4545`. To use another local port or your verified HTTPS Tailscale link, pass that address as its only argument. Trust the destination before signing in. Select **Reload** after restarting the engine. **Start at login** remembers this address and starts the client only. With a tray, close hides the window and **Needs you** shows the inbox count. **Quit Forge desktop** leaves the engine running.
+
+To remove the client, turn off Start at login and quit it. Remove `~/.local/bin/forge-desktop`, `applications/forge-desktop.desktop` and `icons/hicolor/64x64/apps/forge-desktop.png` under the user data folder (normally `~/.local/share` for the latter two). Remove `autostart/forge-desktop.desktop` under the user config folder if present. Revoke any remote sign-in on the engine.
 
 ### Department triggers
 
@@ -111,7 +128,7 @@ While a trigger is enabled, ordinary Claude starts stop five percentage points b
 
 ### The company plan
 
-Forge is growing into a software company that builds and ships for you (`docs/designs/forge-company.md`): a chief of staff you talk to, departments (engineering, QA, security, operations, product research, and custom ones you approve), projects it can create within limits you set, and a ship policy per repository that says how far a verified change travels (a pull request, landing on GitHub's main after CI, staging, production with your approval). Agents never push; only forge's release code does, after the gate, as far as the policy allows. Levels Pull request and Land on main, and deploys with health checks and rollback, are built (Release tab, above); department triggers and Sentry intake are available in Automations.
+Forge is growing into a software company that builds and ships for you (`docs/designs/forge-company.md`): a chief of staff you talk to, departments (engineering, QA, security, operations, product research, and custom ones you approve), projects it can create within limits you set, and a ship policy per repository that says how far a verified change travels (a pull request, landing on GitHub's main after CI, staging, production with your approval). Agents never push; only forge's release code does, after the gate, as far as the policy allows. Levels Pull request and Land on main, and deploys with health checks and rollback, are built (Release tab, above); department triggers and Sentry intake are available in Automations. The phone and Linux desktop share the same inbox and engine.
 
 ## Install
 
@@ -171,3 +188,21 @@ npm test         # node:test (checks and formats, ratchet, gate protections, ver
 npm run app:deploy && systemctl --user restart forge-app   # build, copy to the service's own ~/.local/share/forge/bin/forge-app, restart
 npm run typecheck
 ```
+
+For a checkout with dependencies installed, run the client and integration checks from the root.
+
+```sh
+npm --prefix web run build
+cargo build --locked --manifest-path app/Cargo.toml
+cargo test --locked --manifest-path app/Cargo.toml
+node --test test/*.test.ts
+npx tsc --noEmit
+npx tsc --noEmit -p web
+cargo build --release --locked --manifest-path app/Cargo.toml
+npx playwright install chromium
+node test/phone-smoke.mjs
+npm run test:e2e
+cargo test --release --locked --manifest-path desktop/Cargo.toml
+```
+
+The phone check uses full Chromium, OpenSSL, a temporary local HTTPS proxy and an isolated engine. A simulated push subscription and a synthetic browser event keep notification testing local. The native Linux checks and owner-device limits are recorded in [the client design](docs/designs/forge-company-c5-c6.md).

@@ -1,0 +1,18 @@
+[package]
+name = "forge-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+
+[profile.release]
+opt-level = 1
+strip = true
+
+[profile.dev]
+debug = 0

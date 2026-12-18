@@ -105,7 +105,7 @@ test.
 - Secrets only through the secret request tool, never in chat or logs.
 - Commit only when asked or as part of finished, tested work on forge's own `main` (local, not pushed).
 
-## Decided, not built yet
+## Company phases
 
 - **The company plan** (`docs/designs/forge-company.md`, approved): chief of staff, departments, projects within
   limits, shipping by a per-repository policy, phone (PWA over Tailscale) and the Tauri desktop app (Phase C6). Each
@@ -116,6 +116,13 @@ test.
   (`docs/designs/forge-company-c2b.md`; its manual run waits for the owner's token too); C3 (Release III, deploys,
   health and rollback) is built (`docs/designs/forge-company-c3.md`; its manual run with GitHub Pages waits for the
   owner's token); C4 (department triggers and Sentry intake) is built (docs/designs/forge-company-c4.md).
+  C5 (phone, Tailscale and device sessions) and C6 (Linux desktop) share docs/designs/forge-company-c5-c6.md.
+  Run node test/phone-smoke.mjs after building the release engine for the isolated HTTPS and subscription test.
+  Run cargo test --release --locked in desktop/ for the Tauri client. Live Tailscale, provider delivery and phone
+  installation require a separate owner run. Never point browser fixtures at the owner's engine.
+
+## Decided, not built yet
+
 - **Protected / approved features (Phase 5): discuss with the owner before building.** The problem: a vague prompt
   ("fix the search bar UX") makes an agent remove filters the owner already approved and loves. Proposed design:
   "Approved feature" contracts with levels Open / Approved / Frozen; a contract holds a structure (aria) snapshot,
