@@ -1,0 +1,1 @@
+{"steps":[{"result":"One issue.\n```forge-plan\n{\"tasks\":[{\"key\":\"fix-error\",\"title\":\"Fix the new error\",\"description\":\"Reproduce the reported failure and fix it.\",\"acceptance\":[\"The error is gone\"]}]}\n```"}]}

@@ -579,9 +579,11 @@ pub const BRIEFING: &str = "briefing";
 /// The briefing routine: a routine message in the Briefing thread (made when missing, with no owner message), on
 /// Office of the chief's model. The chief answers it in a fresh turn that can only read.
 pub fn wake_briefing(model: &str, created: &[crate::company::Created]) -> Result<()> {
-    let made = if created.is_empty() { "nothing".to_string() } else { created.iter().map(|c| format!("{} {} ({})", c.kind, c.name, repo_name(&c.repo))).collect::<Vec<_>>().join("; ") };
+    let made = created.iter().filter(|c| c.kind != "trigger").map(|c| format!("{} {} ({})", c.kind, c.name, repo_name(&c.repo))).collect::<Vec<_>>().join("; ");
+    let made = if made.is_empty() { "nothing" } else { &made };
+    let triggers = created.iter().filter(|c| c.kind == "trigger").map(|c| format!("{} ({})", c.name, repo_name(&c.repo))).collect::<Vec<_>>().join("; ");
     let text = format!(
-        "Write the owner's daily briefing: what merged in the last 24 hours, what is in progress, what waits for the owner (decisions, stuck tasks, open proposals, deploy notices), results of department research, and what you created. Read the boards with forge_api GET. Under 15 lines, plain words. Forge's list of what you created in the last 24 hours: {made}."
+        "Write the owner's daily briefing: what merged in the last 24 hours, what is in progress, what waits for the owner (decisions, stuck tasks, open proposals, deploy notices), results of department research, and what you created. Read the boards with forge_api GET. Under 15 lines, plain words. Forge's list of what you created in the last 24 hours: {made}. Triggers that fired: {triggers}"
     );
     let _g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     let mut t = load_thread(BRIEFING).unwrap_or_else(|| Thread { id: BRIEFING.into(), title: "Briefing".into(), created: now_secs(), answered_upto: Some(0), ..Default::default() });
@@ -754,7 +756,16 @@ mod tests {
         // Elsewhere an owner message starts an owner turn.
         let other = Thread { id: "c1".into(), ..t.clone() };
         assert!(turn_kind(&other).0);
-        wake_briefing("", &[crate::company::Created { id: "x".into(), at: 0, kind: "project".into(), repo: "/p/habit".into(), name: "habit".into() }]).unwrap();
+        wake_briefing(
+            "",
+            &[
+                crate::company::Created { id: "s".into(), at: 0, kind: "trigger".into(), repo: "/p/other".into(), name: "Fix".into() },
+                crate::company::Created { id: "x".into(), at: 0, kind: "project".into(), repo: "/p/habit".into(), name: "habit".into() },
+            ],
+        )
+        .unwrap();
+        let text = &load_thread(BRIEFING).unwrap().messages.last().unwrap().text.clone();
+        assert!(text.contains("Triggers that fired: Fix (other)") && !text.contains("trigger Fix"));
         let t = load_thread(BRIEFING).unwrap();
         assert_eq!(threads().len(), 1, "one Briefing thread");
         assert_eq!(t.messages.iter().map(|m| m.by.as_str()).collect::<Vec<_>>(), ["routine", "routine"], "no owner message");

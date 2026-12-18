@@ -103,6 +103,7 @@ pub struct Job {
 /// How an agent job runs: which model, whether it continues a session, and what it may do.
 #[derive(Clone, Default)]
 pub struct AgentSpec {
+    pub fix: bool,
     /// "runtime:model"; empty means App settings → model.
     pub model: String,
     pub resume: Option<String>,
@@ -150,7 +151,7 @@ fn jobs_dir() -> PathBuf {
 }
 
 pub fn app_settings() -> Value {
-    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250, "weeklyShare": 50, "memoryFreeGB": 2.0, "checkWaitMinutes": 15, "projectsFolder": "~/Projects", "neverShip": [], "chiefProjectsPerDay": 2, "chiefTeamsPerDay": 4 });
+    let defaults = json!({ "permissionMode": "acceptEdits", "model": "", "commit": true, "notify": true, "isolation": "worktree", "maxTaskUsd": 10.0, "dailyRepoUsd": 40.0, "maxTaskMinutes": 0, "stallMinutes": 7.5, "toolStallMinutes": 20, "maxTaskSteps": 250, "weeklyShare": 50, "fixReserve": 5, "memoryFreeGB": 2.0, "checkWaitMinutes": 15, "projectsFolder": "~/Projects", "neverShip": [], "chiefProjectsPerDay": 2, "chiefTeamsPerDay": 4 });
     let mut s = read_json(&forge_home().join("app/settings.json")).unwrap_or_else(|_| json!({}));
     for (k, v) in defaults.as_object().unwrap() {
         if s.get(k).is_none() {
@@ -189,6 +190,12 @@ pub fn save_app_settings(value: &Value) -> Result<()> {
         if !v.as_f64().is_some_and(|n| (1.0..=100.0).contains(&n)) {
             bail!("the weekly Claude share must be between 1 and 100 percent");
         }
+    }
+    let current = app_settings();
+    let reserve = value.get("fixReserve").unwrap_or(&current["fixReserve"]);
+    let share = value.get("weeklyShare").unwrap_or(&current["weeklyShare"]);
+    if (reserve != &current["fixReserve"] || share != &current["weeklyShare"]) && !reserve.as_u64().is_some_and(|n| n <= 50 && (n as f64) < share.as_f64().unwrap_or_default()) {
+        bail!("the reserve for fixes must be a whole number from 0 to 50, below the weekly share");
     }
     for key in ["maxTaskUsd", "dailyRepoUsd"] {
         if let Some(v) = value.get(key) {
@@ -379,12 +386,22 @@ fn share_used(u: &Usage, now: i64, share: f64) -> bool {
 }
 
 /// Why a new agent on `model` must wait for the weekly window to reset, if it must (Claude Code only).
-pub fn weekly_wait(model: &str) -> Option<String> {
+pub fn weekly_wait(model: &str, fix: bool) -> Option<String> {
     if crate::runtime::split(&crate::runtime::resolve(model)).0 != "claude" {
         return None;
     }
-    let share = app_settings()["weeklyShare"].as_f64().unwrap_or(50.0);
+    let settings = app_settings();
+    let share = settings["weeklyShare"].as_f64().unwrap_or(50.0);
     let u = claude_week()?;
+    if !fix && share < 100.0 && crate::sched::any_trigger_on() {
+        let reserve = settings["fixReserve"].as_u64().unwrap_or(5);
+        return share_used(&u, now_secs(), (share - reserve as f64).max(0.0)).then(|| {
+            format!(
+                "{WEEKLY_WAIT} ({share}%, {reserve} points of it kept for fixes) is used; new agents wait until {}; fixes from triggers still start (App settings → weekly share)",
+                local_time(u.resets)
+            )
+        });
+    }
     share_used(&u, now_secs(), share).then(|| format!("{WEEKLY_WAIT} ({share}%) is used; new agents wait until {} (App settings → weekly share)", local_time(u.resets)))
 }
 
@@ -737,7 +754,7 @@ impl Jobs {
             bail!("{STOPPED}: no new agents start until the owner presses Start again");
         }
         if !["verify-agent", "review-agent"].contains(&kind) && !owner_chat {
-            if let Some(why) = weekly_wait(&model) {
+            if let Some(why) = weekly_wait(&model, spec.fix) {
                 bail!("{why}");
             }
         }
@@ -3387,6 +3404,34 @@ mod tests {
         let done = parse_agent_line(r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":51234,"num_turns":3,"result":"ok","session_id":"s1","total_cost_usd":0.21,"usage":{"input_tokens":12,"cache_creation_input_tokens":27601,"cache_read_input_tokens":41739,"output_tokens":540,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard"},"modelUsage":{"claude-opus-5-5":{"inputTokens":12,"outputTokens":540,"cacheReadInputTokens":41739,"cacheCreationInputTokens":27601,"costUSD":0.21}}}"#);
         assert_eq!(done.tokens_add, 12 + 27601 + 41739 + 540);
         assert_eq!(parse_agent_line(r#"{"type":"result","subtype":"success","total_cost_usd":0.1}"#).tokens_add, 0, "no usage, no tokens");
+    }
+
+    #[test]
+    fn trigger_reserve_stays_inside_share() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let mut settings = app_settings();
+        settings["weeklyShare"] = json!(86);
+        save_app_settings(&settings).unwrap();
+        let previous = USAGE.lock().unwrap().replace(Usage { used: 0.81, at: now_secs(), resets: now_secs() + 500 });
+        assert!(weekly_wait("claude:sonnet", false).is_none());
+        crate::sched::upsert(serde_json::from_value(json!({"name":"fix","action":"lead","on":"main-failed","dept":"maintenance","enabled":true})).unwrap()).unwrap();
+        let normal = weekly_wait("claude:sonnet", false);
+        let fix = weekly_wait("claude:sonnet", true);
+        USAGE.lock().unwrap().as_mut().unwrap().used = 0.86;
+        let ceiling = weekly_wait("claude:sonnet", true);
+        *USAGE.lock().unwrap() = previous;
+        assert!(normal.unwrap().contains("5 points") && fix.is_none() && ceiling.is_some());
+        for n in [json!(51), json!(-1), json!(1.5)] {
+            settings["fixReserve"] = n;
+            assert!(save_app_settings(&settings).is_err());
+        }
+        settings["fixReserve"] = json!(5);
+        settings["weeklyShare"] = json!(5);
+        assert!(save_app_settings(&settings).is_err());
+        write_json(&forge_home().join("app/settings.json"), &settings).unwrap();
+        save_app_settings(&settings).unwrap();
     }
 
     #[test]

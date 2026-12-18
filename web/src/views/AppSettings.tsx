@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { Badge, Banner, Button, Card, Dialog, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, Textarea, stepIndex, useSaveQueue } from "../pyre"
-import { api, post, put, type AppSettings as Settings, type Health, type Leftover } from "../api"
+import { api, post, put, type AppSettings as Settings, type Health, type Tracker, type Leftover } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ModelPicker } from "../ui/ModelPicker"
 
@@ -13,6 +13,43 @@ const LIMITS: { key: NumberKey; name: string; help: string; steps: number[]; sho
   { key: "toolStallMinutes", name: "Silent inside a step", help: "The longer window while a command or model call runs, so tests and slow models survive.", steps: [5, 10, 15, 20, 30, 60], show: (n) => `${n} min` },
   { key: "maxTaskSteps", name: "Most tool calls per task", help: "Catches agents that loop. Works the same for every model.", steps: [50, 100, 150, 250, 500, 1000], show: (n) => String(n) },
 ]
+
+function ErrorTracker() {
+  const initial = usePoll(() => api<Tracker>("/api/tracker"), 0, "tracker")
+  const [saved, setSaved] = useState<Tracker | null>(null)
+  const stored = saved ?? initial.data
+  const [address, setAddress] = useState<string | null>(null)
+  const [token, setToken] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const url = address ?? stored?.url ?? ""
+  const save = async (remove: boolean) => {
+    setBusy(true)
+    setError(null)
+    try {
+      setSaved(await put<Tracker>("/api/tracker", remove ? { url: stored?.url, token: "" } : { url, token: token || undefined }))
+      setToken("")
+      setAddress(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Card title="Error tracker" action={<Badge tone={stored?.tokenSet ? "success" : "neutral"}>{stored?.tokenSet ? "Token saved" : "No token"}</Badge>}>
+      <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); void save(false) }}>
+        <Input label="Sentry address" placeholder="https://sentry.io" value={url} disabled={busy} onChange={(e) => setAddress(e.target.value)} hint="Forge reads unresolved errors for projects you choose in Automations." />
+        <Input label="Auth token" type="password" autoComplete="new-password" disabled={busy} value={token} onChange={(e) => setToken(e.target.value)} placeholder={stored?.tokenSet ? "saved; type to replace" : "Read-only token"} />
+        <ErrorNote error={error ?? initial.error} />
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" variant="secondary" size="sm" disabled={busy || !url || !stored}>Save tracker</Button>
+          {stored?.tokenSet && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void save(true)}>Remove token</Button>}
+        </div>
+      </form>
+    </Card>
+  )
+}
 
 function RemoteAccess() {
   const remote = usePoll(() => api<{ enabled: boolean; local: boolean }>("/api/remote"), 0, "remote")
@@ -92,6 +129,7 @@ export function AppSettings() {
     if (chief[key] !== undefined && value !== undefined) save(key, value as never)
     setChief((c) => ({ ...c, [key]: undefined }))
   }
+  const [reserve, setReserve] = useState<string | null>(null)
   const [askUnfenced, setAskUnfenced] = useState(false)
   const s = settings.data ? { ...settings.data, ...local } : null
   const drop = (key: keyof Settings) => setLocal((l) => { const r = { ...l }; delete r[key]; return r })
@@ -157,6 +195,9 @@ export function AppSettings() {
                 </SettingRow>
               )
             })}
+            <SettingRow name="Kept for fixes (points)" help="While a trigger is on, ordinary work stops this many points before your weekly share. Trigger fixes still stop at your share. Use 0 to turn off the reserve." aside={note("fixReserve")}>
+              <Input label="Kept for fixes (points)" type="number" min={0} max={50} step={1} className="max-w-40" value={reserve ?? String(s.fixReserve)} onChange={(e) => setReserve(e.target.value)} onBlur={() => { if (reserve?.trim()) save("fixReserve", Number(reserve)); setReserve(null) }} />
+            </SettingRow>
             <SettingRow name="Time limit per task" help="0 means no limit: an agent that keeps making progress may keep working. Saves when you leave the field." aside={note("maxTaskMinutes")}>
               <Input label="Minutes" type="number" min={0} max={1440} step={5} className="max-w-40" value={minutes ?? String(s.maxTaskMinutes)} onChange={(e) => setMinutes(e.target.value)} onBlur={() => { if (minutes !== null && minutes.trim() !== "" && Number.isFinite(Number(minutes))) save("maxTaskMinutes", Number(minutes)); setMinutes(null) }} />
             </SettingRow>
@@ -202,6 +243,7 @@ export function AppSettings() {
         </>
       )}
       <Leftovers />
+      <ErrorTracker />
       <RemoteAccess />
       <Card title="This machine">
         <div className="flex flex-wrap gap-2">

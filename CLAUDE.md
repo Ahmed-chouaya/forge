@@ -115,7 +115,7 @@ test.
   sandbox repository waits for the owner's token); C2b (Release II, landing on main after CI) is built
   (`docs/designs/forge-company-c2b.md`; its manual run waits for the owner's token too); C3 (Release III, deploys,
   health and rollback) is built (`docs/designs/forge-company-c3.md`; its manual run with GitHub Pages waits for the
-  owner's token); C4 (department triggers and the error tracker) is next.
+  owner's token); C4 (department triggers and Sentry intake) is built (docs/designs/forge-company-c4.md).
 - **Protected / approved features (Phase 5): discuss with the owner before building.** The problem: a vague prompt
   ("fix the search bar UX") makes an agent remove filters the owner already approved and loves. Proposed design:
   "Approved feature" contracts with levels Open / Approved / Frozen; a contract holds a structure (aria) snapshot,
@@ -125,6 +125,10 @@ test.
   who approves.
 
 ## How it runs
+
+- C4 checks local triggers every scheduler pass and GitHub issues and Sentry every five minutes. Keep tracker
+  credentials in ~/.forge/app/secrets.json (0600). Send them to curl on stdin only. A trigger fix can use the
+  final fixReserve points of weeklyShare. An owner pause always wins over a trigger.
 
 - CLI: Node 24 TypeScript run directly (`bin/forge.js`, `src/`), `npm link`ed as `forge`.
 - App: Rust axum (`app/`) serving the embedded React UI (`web/`) at http://127.0.0.1:4545, as the systemd user

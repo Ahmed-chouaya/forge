@@ -708,12 +708,7 @@ are the larger alternatives.
 *   **R1. A third runtime (D5).** Codex through `codex exec --json` as a third branch next to OpenCode in
     `runtime.rs`, inside forge's fence, caught by the merge gate, with its parser and tests. A runtime table comes
     only when a fourth runtime arrives. The Pyre model menu's runtime type needs the owner's approval to widen.
-*   **R2. Event triggers and a daily review (D7).**
-    - Automations gain triggers (`main-check-failed`, `main-verify-failed`, `task-stuck`) with a rate limit.
-    - Each trigger maps in code to one fixed kind of work: for example, `main-check-failed` may only add a fix task
-      whose acceptance is that check passing.
-    - A daily review only adds backlog ideas and proposals.
-    - Each run's prompt starts with its wake reason (Paperclip).
+*   **R2. Event triggers and a daily review (D7).** Replaced by [company C4](forge-company-c4.md).
 *   **R3. Per-task acceptance ratchet.** The lead may add acceptance criteria. Dropping one is refused and becomes an
     owner decision naming the task and the criterion (Paperclip's rule that only a human may remove an accepted
     requirement).

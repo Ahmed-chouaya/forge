@@ -59,6 +59,8 @@ pub struct Verdict {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
     pub id: String,
     pub title: String,
     #[serde(default)]
@@ -146,6 +148,10 @@ fn is_zero(n: &u32) -> bool {
 /// Outside text waiting for a one-off lead run to plan from it (never stored in the chat, reports or brief).
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 pub struct Intake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<crate::sched::TriggerRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<String>,
     pub source: String,
     pub text: String,
     #[serde(default)]
@@ -323,6 +329,10 @@ pub struct Note {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woken_for: Option<crate::sched::TriggerRef>,
     pub repo: String,
     pub brief: String,
     #[serde(default)]
@@ -497,8 +507,28 @@ pub fn with_team<T>(repo: &str, f: impl FnOnce(&mut Team) -> Result<T>) -> Resul
     Ok(out)
 }
 
+pub fn open_main_fix<'a>(team: &'a Team, id: &str) -> Option<&'a Task> {
+    team.tasks
+        .iter()
+        .filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled) && (t.kind == "plumbing" || t.outside.is_none() && t.trigger.as_deref() == Some(id)))
+        .min_by_key(|t| t.status != TaskStatus::Blocked)
+}
+
+pub fn wake_for_trigger(team: &mut Team, trigger: &crate::sched::TriggerRef) -> bool {
+    if team.running || !team.done || !team.completed || team.paused_reason.is_some() {
+        return false;
+    }
+    team.running = true;
+    team.completed = false;
+    team.woken_for = Some(trigger.clone());
+    team.event(format!("forge (trigger {}) started the team", trigger.name), None);
+    true
+}
+
 /// Starts or pauses a team. Shared by the owner's button and the orchestrator so both behave the same.
 pub fn set_running(t: &mut Team, running: bool, by: &str) {
+    t.completed = false;
+    t.woken_for = None;
     if running && !t.running {
         t.idle_plans = 0;
         if t.done {
@@ -579,6 +609,8 @@ impl Team {
     /// Forge stops the team itself and says why; the owner sees it on the board and in the inbox.
     fn pause(&mut self, why: String, job: Option<&str>) {
         self.running = false;
+        self.completed = false;
+        self.woken_for = None;
         self.event(format!("paused: {why}"), job);
         self.paused_reason = Some(why);
     }
@@ -614,7 +646,7 @@ impl Team {
     fn ready(&self) -> Vec<String> {
         let unblocks: Vec<&str> = self.tasks.iter().filter(|t| !t.held.is_empty()).flat_map(|t| t.deps.iter().filter_map(|d| self.dep_target(d)).map(|x| x.id.as_str())).collect();
         let mut ready: Vec<&Task> = self.tasks.iter().filter(|t| t.status == TaskStatus::Todo && t.held.is_empty() && t.pending.is_none() && self.waits_for(t).is_empty()).collect();
-        ready.sort_by_key(|t| !(t.kind == "plumbing" || unblocks.contains(&t.id.as_str())));
+        ready.sort_by_key(|t| (t.trigger.is_none(),!(t.kind == "plumbing" || unblocks.contains(&t.id.as_str()))));
         ready.into_iter().map(|t| t.id.clone()).collect()
     }
 
@@ -960,9 +992,17 @@ impl Ops for Prod {
     }
 }
 
-fn start_lead(jobs: &SharedJobs, team: &mut Team) {
+fn start_lead(jobs: &SharedJobs, team: &mut Team) -> bool {
     let prompt = lead_prompt(team);
-    let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, ..Default::default() };
+    let spec = AgentSpec {
+        fix: team.tasks.iter().any(|t| t.status == TaskStatus::Blocked && t.trigger.is_some() && t.awaiting_lead),
+        model: team.model("lead"),
+        read_only: true,
+        full: true,
+        team: true,
+        in_place: true,
+        ..Default::default()
+    };
     let title = if team.lead_runs == 0 { "Lead: plan from the brief".to_string() } else { format!("Lead: report and plan #{}", team.lead_runs + 1) };
     match jobs.start_agent(&team.repo.clone(), "lead", &title, Some(team.brief.clone()), None, spec, move |_| prompt) {
         Ok(id) => {
@@ -971,8 +1011,12 @@ fn start_lead(jobs: &SharedJobs, team: &mut Team) {
             team.replan = false;
             team.report_requested = false;
             team.event("the lead is planning", Some(&id));
+            true
         }
-        Err(e) => wait_or_pause(team, format!("could not start the lead: {e:#}"), &e),
+        Err(e) => {
+            wait_or_pause(team, format!("could not start the lead: {e:#}"), &e);
+            false
+        }
     }
 }
 
@@ -1009,7 +1053,7 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
             (Box::new(move |ws| task_prompt(&format!("{text}{extra}"), ws)), format!("{}: {}", t.id, t.title))
         }
     };
-    let spec = AgentSpec { model: team.model("worker"), resume: resume.and_then(|p| p.session_id.clone()), full: true, team: true, ..Default::default() };
+    let spec = AgentSpec { fix: t.trigger.is_some(), model: team.model("worker"), resume: resume.and_then(|p| p.session_id.clone()), full: true, team: true, ..Default::default() };
     match jobs.start_agent(&team.repo.clone(), &t.kind, &title, Some(t.title.clone()), workspace, spec, prompt_fn) {
         Ok(id) => {
             let task = team.task_mut(tid).unwrap();
@@ -1123,7 +1167,11 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
                 t.description = v.into();
             }
             if let Some(a) = u["acceptance"].as_array() {
+                let required = t.acceptance.iter().any(|a| a == crate::tracker::ACCEPT);
                 t.acceptance = a.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+                if required && !t.acceptance.iter().any(|a| a == crate::tracker::ACCEPT) {
+                    t.acceptance.push(crate::tracker::ACCEPT.into());
+                }
             }
         }
     }
@@ -1141,7 +1189,29 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         }
     }
     let mut keys: Vec<(String, String)> = vec![];
-    let new: Vec<&Value> = plan["tasks"].as_array().map(|a| a.iter().filter(|t| t["title"].as_str().is_some_and(|s| !s.trim().is_empty())).take(20).collect()).unwrap_or_default();
+    let mut new: Vec<&Value> =
+        plan["tasks"].as_array().map(|a| a.iter().filter(|t| t["title"].as_str().is_some_and(|s| !s.trim().is_empty())).take(20).collect()).unwrap_or_default();
+    if let Some(trigger) = team.woken_for.clone() {
+        let mut claimed = std::collections::HashSet::new();
+        new.retain(|t| {
+            let ids: Vec<_> = t["replaces"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let keep = ids.iter().any(|id| {
+                !claimed.contains(*id)
+                    && team.tasks.iter().any(|o| {
+                        o.id == *id
+                            && o.replaced_by.is_none()
+                            && matches!(o.status, TaskStatus::Todo | TaskStatus::Blocked)
+                            && (o.trigger.is_some() || o.status == TaskStatus::Blocked)
+                    })
+            });
+            if keep {
+                claimed.extend(ids.into_iter().map(String::from));
+            } else {
+                team.event(format!("not planned: the team runs only for the fix of {}; start the team to plan more", trigger.name), Some(job));
+            }
+            keep
+        });
+    }
     for t in &new {
         let id = format!("T{}", team.next_task);
         team.next_task += 1;
@@ -1164,9 +1234,26 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         }
         // Work planned from outside text stays marked when the lead replaces it.
         let mut outside = None;
+        let mut trigger = None;
+        let mut acceptance = strs(&t["acceptance"]);
         for old in strs(&t["replaces"]) {
+            if team.woken_for.is_some()
+                && !team.tasks.iter().any(|o| {
+                    o.id == old
+                        && known.contains(&old)
+                        && o.replaced_by.is_none()
+                        && matches!(o.status, TaskStatus::Todo | TaskStatus::Blocked)
+                        && (o.trigger.is_some() || o.status == TaskStatus::Blocked)
+                })
+            {
+                continue;
+            }
             if let Some(o) = team.tasks.iter_mut().find(|x| x.id == old && matches!(x.status, TaskStatus::Todo | TaskStatus::Blocked | TaskStatus::Cancelled)) {
                 outside = outside.or(o.outside.clone());
+                trigger = trigger.or(o.trigger.clone());
+                if o.acceptance.iter().any(|a| a == crate::tracker::ACCEPT) && !acceptance.iter().any(|a| a == crate::tracker::ACCEPT) {
+                    acceptance.push(crate::tracker::ACCEPT.into());
+                }
                 o.status = TaskStatus::Cancelled;
                 o.finished = o.finished.or(Some(now_secs()));
                 o.replaced_by = Some(id.clone());
@@ -1180,7 +1267,18 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
                 }
             }
         }
-        team.tasks.push(Task { id, title: t["title"].as_str().unwrap().trim().into(), description: t["description"].as_str().unwrap_or("").into(), acceptance: strs(&t["acceptance"]), deps, kind: kind.into(), created: now_secs(), outside, ..Default::default() });
+        team.tasks.push(Task {
+            id,
+            title: t["title"].as_str().unwrap().trim().into(),
+            description: t["description"].as_str().unwrap_or("").into(),
+            acceptance,
+            trigger,
+            deps,
+            kind: kind.into(),
+            created: now_secs(),
+            outside,
+            ..Default::default()
+        });
         added += 1;
     }
     let strs = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
@@ -1226,7 +1324,7 @@ fn apply_plan(team: &mut Team, plan: &Value, job: &str) -> usize {
         team.keys.push(crate::keys::KeyRequest { name: name.into(), file: file.into(), why: k["why"].as_str().unwrap_or("").into(), help: k["help"].as_str().unwrap_or("").into(), secret: k["secret"] != false, asked: now_secs(), set_at: None, example: k["example"].as_str().unwrap_or("").chars().take(200).collect(), pattern: k["pattern"].as_str().unwrap_or("").chars().take(300).collect() });
         team.event(format!("the team needs a key from the owner: {name} ({file})"), None);
     }
-    team.done = plan["done"] == true;
+    team.done = team.woken_for.is_some() || plan["done"] == true;
     added
 }
 
@@ -1396,10 +1494,14 @@ pub fn routine_chat(team: &mut Team, dept: &str, name: &str, by_chief: bool, tex
 
 /// Queues outside text for a one-off lead run; refused when the queue is full.
 pub fn queue_intake(team: &mut Team, source: &str, text: &str) -> Result<()> {
+    queue_intake_item(team, Intake { source: source.into(), text: text.into(), ..Default::default() })
+}
+
+pub fn queue_intake_item(team: &mut Team, item: Intake) -> Result<()> {
     if team.intake.len() >= MAX_INTAKE {
         bail!("the intake queue is full");
     }
-    team.intake.push(Intake { source: source.into(), text: text.into(), tries: 0 });
+    team.intake.push(item);
     Ok(())
 }
 
@@ -1443,9 +1545,26 @@ fn intake_due(jobs: &Jobs, team: &Team) -> bool {
 
 /// Starts the first queued intake in the lead-reply slot.
 fn start_intake(jobs: &SharedJobs, team: &mut Team) {
+    if team.chat_job.is_some() {
+        return;
+    }
+    if let Some(i) = team.intake.iter().position(|i| i.trigger.is_some()) {
+        team.intake[..=i].rotate_right(1);
+    }
     let Some(item) = team.intake.first().cloned() else { return };
     let prompt = intake_prompt(team, &item);
-    let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, tools: false, owner_turn: false, thread: Some(format!("lead:{}", team.repo)), ..Default::default() };
+    let spec = AgentSpec {
+        fix: item.trigger.is_some(),
+        model: team.model("lead"),
+        read_only: true,
+        full: true,
+        team: true,
+        in_place: true,
+        tools: false,
+        owner_turn: false,
+        thread: Some(format!("lead:{}", team.repo)),
+        ..Default::default()
+    };
     // A refused start (stopped, weekly share, memory) leaves the item queued, its tries unchanged.
     if let Ok(id) = jobs.start_agent(&team.repo.clone(), "lead-intake", &format!("Lead plans from {}", item.source), None, None, spec, move |_| prompt) {
         team.chat_job = Some(id);
@@ -1468,11 +1587,19 @@ fn collect_intake(team: &mut Team, job: &Job) {
         Ok(plan) => {
             let before = (team.tasks.len(), team.decisions.len());
             let done = team.done;
+            let wake = team.woken_for.take();
             apply_plan(team, &intake_plan(&plan, &item.source), &job.id);
+            team.woken_for = wake;
             let added: Vec<String> = team.tasks[before.0..].iter().map(|t| t.id.clone()).collect();
-            team.done = done && added.is_empty();
+            team.done = done && (added.is_empty() || team.woken_for.is_some() || item.trigger.is_some());
             for t in team.tasks[before.0..].iter_mut() {
                 t.outside = Some(item.source.clone());
+                t.trigger = item.trigger.as_ref().map(|r| r.id.clone());
+                if let Some(criterion) = &item.accept {
+                    if !t.acceptance.contains(criterion) {
+                        t.acceptance.push(criterion.clone());
+                    }
+                }
             }
             team.intake.remove(0);
             let asked = team.decisions.len() - before.1;
@@ -1485,7 +1612,9 @@ fn collect_intake(team: &mut Team, job: &Job) {
             team.event(format!("{} intake: {what}", item.source), Some(&job.id));
             if !added.is_empty() {
                 team.idle_plans = 0;
-                if !team.running && team.paused_reason.is_some() {
+                if let Some(trigger) = &item.trigger {
+                    wake_for_trigger(team, trigger);
+                } else if !team.running && team.paused_reason.is_some() {
                     team.running = true;
                     team.paused_reason = None;
                     team.event("the team starts again on the new work", None);
@@ -1516,6 +1645,8 @@ pub fn owner_chat(team: &mut Team, text: &str, files: Vec<Attachment>) -> Result
     if text.trim().is_empty() && files.is_empty() {
         bail!("write something to the lead");
     }
+    team.completed = false;
+    team.woken_for = None;
     push_chat(team, Said { by: "owner".into(), text: text.trim().into(), at: now_secs(), files, thread: None });
     Ok(())
 }
@@ -1662,7 +1793,7 @@ fn collect_chat(jobs: &SharedJobs, team: &mut Team) {
         let before = (team.tasks.len(), team.tasks.iter().filter(|t| t.status == TaskStatus::Cancelled).count(), team.decisions.len());
         let done = team.done;
         apply_plan(team, &plan, &job.id);
-        team.done = done && plan["tasks"].as_array().is_none_or(|t| t.is_empty());
+        team.done = team.woken_for.is_some() || done && plan["tasks"].as_array().is_none_or(|t| t.is_empty());
         // The brief is the owner's: only a reply to the owner's own message may add to it.
         if let Some(extra) = plan["brief_append"].as_str().filter(|t| !t.trim().is_empty()) {
             if job.owner_turn {
@@ -1754,7 +1885,8 @@ fn doctor(jobs: &SharedJobs, team: &mut Team) {
     }
     // Waiting for the weekly reset is not a problem for the lead to fix (either role waiting: tasks that cannot start
     // would otherwise look stuck).
-    if !team.running || crate::jobs::stopped() || crate::jobs::weekly_wait(&team.model("worker")).is_some() || crate::jobs::weekly_wait(&team.model("lead")).is_some() {
+    if !team.running || crate::jobs::stopped() || crate::jobs::weekly_wait(&team.model("worker"), false).is_some() || crate::jobs::weekly_wait(&team.model("lead"), false).is_some()
+    {
         return;
     }
     // Problems for the lead.
@@ -1940,6 +2072,7 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Work> {
         }
         // Whatever the lead left stuck is now the owner's to decide.
         for t in team.tasks.iter_mut().filter(|t| t.status == TaskStatus::Blocked) {
+            if t.trigger.is_some() && team.replan {continue;}
             t.awaiting_lead = false;
         }
         }
@@ -2120,8 +2253,9 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Work> {
     if (wants_lead && slots > 0 && team.running) || owner_asked {
         team.lead_idle = idle && !replan_due && !owner_asked;
         team.replan_after = None;
-        start_lead(jobs, team);
-        slots = slots.saturating_sub(1);
+        if start_lead(jobs, team) {
+            slots = slots.saturating_sub(1);
+        }
     }
     if team.lead_runs == 0 {
         return merges;
@@ -2138,7 +2272,16 @@ fn step(jobs: &SharedJobs, team: &mut Team) -> Vec<Work> {
         start_worker(jobs, team, &tid);
         slots -= 1;
     }
-    if idle && team.done && team.lead_job.is_none() && team.ready().is_empty() && !team.active() {
+    if team.running
+        && idle
+        && team.done
+        && team.lead_job.is_none()
+        && team.ready().is_empty()
+        && !team.active()
+        && !team.tasks.iter().any(|t| t.status == TaskStatus::Blocked && t.trigger.is_some() && t.awaiting_lead)
+    {
+        team.completed = true;
+        team.woken_for = None;
         team.running = false;
         team.event("the lead reports the brief is done; the team stopped. Read the last report.", None);
     }
@@ -3009,6 +3152,8 @@ fn step_safely(jobs: &SharedJobs, repo: &str) -> Vec<Work> {
                 }
                 if team.running {
                     team.running = false;
+                    team.completed = false;
+                    team.woken_for = None;
                     team.paused_reason = Some(format!("internal error: {why}"));
                 }
                 Ok(())
@@ -3182,6 +3327,46 @@ mod tests {
         git(&root, &["commit", "-qam", "conflicting"]);
         assert_eq!(update_branch(&job).unwrap_err(), "a.txt", "a conflict names the files and leaves the branch as it was");
         assert!(crate::store::git(&wt, &["status", "--porcelain"]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn trigger_wakes_only_a_finished_team_and_carries_the_fix_through_replanning() {
+        let source = crate::sched::TriggerRef { id: "s".into(), name: "Errors".into(), dept: "Support".into() };
+        let mut t = Team { repo: "/r".into(), next_task: 1, done: true, ..Default::default() };
+        assert!(!wake_for_trigger(&mut t, &source));
+        t.completed = true;
+        let intake = Intake { source: "error tracker API-7".into(), trigger: Some(source.clone()), accept: Some(crate::tracker::ACCEPT.into()), ..Default::default() };
+        queue_intake_item(&mut t, intake.clone()).unwrap();
+        let plan = job("j", "lead-intake", "forge-plan: {\"tasks\":[{\"title\":\"fix\"}]}", None);
+        collect_intake(&mut t, &plan);
+        assert!(t.running && t.done && !t.replan && t.woken_for.is_some());
+        assert_eq!(t.tasks[0].acceptance, [crate::tracker::ACCEPT]);
+        assert!(open_main_fix(&t, "s").is_none());
+        assert_eq!(
+            apply_plan(
+                &mut t,
+                &json!({"update":[{"id":"T1","acceptance":[]}],"tasks":[{"title":"new"},{"title":"replacement","replaces":["T1"]},{"title":"duplicate","replaces":["T1"]}],"done":false}),
+                "j"
+            ),
+            1
+        );
+        assert!(t.done);
+        assert_eq!(t.tasks[1].trigger.as_deref(), Some("s"));
+        let mut mixed = t.clone();
+        apply_plan(&mut mixed, &json!({"tasks":[{"title":"smaller","replaces":["T2","T1"]}]}), "j");
+        assert_eq!(mixed.tasks[0].replaced_by.as_deref(), Some("T2"));
+        assert_eq!(t.tasks[1].acceptance, [crate::tracker::ACCEPT]);
+        assert_eq!(t.tasks[1].outside, intake.source.clone().into());
+        queue_intake_item(&mut t, intake).unwrap();
+        collect_intake(&mut t, &plan);
+        assert_eq!(t.tasks.len(), 3);
+        t.tasks.insert(0, Task { id: "T0".into(), kind: "plumbing".into(), ..Default::default() });
+        assert_eq!(t.ready(), ["T2", "T3", "T0"]);
+        set_running(&mut t, false, "owner");
+        assert!(!wake_for_trigger(&mut t, &source) && t.woken_for.is_none());
+        t.completed = true;
+        t.pause("error".into(), None);
+        assert!(!wake_for_trigger(&mut t, &source));
     }
 
     #[test]

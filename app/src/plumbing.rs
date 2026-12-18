@@ -39,6 +39,12 @@ pub struct Cache {
     /// A full main check is due (registration, an owner save that changed `dev`).
     #[serde(default)]
     pub pending_check: bool,
+    #[serde(default)]
+    pub pending_trigger: Option<crate::sched::TriggerRef>,
+    #[serde(default)]
+    pub pending_kinds: Vec<String>,
+    #[serde(default)]
+    pub trigger_outcome: Option<(crate::sched::TriggerRef, String)>,
     /// An OOM kill during a main check: this repository's main checks and proofs wait until then.
     #[serde(default)]
     pub paused_until: Option<i64>,
@@ -701,7 +707,22 @@ pub fn summary_line(current: &Value, candidate: &Value) -> String {
 
 /// A full main check is due (registration, an owner save that changed `dev`).
 pub fn request_check(repo: &str) {
-    let _ = update(repo, |c| c.pending_check = true);
+    let _ = update(repo, |c| {
+        c.pending_check = true;
+        c.pending_kinds.clear();
+    });
+}
+
+pub fn request_check_for(repo: &str, trigger: &crate::sched::TriggerRef, kinds: Vec<String>) -> Result<bool> {
+    update(repo, |c| {
+        if c.pending_check || crate::team::load(repo).is_some_and(|t| crate::team::open_main_fix(&t, &trigger.id).is_some()) {
+            return false;
+        }
+        c.pending_check = true;
+        c.pending_trigger = Some(trigger.clone());
+        c.pending_kinds = kinds;
+        true
+    })
 }
 
 /// A due full check that the team loop runs here: only for a repository without a team. A team's full check is one
@@ -729,25 +750,69 @@ pub fn run_pending(_jobs: &SharedJobs) {
 pub fn full_check(repo: &str, check: &dyn Fn(&str, &[String], Option<i64>) -> Result<Vec<UnitResult>>) {
     let lock = crate::jobs::merge_lock(Path::new(repo));
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let units = all_units(repo);
-    match check(repo, &units, Some(now_secs())) {
-        Ok(results) => {
-            let _ = update(repo, |c| c.pending_check = false);
-            let red: Vec<String> = results.iter().filter(|r| !r.ok).map(|r| r.unit.clone()).collect();
-            if !red.is_empty() && crate::team::load(repo).is_some_and(|t| t.running) {
-                let evidence = evidence_from(repo, &results);
-                let _ = crate::team::with_team(repo, |t| Ok(crate::team::add_setup_task(t, &red, &evidence)));
+    let snapshot = load(repo);
+    let units: Vec<_> =
+        all_units(repo).into_iter().filter(|u| snapshot.pending_kinds.is_empty() || snapshot.pending_kinds.iter().any(|k| (k == "check") == u.starts_with("check:"))).collect();
+    let result = check(repo, &units, Some(now_secs()));
+    if result.as_ref().is_err_and(|e| e.to_string().starts_with(MERGE_WAIT)) {
+        return;
+    }
+    let red: Vec<_> = result.as_ref().ok().into_iter().flatten().filter(|r| !r.ok).map(|r| r.unit.clone()).collect();
+    let team = crate::team::load(repo);
+    let error = result.as_ref().err().map(|e| format!("forge's check of main failed: {e:#}"));
+    if let Some(why) = error.clone() {
+        let _ = crate::team::with_team(repo, |t| {
+            t.event(why, None);
+            Ok(())
+        });
+    } else if !red.is_empty() && team.is_some() {
+        let evidence = evidence_from(repo, &result.unwrap());
+        let saved = crate::team::with_team(repo, |t| {
+            let current = load(repo);
+            if current.pending_trigger != snapshot.pending_trigger || current.pending_kinds != snapshot.pending_kinds {
+                return Ok(());
             }
-        }
-        Err(e) if e.to_string().starts_with(MERGE_WAIT) => {}
-        Err(e) => {
-            let _ = update(repo, |c| c.pending_check = false);
-            let _ = crate::team::with_team(repo, |t| {
-                t.event(format!("forge's check of main failed: {e:#}"), None);
-                Ok(())
-            });
+            if !t.running && snapshot.pending_trigger.is_none() {
+                return Ok(());
+            }
+            let id = crate::team::add_setup_task(t, &red, &evidence);
+            if let Some(trigger) = &snapshot.pending_trigger {
+                if let Some(task) = t.tasks.iter_mut().find(|x| x.id == id) {
+                    task.trigger.get_or_insert(trigger.id.clone());
+                    let line = format!("Added by the trigger {} ({}).", trigger.name, trigger.dept);
+                    if !task.description.contains(&line) {
+                        task.description.push_str(&format!("\n{line}"));
+                    }
+                }
+                t.event(format!("the trigger {} added {id}: main fails {}", trigger.name, red.join(", ")), None);
+                crate::team::wake_for_trigger(t, trigger);
+            }
+            Ok(())
+        });
+        if saved.is_err() {
+            return;
         }
     }
+    let _ = update(repo, |c| {
+        if c.pending_trigger != snapshot.pending_trigger || c.pending_kinds != snapshot.pending_kinds {
+            return false;
+        }
+        c.pending_check = false;
+        c.pending_kinds.clear();
+        if let Some(trigger) = c.pending_trigger.take() {
+            let outcome = if error.is_some() {
+                error.clone()
+            } else if red.is_empty() {
+                Some("forge's check of main passes: nothing to fix".into())
+            } else if team.is_none() {
+                Some(format!("main fails {}, but the project has no team", red.join(", ")))
+            } else {
+                None
+            };
+            c.trigger_outcome = outcome.map(|text| (trigger, text));
+        }
+        true
+    });
 }
 
 #[cfg(test)]
@@ -792,6 +857,49 @@ mod tests {
         git(&["add", "-A"]);
         git(&["commit", "-qm", "base"]);
         dir
+    }
+
+    #[test]
+    fn trigger_full_request_supersedes_partial_recheck_then_wakes_finished_team() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let p = repo(json!({"checks":[{"name":"lint"}]}), json!({"features":[{"id":"page"}]}));
+        let root = p.path().to_str().unwrap();
+        let trigger = crate::sched::TriggerRef { id: "s".into(), name: "broken".into(), dept: "Maintenance".into() };
+        assert!(request_check_for(root, &trigger, vec!["check".into()]).unwrap());
+        full_check(root, &|_, units, _| {
+            assert_eq!(units, ["check:lint"]);
+            request_check(root);
+            Ok(vec![])
+        });
+        let cache = load(root);
+        assert!(cache.pending_check && cache.pending_kinds.is_empty() && cache.trigger_outcome.is_none());
+        full_check(root, &|_, units, _| {
+            assert_eq!(units.len(), 2);
+            bail!("{MERGE_WAIT}")
+        });
+        assert!(load(root).pending_check);
+        full_check(root, &|_, _, _| Ok(vec![]));
+        assert!(load(root).trigger_outcome.unwrap().1.contains("nothing to fix"));
+        crate::team::create(root, "a brief that is long enough to be accepted", Default::default(), false).unwrap();
+        crate::team::with_team(root, |t| {
+            t.completed = true;
+            t.done = true;
+            t.replan = false;
+            Ok(())
+        })
+        .unwrap();
+        assert!(request_check_for(root, &trigger, vec!["verify".into()]).unwrap());
+        full_check(root, &|_, units, _| {
+            assert_eq!(units, ["page"]);
+            Ok(vec![UnitResult { unit: "page".into(), ..Default::default() }])
+        });
+        let t = crate::team::load(root).unwrap();
+        assert!(t.running && t.done && !t.replan);
+        assert_eq!(t.woken_for, Some(trigger));
+        assert_eq!(t.tasks.len(), 1);
+        assert_eq!(t.tasks[0].trigger.as_deref(), Some("s"));
     }
 
     #[test]

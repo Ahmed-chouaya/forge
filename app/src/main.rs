@@ -13,6 +13,7 @@ mod store;
 mod team;
 mod temper;
 mod tools;
+mod tracker;
 #[cfg(test)]
 mod prop_tests;
 
@@ -631,7 +632,7 @@ mod file_tests {
         // With a team the owner started there, the chief can neither start, steer nor plan work in it.
         assert_eq!(tools::call_api(&jobs, None, "POST", "/api/repos/0/team", Some(&team_body)).await.0, 200);
         let stored = sched::upsert(serde_json::from_value(json!({ "repo": sponsy, "name": "Old chief routine", "action": "lead", "dept": "maintenance", "prompt": "x", "at": "09:00", "enabled": true })).unwrap()).unwrap();
-        sched::set_by(&stored.id, Some("chief".into()));
+        sched::set_by(&stored.id, Some("chief".into())).unwrap();
         let thread = orchestrator::create_thread("hi", "", vec![]).unwrap().id;
         let idea = orchestrator::add_idea(&sponsy, "An idea", "", None).unwrap().id;
         let in_chat = Some(tools::Caller { thread: Some(thread.clone()), owner_turn: true, lead_repo: None });
@@ -656,6 +657,30 @@ mod file_tests {
         assert_eq!(tools::call_api(&jobs, chief(), "POST", "/api/repos/1/team", Some(&team_body)).await.0, 200);
         let (status, body) = tools::call_api(&jobs, chief(), "POST", "/api/repos/2/team", Some(&team_body)).await;
         assert_eq!((status, body["error"].as_str().unwrap()), (403, "the limit of 1 new teams in 24 hours is reached"));
+    }
+
+    #[tokio::test]
+    async fn trigger_owner_credentials_and_history_are_protected() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, p) = chief_home(2, 4, json!(["/nonexistent/never"]));
+        let jobs = SharedJobs::default();
+        store::set_repos(&[git_repo(&p.join("r"), None)]).unwrap();
+        let body = json!({"url":"http://127.0.0.1:45000","token":"never-in-the-reply"});
+        for caller in [chief(), None] {
+            for method in ["PUT", "GET"] {
+                let (status, data) = tools::call_api(&jobs, caller.clone(), method, "/api/tracker", (method == "PUT").then_some(&body)).await;
+                assert_eq!(status, if caller.is_some() { 403 } else { 200 }, "{data}");
+                assert!(!data.to_string().contains("never-in-the-reply"));
+            }
+        }
+        let mut body =
+            json!({"name":"fix","on":"tracker-alert","action":"lead","dept":"maintenance","enabled":true,"label":"acme/api","armed":4,"fired":[1],"boundaryJobs":["x"],"seen":[1]});
+        let route = "/api/repos/0/schedules";
+        assert_eq!(tools::call_api(&jobs, chief(), "POST", route, Some(&body)).await.0, 403);
+        body["on"] = json!("main-failed");
+        let (status, out) = tools::call_api(&jobs, chief(), "POST", route, Some(&body)).await;
+        assert_eq!(status, 200, "{out}");
+        assert!(out["armed"].is_null() && out["fired"].is_null() && out["boundaryJobs"].is_null() && out["seen"] == json!([]));
     }
 
     #[tokio::test]
@@ -687,7 +712,7 @@ mod file_tests {
         assert_eq!(tools::call_api(&jobs, None, "PUT", &format!("/api/schedules/{}", mine.id), Some(&owners_edit)).await.0, 200);
         assert_eq!(sched::all().into_iter().find(|s| s.id == mine.id).unwrap().by, None);
         assert_eq!(tools::call_api(&jobs, chief(), "DELETE", &format!("/api/schedules/{}", mine.id), None).await.0, 403);
-        sched::set_by(&mine.id, Some("chief".into()));
+        sched::set_by(&mine.id, Some("chief".into())).unwrap();
         assert_eq!(tools::call_api(&jobs, chief(), "DELETE", &format!("/api/schedules/{}", mine.id), None).await.0, 200);
         assert!(!sched::all().iter().any(|s| s.id == mine.id));
     }
@@ -734,7 +759,29 @@ mod file_tests {
         depts.as_array_mut().unwrap().push(json!({ "id": "docs", "name": "Docs", "purpose": "Keep docs current", "enabled": true, "repos": "all", "model": "", "permission": "plan" }));
         let first = propose(&depts, &company);
         // A routine changes beside the departments: the proposal stays applicable.
-        sched::upsert(sched::Schedule { id: String::new(), repo: root_str(&proj), name: "Upgrades".into(), action: "lead".into(), prompt: "x".into(), at: Some("09:00".into()), days: vec![], every_hours: None, label: None, enabled: true, last_run: None, last_job: None, last_note: None, seen: vec![], dept: Some("maintenance".into()), by: None }).unwrap();
+        sched::upsert(sched::Schedule {
+            id: String::new(),
+            repo: root_str(&proj),
+            name: "Upgrades".into(),
+            action: "lead".into(),
+            prompt: "x".into(),
+            at: Some("09:00".into()),
+            days: vec![],
+            every_hours: None,
+            label: None,
+            enabled: true,
+            last_run: None,
+            last_job: None,
+            last_note: None,
+            seen: vec![],
+            on: None,
+            armed: None,
+            fired: vec![],
+            boundary_jobs: vec![],
+            dept: Some("maintenance".into()),
+            by: None,
+        })
+        .unwrap();
         let (status, body) = tools::call_api(&jobs, None, "POST", &format!("/api/proposals/{first}"), Some(&json!({ "decision": "apply" }))).await;
         assert_eq!(status, 200, "{body}");
         assert!(company::load().unwrap().departments.iter().any(|d| d.id == "docs"));
@@ -1350,6 +1397,27 @@ async fn put_settings(Json(body): Json<Value>) -> ApiResult {
     Ok(Json(jobs::app_settings()))
 }
 
+async fn get_tracker(caller: AgentCaller) -> ApiResult {
+    if caller.is_some() {
+        return Err(agent_refused("only the owner sets up the error tracker"));
+    }
+    Ok(Json(tracker::status()))
+}
+
+#[derive(Deserialize)]
+struct TrackerConfig {
+    url: String,
+    token: Option<String>,
+}
+
+async fn put_tracker(caller: AgentCaller, Json(config): Json<TrackerConfig>) -> ApiResult {
+    if caller.is_some() {
+        return Err(agent_refused("only the owner sets up the error tracker"));
+    }
+    tracker::save(&config.url, config.token.as_deref())?;
+    Ok(Json(tracker::status()))
+}
+
 async fn all_schedules() -> ApiResult {
     Ok(Json(sched::to_json(sched::all())))
 }
@@ -1360,6 +1428,9 @@ async fn list_schedules(UrlPath(id): UrlPath<usize>) -> ApiResult {
 
 /// The chief's routine must belong to a department that allows its action on this project.
 fn chief_routine_allowed(s: &sched::Schedule) -> Result<(), ApiError> {
+    if s.on.as_deref() == Some("tracker-alert") {
+        return Err(agent_refused("only the owner sets up error tracker routines"));
+    }
     let dept = s.dept.clone().filter(|d| !d.is_empty()).ok_or_else(|| agent_refused("name the routine's department (dept)"))?;
     company::allows(&dept, &s.action, &s.repo).map(|_| ()).map_err(|e| agent_refused(&e))
 }
@@ -1374,6 +1445,7 @@ async fn create_schedule(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(
     body.repo = root_str(&root);
     body.id = String::new();
     // Forge's own fields are never taken from a body.
+    (body.fired, body.armed, body.boundary_jobs) = (vec![], None, vec![]);
     (body.last_run, body.last_job, body.last_note, body.seen, body.by) = (None, None, None, vec![], None);
     if caller.is_some() {
         chief_may_create()?;
@@ -1401,7 +1473,7 @@ async fn update_schedule(caller: AgentCaller, UrlPath(sid): UrlPath<String>, Jso
     let saved = sched::upsert(body)?;
     // The owner's edit makes the routine the owner's: the chief can no longer change it back.
     if caller.is_none() && saved.by.is_some() {
-        sched::set_by(&saved.id, None);
+        sched::set_by(&saved.id, None)?;
     }
     Ok(Json(serde_json::to_value(sched::all().into_iter().find(|s| s.id == saved.id).unwrap_or(saved)).unwrap()))
 }
@@ -1715,6 +1787,8 @@ async fn update_team(State(jobs): State<SharedJobs>, caller: AgentCaller, held: 
                 anyhow::bail!("the brief is too short");
             }
             if b.trim() != t.brief {
+                t.completed = false;
+                t.woken_for = None;
                 t.brief = b.trim().into();
                 t.done = false;
                 t.replan = true;
@@ -2151,6 +2225,7 @@ async fn task_action(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPat
             }
             other => anyhow::bail!("unknown action {other}"),
         }
+        task.awaiting_lead = false;
         t.events.push(team::Note { at: store::now_secs(), text: format!("{} {} {tid}", who(&caller), if body.action == "retry" { "retried" } else { "cancelled" }), job: None });
         Ok(discard)
     })?;
@@ -2293,6 +2368,7 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/health", get(health))
         .route("/api/login", post(login))
         .route("/api/remote", get(remote_status).put(set_remote))
+        .route("/api/tracker", get(get_tracker).put(put_tracker))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/repos", get(list_repos_api).post(add_repo))
         .route("/api/repos/{id}", axum::routing::delete(remove_repo))

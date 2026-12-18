@@ -544,3 +544,34 @@ mod tests {
         assert_eq!(read_json(&dir.path().join(".claude/settings.json")).unwrap()["enabledPlugins"]["x"], true);
     }
 }
+
+pub fn write_private(path: &Path, value: &Value) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension(crate::auth::random_hex(12));
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let result = f.write_all(&serde_json::to_vec(value)?).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    Ok(result?)
+}
+
+pub fn secret(key: &str) -> Option<Value> {
+    read_json(&forge_home().join("app/secrets.json")).ok()?.get(key).cloned()
+}
+
+pub fn set_secret(key: &str, value: Option<Value>) -> Result<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = forge_home().join("app/secrets.json");
+    let mut secrets =
+        if file.try_exists()? { read_json(&file).ok().filter(Value::is_object).ok_or_else(|| anyhow!("secrets.json cannot be read: fix or move it"))? } else { json!({}) };
+    if let Some(v) = value {
+        secrets[key] = v;
+    } else {
+        secrets.as_object_mut().unwrap().remove(key);
+    }
+    write_private(&file, &secrets)
+}

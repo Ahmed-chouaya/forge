@@ -2,7 +2,7 @@
 
 *   **Author:** Ahmed Chouaya (with Claude)
 *   **Status:** Reviewed with EGM on 2026-12-18. All five stages completed, including the single rechecks
-    at stages 7 and 9. See `.egm/c4/consolidated_review_report.md`. Implementation pending. Mockup approval waived for this
+    at stages 7 and 9. See `.egm/c4/consolidated_review_report.md`. Implemented locally. Mockup approval waived for this
     run (owner, 2026-11-28); owner decisions OD1 to OD11 taken by default
 *   **Date:** 2026-12-02
 *   **Builds on:** [forge-company.md](forge-company.md) (approved 2026-11-27: Phase C4 under "Detailed Implementation
@@ -1210,3 +1210,13 @@ None. If the build finds one missing, it stops and lists it for the owner instea
 --------------------------------------------------------------------------------
 
 *Drafted with EGM*
+
+
+## Build notes
+
+The scheduler reserves an active routine while it runs and rejects stale scheduled snapshots. Saving a cursor
+must succeed before work starts. A failed board save leaves the main check pending. Tracker credentials use a
+private file shared with the phone service. The authenticated tracker client keeps headers on standard input.
+C3 health probes have no credentials and interpret HTTP status separately. The browser test uses an isolated
+HTTP server and fake lead, with [screenshots and video](forge-company-c4/evidence/). No real Sentry credentials,
+paid agents, GitHub writes or production deployments were used.

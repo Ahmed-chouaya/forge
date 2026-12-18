@@ -92,9 +92,26 @@ It listens on 127.0.0.1 by default. Writes need an `x-forge` header, so other we
 
 Agents have a budget: a cap per task (Claude Code's `--max-budget-usd`) and a daily cap per repository; spend shows on Overview and Agents. Agents can never push: their git has every push URL rewritten to an invalid one, and `git push`, `git remote` and `git config` are disallowed tools. Per-repository agent instructions (Settings → Agents) are added to every task and override AGENTS.md/CLAUDE.md, e.g. "skip the workflow that waits for a human".
 
+### Department triggers
+
+Open a project’s Automations tab and choose **When something happens**. Each trigger acts only while the department is enabled and allowed to work on the project.
+
+| Event | What Forge does | Limit per 24 hours |
+|---|---|---|
+| Main fails Check or Verify | Recheck the affected units and queue one repair if still failing | 3 |
+| A task is stuck | Ask a read-only helper to report to the lead once per eligible task | 5 |
+| A GitHub issue gets the label | Send matching open issues to the lead, including existing issues on the first look | 10 batches |
+| New errors in Sentry | Send new unresolved errors with at least five events to the lead | 5 batches |
+
+Forge checks local events every 30 seconds and remote sources every five minutes. The first look records existing failures, stuck tasks and qualifying errors without acting on them. Only a team that finished its brief can wake for repairs. A team you pause stays paused. Daily review, dependency upgrades, flaky tests and lint cleanup are opt-in templates.
+
+Set the Sentry address and read-only token under App settings → Error tracker, then use the project slug `org/project`. Forge stores the token in `~/.forge/app/secrets.json` with owner-only permissions. Tracker reports use the outside-text shipping limit and require a reproducing test. They cannot roll back a deployment. The tracker reads up to 100 issues per look and remembers up to 500 error IDs.
+
+While a trigger is enabled, ordinary Claude starts stop five percentage points below the weekly share by default. Fixes can use those five points up to the same ceiling. Change **Kept for fixes (points)** to adjust this. Usage comes from the latest Claude report. Running agents can finish and consume more, so this limit on starts cannot guarantee an exact remaining balance.
+
 ### The company plan
 
-Forge is growing into a software company that builds and ships for you (`docs/designs/forge-company.md`): a chief of staff you talk to, departments (engineering, QA, security, operations, product research, and custom ones you approve), projects it can create within limits you set, and a ship policy per repository that says how far a verified change travels (a pull request, landing on GitHub's main after CI, staging, production with your approval). Agents never push; only forge's release code does, after the gate, as far as the policy allows. Levels Pull request and Land on main, and deploys with health checks and rollback, are built (Release tab, above); department triggers and the error tracker come next. Then the phone (an installable web app over Tailscale) and a desktop app.
+Forge is growing into a software company that builds and ships for you (`docs/designs/forge-company.md`): a chief of staff you talk to, departments (engineering, QA, security, operations, product research, and custom ones you approve), projects it can create within limits you set, and a ship policy per repository that says how far a verified change travels (a pull request, landing on GitHub's main after CI, staging, production with your approval). Agents never push; only forge's release code does, after the gate, as far as the policy allows. Levels Pull request and Land on main, and deploys with health checks and rollback, are built (Release tab, above); department triggers and Sentry intake are available in Automations.
 
 ## Install
 
