@@ -1,6 +1,7 @@
+import { desktop, remote as onPhone } from "../session"
 import { useState, type ReactNode } from "react"
 import { Badge, Banner, Button, Card, Dialog, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, Textarea, stepIndex, useSaveQueue } from "../pyre"
-import { api, post, put, type AppSettings as Settings, type Health, type Tracker, type Leftover } from "../api"
+import { api, post, put, del, type AppSettings as Settings, type Health, type Tracker, type Leftover } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { ModelPicker } from "../ui/ModelPicker"
 
@@ -51,40 +52,106 @@ function ErrorTracker() {
   )
 }
 
-function RemoteAccess() {
-  const remote = usePoll(() => api<{ enabled: boolean; local: boolean }>("/api/remote"), 0, "remote")
-  const [password, setPassword] = useState("")
+type RemoteStatus = { local: boolean; enabled: boolean; available?: boolean; url?: string; devices?: { id: string; label: string; alerts: boolean; lastSeen: number }[] }
+type PushStatus = { publicKey: string; enabled: boolean }
+
+function Alerts() {
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState<string | null>(null)
-  const r = remote.data
-  const change = async (body: Record<string, string>) => {
+  const supported = "PushManager" in window && "Notification" in window && "serviceWorker" in navigator
+  const status = usePoll(() => supported ? api<PushStatus>("/api/push") : Promise.resolve(null), 0, "alerts")
+  const change = async () => {
+    const state = status.data
+    if (!state) return
+    setBusy(true)
     setError(null)
-    setSaved(null)
     try {
-      await put("/api/remote", body)
-      setPassword("")
-      setSaved(body.password ? "Password set" : "Remote access turned off")
-      await remote.reload()
+      if (!state.enabled && await Notification.requestPermission() !== "granted") throw new Error("Allow notifications for this site in your browser settings to receive alerts.")
+      const worker = await navigator.serviceWorker.ready
+      const current = await worker.pushManager.getSubscription()
+      if (state.enabled) {
+        await put("/api/push", { subscription: null })
+        await current?.unsubscribe()
+      } else {
+        const raw = atob(state.publicKey.replaceAll("-", "+").replaceAll("_", "/") + "=")
+        const key = Uint8Array.from(raw, (c) => c.charCodeAt(0))
+        if (current) await current.unsubscribe()
+        const subscription = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+        await put("/api/push", { subscription: subscription.toJSON() })
+      }
+      await status.reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
     }
   }
   return (
-    <Card title="Remote access" action={<Badge tone={r?.enabled ? "spark" : "neutral"}>{r?.enabled ? "on" : "off"}</Badge>}>
-      <p className="max-w-[68ch] text-muted">Reach the app from your phone or another computer. With a password set, any device that is not this machine must sign in; this machine never needs it. The app also has to listen on your network: run <code className="text-spark">forge app --install --host 0.0.0.0</code> and open http://(this machine's address):4545. Use it on networks you trust, or over a VPN such as Tailscale.</p>
-      {r && !r.local ? (
-        <p className="text-muted">Change remote access from the forge machine itself.</p>
-      ) : (
-        <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); void change({ password }) }}>
-          <Input label={r?.enabled ? "New password" : "Password"} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} hint="At least 12 characters. Stored only as a salted hash." />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" variant="secondary" size="sm" disabled={password.length < 12}>{r?.enabled ? "Change password" : "Turn on remote access"}</Button>
-            {r?.enabled && <Button variant="ghost" size="sm" onClick={() => void change({})}>Turn off</Button>}
-            {saved && <span role="status" className="text-success">{saved}</span>}
+    <Card title="Alerts on this device">
+      <p className="max-w-[68ch] text-muted">Get a short notice for decisions, failed runs and your briefing. Project details stay inside Forge.</p>
+      {supported ? <Button variant="secondary" size="sm" disabled={busy || !status.data} onClick={() => void change()}>{status.data?.enabled ? "Turn off alerts" : "Enable alerts"}</Button> : <p className="text-muted">This browser cannot receive alerts. On iPhone, add Forge to the Home Screen and open it there.</p>}
+      <ErrorNote error={error ?? status.error} />
+    </Card>
+  )
+}
+
+function RemoteAccess() {
+  const remote = usePoll(() => api<RemoteStatus>("/api/remote"), 0, "remote")
+  const [password, setPassword] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<string | null>(null)
+  const [result, setResult] = useState<RemoteStatus | null>(null)
+  const r = result ?? remote.data
+  const [verified, setVerified] = useState(false)
+  const change = async (operation: () => Promise<RemoteStatus>, message: string, setup = false) => {
+    setVerified(false)
+    setError(null)
+    setSaved(null)
+    setBusy(true)
+    try {
+      const state = await operation()
+      setResult({ ...state, available: remote.data?.available })
+      setVerified(setup && Boolean(state.url))
+      setPassword("")
+      setSaved(message)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (onPhone) return desktop ? <p className="text-muted">Manage signed-in devices on the Forge machine.</p> : <Alerts />
+  return (
+    <Card title="Remote access" action={<Badge tone={verified ? "spark" : "neutral"}>{verified ? "Private link ready" : r?.url && r.available ? "Check private link" : "Local only"}</Badge>}>
+      <p className="max-w-[68ch] text-muted">Reach Forge from a phone or computer on your private Tailscale network. A signed-in device can control projects and releases. Only this machine can change remote access.</p>
+      {r?.local && <>
+        <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); void change(() => put("/api/remote", { password }), "Password set. Other devices have been signed out.") }}>
+          <Input label={r.enabled ? "New password" : "Password"} type="password" autoComplete="new-password" value={password} disabled={busy} onChange={(e) => setPassword(e.target.value)} hint="At least 12 characters. Changing it signs out every remote device." />
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" variant="secondary" size="sm" disabled={busy || password.length < 12}>{r.enabled ? "Change password" : "Set password"}</Button>
+            {r.enabled && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void change(() => put("/api/remote", { disable: true }), "Remote access is off. Remove any remaining Tailscale mapping before retiring Forge.")}>Turn off remote access</Button>}
           </div>
-          <ErrorNote error={error} />
         </form>
-      )}
+        {r.enabled && (r.available ? <>
+          <p className="max-w-[68ch] text-muted">Setup uses Tailscale Serve on port 8443. Your machine’s network name appears in public certificate logs. Never enable Funnel here. It could expose Forge publicly.</p>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void change(() => post("/api/remote/setup", {}), "Private link verified.", true)}>{r.url ? "Verify Tailscale" : "Set up Tailscale"}</Button>
+          {verified && r.url && <p className="break-all text-flame">{r.url}</p>}
+        </> : <p className="text-muted">Setup requires Forge on port 4545 and port 4547 free.</p>)}
+        {r.enabled && <div className="grid gap-3">
+          <div className="flex items-center justify-between gap-2"><h3 className="text-title">Signed-in devices</h3>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void change(() => api("/api/remote"), "Device list refreshed.")}>Refresh devices</Button>
+          </div>
+          <p className="text-muted">Each sign-in lasts 30 days. Labels come from Tailscale and may be inaccurate. Installed apps may appear separately.</p>
+          {r.devices?.length ? r.devices.map((d) => (
+            <SettingRow key={d.id} name={d.label + " · " + d.id.slice(0, 6)} help={"Last seen " + new Date(d.lastSeen * 1000).toLocaleString() + (d.alerts ? " · alerts on" : "")}>
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void change(() => del("/api/devices/" + d.id), "Device removed.")}>Remove device</Button>
+            </SettingRow>
+          )) : <p className="text-muted">No remote devices signed in.</p>}
+        </div>}
+        {saved && <span role="status" className="text-success">{saved}</span>}
+      </>}
+      <ErrorNote error={error ?? remote.error} />
     </Card>
   )
 }

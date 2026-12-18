@@ -408,13 +408,21 @@ pub fn evidence_type(file: &str) -> Option<&'static str> {
     EVIDENCE_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, t)| *t)
 }
 
-pub fn safe_evidence_path(root: &Path, run: &str, feature: &str, file: &str) -> Option<PathBuf> {
+// Resolve and open in one operation so a concurrent checkout cannot swap in a symlink.
+pub fn open_repo_file(root: &Path, rel: &Path) -> Option<fs::File> {
+    use rustix::fs::{openat2, Mode, OFlags, ResolveFlags};
+    let dir = fs::File::open(root).ok()?;
+    let fd = openat2(&dir, rel, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS).ok()?;
+    let file = fs::File::from(fd);
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+pub fn open_evidence(root: &Path, run: &str, feature: &str, file: &str) -> Option<fs::File> {
     let ok = |s: &str| !s.is_empty() && s.len() < 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && !s.starts_with('.');
     if !ok(run) || !ok(feature) || !ok(file) || evidence_type(file).is_none() {
         return None;
     }
-    let path = root.join(".forge/evidence").join(run).join(feature).join(file);
-    path.is_file().then_some(path)
+    open_repo_file(root, &Path::new(".forge/evidence").join(run).join(feature).join(file))
 }
 
 #[cfg(test)]
@@ -468,11 +476,13 @@ mod tests {
         let shot = dir.path().join(".forge/evidence/r1/f--desktop");
         fs::create_dir_all(&shot).unwrap();
         fs::write(shot.join("screenshot.png"), b"x").unwrap();
-        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "screenshot.png").is_some());
-        assert!(safe_evidence_path(dir.path(), "..", "f--desktop", "screenshot.png").is_none());
-        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "../../x").is_none());
-        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "secret.sh").is_none());
-        assert!(safe_evidence_path(dir.path(), "r1", "f--desktop", "page.html").is_none(), "html is never served from the app's origin");
+        assert!(open_evidence(dir.path(), "r1", "f--desktop", "screenshot.png").is_some());
+        std::os::unix::fs::symlink(shot.join("screenshot.png"), shot.join("link.png")).unwrap();
+        assert!(open_evidence(dir.path(), "r1", "f--desktop", "link.png").is_none());
+        assert!(open_evidence(dir.path(), "..", "f--desktop", "screenshot.png").is_none());
+        assert!(open_evidence(dir.path(), "r1", "f--desktop", "../../x").is_none());
+        assert!(open_evidence(dir.path(), "r1", "f--desktop", "secret.sh").is_none());
+        assert!(open_evidence(dir.path(), "r1", "f--desktop", "page.html").is_none(), "html is never served from the app's origin");
         assert_eq!(evidence_type("response.JSON"), Some("text/plain; charset=utf-8"), "json evidence is shown as text, never executed");
     }
 

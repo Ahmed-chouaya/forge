@@ -442,8 +442,14 @@ pub fn owner_reply(team: &mut Team, did: &str, text: &str, ask: bool, files: Vec
     // Files without words are something for the lead to look at, so they are a question.
     let ask = ask || text.is_empty();
     let lower = text.to_lowercase();
-    let question = ask || text.ends_with('?') || ["what ", "what's", "is ", "are ", "should ", "how ", "why ", "can ", "could ", "would ", "which "].iter().any(|w| lower.starts_with(w));
     let d = team.decisions.iter_mut().find(|d| d.id == did).ok_or_else(|| anyhow::anyhow!("unknown decision {did}"))?;
+    if d.answer.is_some() {
+        bail!("This decision has already been answered. Reopen it to change the answer.");
+    }
+    let question = ask
+        || (!d.options.iter().any(|option| option.trim() == text)
+            && (text.ends_with('?')
+                || ["what ", "what's", "is ", "are ", "should ", "how ", "why ", "can ", "could ", "would ", "which "].iter().any(|w| lower.starts_with(w))));
     d.thread.push(Said { by: "owner".into(), text: text.into(), at: now_secs(), files, thread: None });
     if question {
         // A question is answered on its own, right away (see `start_replies`); it does not re-plan the board.
@@ -3455,10 +3461,17 @@ mod tests {
         assert!(a.path.starts_with(&home.path().to_string_lossy().to_string()) && a.name == "-shot-one.png");
         assert_eq!(find_upload(&a.id).unwrap().path, a.path);
         assert!(find_upload("../x").is_none());
+        let count = team.decisions[0].thread.len();
+        assert!(owner_reply(&mut team, "D1", "Another answer", false, vec![]).is_err());
+        assert_eq!(team.decisions[0].thread.len(), count);
+        assert_eq!(team.decisions[0].answer.as_deref(), Some("Render"));
+        reopen(&mut team, "D1").unwrap();
         owner_reply(&mut team, "D1", "", false, vec![a.clone()]).unwrap();
         assert!(team.decisions[0].answer.is_none(), "files alone are something for the lead to look at");
         assert!(reply_prompt(&team, &team.decisions[0]).contains(&a.path), "the lead gets the file's path");
-        owner_reply(&mut team, "D1", "Render", false, vec![]).unwrap();
+        team.decisions[0].options.push("Can we delay?".into());
+        owner_reply(&mut team, "D1", "Can we delay?", false, vec![]).unwrap();
+        assert_eq!(team.decisions[0].answer.as_deref(), Some("Can we delay?"));
 
         owner_chat(&mut team, "add a dark mode toggle", vec![]).unwrap();
         assert!(chat_prompt(&team).contains("add a dark mode toggle"));

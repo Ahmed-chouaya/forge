@@ -7,7 +7,7 @@ import { href, useRoute } from "./hooks/useRoute"
 import { RepoView } from "./views/RepoView"
 import { Inbox, inboxItems } from "./views/Inbox"
 import { AppSettings } from "./views/AppSettings"
-import { Login } from "./views/Login"
+import { trayCount } from "./session"
 import { PyreGallery } from "./views/PyreGallery"
 import { ChatHome, ORCHESTRATOR } from "./views/Chat"
 import { Headquarters } from "./views/Headquarters"
@@ -105,8 +105,8 @@ export function App() {
   const activeDept = route.page === "dept" ? route.id : null
   useEffect(() => {
     if (activeDept) document.querySelector('nav[aria-label="Departments"] [aria-current="page"]')?.scrollIntoView({ block: "nearest" })
-  }, [activeDept, company.data])
-  if (repos.error === "login required") return <Login onDone={() => { void repos.reload(); void jobs.reload() }} />
+    trayCount(inboxCount)
+  }, [activeDept, company.data, inboxCount])
   const running = (root: string) => (jobs.data ?? []).some((j) => j.repo === root && j.status === "running")
   const repoGlyph = (r: Repo) => (running(r.root) || r.team?.running ? "building" : !r.stats?.lastRun ? "idle" : r.stats.lastRun.ok ? "done" : "stuck")
 

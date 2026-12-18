@@ -29,7 +29,7 @@ const HELP = `forge: a quality environment for AI coding agents
   forge gate [--base ref] [--merge]          the method: blocks an agent until checks pass, touched features are verified and nothing it may not change was changed
                                              (--merge: the app's independent pre-merge check, exit 1 with the problems)
   forge app [--port 4545] [--open]           the forge app: control every repo, run checks, agents and rules (Rust)
-  forge app --install [--host 0.0.0.0]       keep the app always on as a systemd user service (--host to reach it from other devices)
+  forge app --install                       keep the local app on as a systemd user service (App settings for Tailscale)
   forge ui [--port 4545]                     legacy read-only dashboard
 `;
 
@@ -183,6 +183,8 @@ async function main() {
       return;
     }
     case "app": {
+      if (values.host) console.warn("--host has retired. Use App settings → Remote access to set up Tailscale.");
+      if (!/^[0-9]+$/.test(values.port!) || Number(values.port) < 1 || Number(values.port) > 65535 || Number(values.port) === 4547) throw new Error("Choose a local port from 1 to 65535. Port 4547 is reserved for remote access.");
       const here = new URL("../", import.meta.url).pathname;
       const bin = `${here}app/target/release/forge-app`;
       if (!existsSync(bin)) {
@@ -194,7 +196,7 @@ async function main() {
         const unitDir = `${process.env.HOME}/.config/systemd/user`;
         mkdirSync(unitDir, { recursive: true });
         const path = [dirname(process.execPath), process.env.PATH ?? ""].join(":");
-        writeFileSync(`${unitDir}/forge-app.service`, serviceUnit({ bin: installAppBin(bin), port: values.port!, host: values.host, path, totalBytes: totalmem() }));
+        writeFileSync(`${unitDir}/forge-app.service`, serviceUnit({ bin: installAppBin(bin), port: values.port!, path, totalBytes: totalmem() }));
         spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "inherit" });
         const res = spawnSync("systemctl", ["--user", "enable", "--now", "forge-app.service"], { stdio: "inherit" });
         spawnSync("systemctl", ["--user", "restart", "forge-app.service"], { stdio: "inherit" });
@@ -202,7 +204,7 @@ async function main() {
         console.log(`forge app runs as a user service: http://127.0.0.1:${values.port}\nstop it: systemctl --user disable --now forge-app`);
         return;
       }
-      const args = ["--port", values.port!, ...(values.host ? ["--host", values.host] : [])];
+      const args = ["--port", values.port!];
       if (values.open) args.push("--open");
       spawnSync(bin, args, { stdio: "inherit" });
       return;

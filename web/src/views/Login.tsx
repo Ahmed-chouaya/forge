@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { Button, ErrorNote, FireMark, Input } from "../pyre"
 import { post } from "../api"
+import { signIn } from "../session"
 
 export function Login({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState("")
@@ -10,7 +11,8 @@ export function Login({ onDone }: { onDone: () => void }) {
     setBusy(true)
     setError(null)
     try {
-      await post("/api/login", { password })
+      const result = await post<{ token: string }>("/api/login", { password })
+      await signIn(result.token)
       onDone()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

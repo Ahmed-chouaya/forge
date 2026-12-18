@@ -19,7 +19,8 @@
     "test:e2e": "e2e run"
   },
   "dependencies": {
-    "playwright": "1.64.1"
+    "playwright": "1.64.1",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@e2e-dev/core": "^0.25.0",

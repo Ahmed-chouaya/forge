@@ -459,7 +459,10 @@ fn run(jobs: &SharedJobs, s: Schedule, owner: bool) -> Result<Option<String>> {
         }
         return result;
     }
-    record(&s.id, |x| x.last_run = Some(now_secs()))?;
+    record(&s.id, |x| {
+        x.last_run = Some(now_secs());
+        x.last_note = None;
+    })?;
     let result = match s.action.as_str() {
         "github" | "research" | "lead" => run_department(jobs, &s),
         "briefing" => run_briefing(&s),
@@ -1062,6 +1065,7 @@ fn run_trigger(jobs: &SharedJobs, s: &Schedule) -> Result<Option<String>> {
         if on == "main-failed" { failed_main_kinds(&jobs.list(Some(repo)), s.last_run.max(s.armed).unwrap_or(now), &s.boundary_jobs, now) } else { Default::default() };
     record(&s.id, |x| {
         x.last_run = Some(now);
+        x.last_note = None;
         x.boundary_jobs = boundary;
     })?;
     if crate::jobs::stopped() {

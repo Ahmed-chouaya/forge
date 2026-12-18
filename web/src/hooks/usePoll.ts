@@ -1,3 +1,4 @@
+import { desktop } from "../session"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 export function usePoll<T>(load: () => Promise<T>, ms: number, key: string) {
@@ -18,7 +19,7 @@ export function usePoll<T>(load: () => Promise<T>, ms: number, key: string) {
     void reload()
     if (!ms) return
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void reload()
+      if (document.visibilityState === "visible" || (desktop && ["repos", "jobs", "schedules"].includes(key))) void reload()
     }, ms)
     return () => clearInterval(timer)
   }, [key, ms, reload])

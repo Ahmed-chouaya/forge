@@ -34,6 +34,7 @@ function useAct(reload: () => void) {
       reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
+      if (e instanceof Error && e.message.includes("already been answered")) reload()
     }
   }
   return { error, act }
@@ -103,21 +104,21 @@ function Said({ by, at, text, files, job, fromChat, repo }: Line & { repo?: { id
   )
 }
 
-function DecisionCard({ repoId, d, lit, reload }: { repoId: number; d: Decision; lit: boolean; reload: () => void }) {
+export function DecisionCard({ repoId, d, lit, reload, project }: { repoId: number; d: Decision; lit: boolean; reload: () => void; project?: string }) {
   const [text, setText] = useState("")
   const { error, act } = useAct(reload)
   const att = useAttachments()
   const drop = useDrop((f) => void att.add(f))
-  const send = (answer: string, ask = false) => act(async () => { await post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer, ask, files: att.ids }); setText(""); att.clear() })
+  const send = (answer: string, ask = false) => !att.busy && act(async () => { await post(`/api/repos/${repoId}/team/decisions/${encodeURIComponent(d.id)}`, { answer, ask, files: att.ids }); setText(""); att.clear() })
   const ready = (Boolean(text.trim()) || att.ids.length > 0) && !att.busy
   const waiting = d.thread?.at(-1)?.by === "owner"
   return (
     <div {...drop.handlers} className={drop.dragging ? "outline-2 outline-offset-2 outline-spark" : undefined}>
-      <ActionCard tone="ember" glyph="waiting" eyebrow={`Decision ${d.id}, asked ${ago(d.asked)}`} title={d.question}>
+      <ActionCard tone="ember" glyph="waiting" eyebrow={`${project ? project + " · " : ""}Decision ${d.id}, asked ${ago(d.asked)}`} title={d.question}>
         {d.why && <p className="text-muted">{d.why}</p>}
         {(d.thread ?? []).length > 0 && <div className="grid gap-3 border-l border-line-strong pl-3">{d.thread.map((m, i) => <Said key={i} {...m} />)}</div>}
         {waiting && <p role="status" className="text-flame">The lead will reply here shortly.</p>}
-        {d.options.length > 0 && <div className="flex flex-wrap gap-2">{d.options.map((o) => <Button key={o} size="sm" variant="secondary" onClick={() => void send(o)}>{o}</Button>)}</div>}
+        {d.options.length > 0 && <div className="flex flex-wrap gap-2">{d.options.map((o) => <Button key={o} size="sm" variant="secondary" className="h-auto! min-h-8 max-w-full whitespace-normal! [overflow-wrap:anywhere]" disabled={att.busy} onClick={() => void send(o)}>{o}</Button>)}</div>}
         {att.items.length > 0 && <div className="flex flex-wrap gap-2"><PendingChips att={att} /></div>}
         <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (ready) void send(text) }}>
           <div className="min-w-48 flex-1">

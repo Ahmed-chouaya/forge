@@ -1,3 +1,4 @@
+import { DecisionCard } from "./Team"
 import { useState } from "react"
 import { Button, EmptyState, ErrorNote, List, ListRow, PageHeader, type GlyphState } from "../pyre"
 import { api, post, type Job, type Repo, type Team } from "../api"
@@ -60,7 +61,9 @@ function TeamRows({ repo, lit }: { repo: Repo; lit: boolean }) {
   return (
     <>
       {open.map((d, i) => (
-        <ListRow key={d.id} glyph="waiting" href={link} title={`${repo.name} asks: ${d.question}`} meta={`Decision ${d.id}, asked ${ago(d.asked)}${d.why ? `. ${d.why}` : ""}`} actions={<><Button size="sm" variant="ghost" onClick={go(link)}>Open</Button><Button size="sm" lit={lit && i === 0} variant={lit && i === 0 ? "primary" : "secondary"} onClick={go(link)}>Answer</Button></>} />
+        <li className="min-w-0 p-3" key={d.id}>
+          <DecisionCard project={repo.name} repoId={repo.id} d={d} lit={lit && i === 0} reload={() => void data.reload()} />
+        </li>
       ))}
       {keys.length > 0 && <ListRow glyph="waiting" href={link} title={`${repo.name} needs ${keys.length} key${keys.length > 1 ? "s" : ""}`} meta={keys.map((k) => k.name).join(", ")} actions={<Button size="sm" variant="secondary" onClick={go(link)}>Enter keys</Button>} />}
       {(rest[0]! > 0 || rest[1]! > 0 || (!team.running && team.pausedReason)) && (

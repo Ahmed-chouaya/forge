@@ -1057,17 +1057,24 @@ impl Jobs {
             // Its tool token is dead now (the job is no longer running); the file holding it goes too.
             let _ = std::fs::remove_file(token_file(&id));
         }
-        if agent && app_settings()["notify"] != false {
-            if let Some(j) = self.job(&id) {
-                let what = match j.status {
-                    Status::Ok => "finished: review it",
-                    Status::Cancelled => "was stopped",
-                    _ => "failed",
+        if agent && !crate::runtime::test_runtime() && app_settings()["notify"] != false {
+            if let Some(job) = self.job(&id) {
+                let title = match job.status {
+                    Status::Ok => "A Forge agent finished",
+                    Status::Cancelled => "A Forge agent was stopped",
+                    _ => "A Forge run failed",
                 };
-                let repo = Path::new(&j.repo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let _ = std::process::Command::new("notify-send").args(["--app-name=Forge", &format!("Forge · {repo}"), &format!("{} {what}", j.title)]).spawn();
+                let mut cmd = tokio::process::Command::new("notify-send");
+                cmd.args(["--app-name=Forge", title]).kill_on_drop(true);
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.status()).await;
             }
         }
+    }
+
+    pub fn inbox_failures(&self) -> Vec<(String, String, bool)> {
+        self.jobs.lock().unwrap().values()
+            .filter(|j| j.status == Status::Failed && j.review.is_none() && !j.team && matches!(j.kind.as_str(), "agent" | "rule"))
+            .map(|j| (j.repo.clone(), j.id.clone(), j.agent)).collect()
     }
 
     /// Merge a task into the branch the repository has checked out, then remove its checkout.
@@ -2499,6 +2506,17 @@ mod tests {
         assert!(orphan.try_wait().unwrap().is_some(), "one whose folder was removed is stopped too");
         assert!(b.try_wait().unwrap().is_none(), "other processes are left alone");
         let _ = b.kill();
+    }
+
+    #[test]
+    fn only_launched_agents_get_their_own_failure_notification() {
+        let jobs = Jobs::default();
+        let mut job = Job { id: "test".into(), repo: "/example".into(), kind: "agent".into(), status: Status::Failed, ..Default::default() };
+        for launched in [false, true] {
+            job.agent = launched;
+            jobs.jobs.lock().unwrap().insert(job.id.clone(), job.clone());
+            assert_eq!(jobs.inbox_failures()[0].2, launched);
+        }
     }
 
     #[test]

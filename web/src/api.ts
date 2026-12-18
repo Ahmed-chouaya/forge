@@ -1,3 +1,5 @@
+import { apiFetch } from "./session"
+
 export type Rate = { runs: number; passed: number; rate: number | null }
 export type Stats = {
   check: Rate
@@ -133,7 +135,7 @@ export type Health = { forgeCli: string; claude: boolean; node: boolean; git: bo
 export type GitInfo = { uncommitted: string; commits: { sha: string; subject: string; when: string; author: string }[] }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { ...init, headers: { "content-type": "application/json", "x-forge": "1", ...init?.headers } })
+  const res = await apiFetch(path, { ...init, headers: { "content-type": "application/json", "x-forge": "1", ...init?.headers } })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error((body as { error?: string }).error ?? `${res.status} ${res.statusText}`)
   return body as T
@@ -224,7 +226,7 @@ export type Team = {
 }
 export type KeyNeed = { name: string; file: string; why: string; help: string; secret: boolean; asked: number; setAt: number | null; isSet: boolean; example?: string; pattern?: string }
 export async function uploadFile(file: File): Promise<Attachment> {
-  const res = await fetch(`/api/uploads?name=${encodeURIComponent(file.name || "pasted.png")}`, { method: "POST", body: file, headers: { "x-forge": "1", "content-type": "application/octet-stream" } })
+  const res = await apiFetch(`/api/uploads?name=${encodeURIComponent(file.name || "pasted.png")}`, { method: "POST", body: file, headers: { "x-forge": "1", "content-type": "application/octet-stream" } })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error((body as { error?: string }).error ?? `${res.status} ${res.statusText}`)
   return body as Attachment

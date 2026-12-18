@@ -81,6 +81,8 @@ pub struct Message {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Thread {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_briefing: Option<String>,
     pub id: String,
     pub title: String,
     #[serde(default)]
@@ -560,6 +562,9 @@ fn collect_reply(jobs: &SharedJobs, t: &mut Thread) {
         let why = job.lines.iter().rev().find(|l| !l.trim().is_empty()).cloned().unwrap_or_else(|| "the run failed".into());
         t.messages.push(Message { by: "forge".into(), text: format!("The chief of staff could not answer: {why}. Write again, or pick another model."), at: now_secs(), files: vec![], cards: vec![], helper_turn: false });
         return;
+    }
+    if t.id == BRIEFING && t.messages.get(t.turn_upto.saturating_sub(1)).is_some_and(|m| m.by == "routine") {
+        t.last_briefing = Some(job.id.clone());
     }
     if job.session_id.is_some() {
         t.session = job.session_id.clone();

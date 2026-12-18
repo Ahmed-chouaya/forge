@@ -1,0 +1,14 @@
+{
+  "name": "Forge",
+  "short_name": "Forge",
+  "id": "/",
+  "scope": "/",
+  "start_url": "/#/inbox",
+  "display": "standalone",
+  "background_color": "#050404",
+  "theme_color": "#050404",
+  "icons": [
+    { "src": "/icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "/icon-512.png", "type": "image/png", "sizes": "512x512" }
+  ]
+}

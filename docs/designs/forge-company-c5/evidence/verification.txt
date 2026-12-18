@@ -1,0 +1,60 @@
+Forge company C5 and C6, isolated verification on 18 December 2026
+
+Engine Rust tests passed 280, failed 0. Two sandbox helpers ran inside a parent test.
+Linux desktop Rust tests passed 2, failed 0. Node tests passed 87, failed 0.
+Both TypeScript checks, the web build and the release builds passed.
+Web lint retained the 97 existing findings from 39200aa. No new findings.
+
+HTTPS browser and local stand-ins
+
+Login, reload, worker control, private media and cache boundaries passed.
+A synthetic push produced only the generic title and inbox destination.
+The alerts UI enrolled and removed a simulated encrypted push subscription.
+A pending upload blocked answer buttons until the attachment was saved.
+A failed recheck hides the saved link. A duplicate engine was refused.
+Device removal, forced sign-in and denial of media passed.
+
+Linux client under Xvfb with an isolated D-Bus session
+
+Installed desktop entry, icon and binary verified. Start at login defaulted to off.
+Hidden inbox count updated from zero to one. The notification receiver got Forge needs you.
+Opening a decision, previewing an attachment, reloading and quitting worked. Engine health stayed good.
+Recovery after a delayed engine start and closing without a tray host passed.
+
+Browser suite on throwaway repositories
+
+✓ |web| test/e2e/company.e2e.ts > the chief of staff sets up work inside the owner limits and writes the briefing 66.77s
+✓ |web| test/e2e/delegate.e2e.ts > helpers report back and their turn cannot act 18.38s
+✓ |web| test/e2e/deploy.e2e.ts > landed work deploys to staging, ships to production on the press, and a failing deploy is rolled back 173.92s
+✓ |web| test/e2e/dev-services.e2e.ts > forge's own check starts the project's services and merges 18.17s
+✓ |web| test/e2e/dev-services.e2e.ts > a service that cannot start holds the merge and names its reason 22.06s
+✓ |web| test/e2e/dev-services.e2e.ts > editing the dev server in Settings keeps the services 998ms
+✓ |web| test/e2e/fence.e2e.ts > a fenced verifier cannot tamper with files or reach forge, and the task still merges 20.61s
+✓ |web| test/e2e/landing.e2e.ts > a project lands verified work on main after CI: rerun, back to the worker, forge update, landing, protection 90.00s
+✓ |web| test/e2e/leftovers.e2e.ts > App settings lists leftover processes and stops them only when the owner presses Stop 1.36s
+✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 1440 px every new piece fits, can be clicked and has no serious axe violations 29.04s
+✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 1024 px every new piece fits, can be clicked and has no serious axe violations 4.33s
+✓ |web| test/e2e/new-ui.e2e.ts > the new forge-control UI fits and is accessible > at 390 px every new piece fits, can be clicked and has no serious axe violations 4.36s
+✓ |web| test/e2e/orchestrator-queue.e2e.ts > a message sent while the orchestrator replies is answered too 14.16s
+✓ |web| test/e2e/orchestrator-tools.e2e.ts > the orchestrator acts through the API within its allowlist 18.36s
+✓ |web| test/e2e/phone.e2e.ts > phone at 390 px reads the briefing and chat, answers once from Needs you 32.38s
+✓ |web| test/e2e/proposal.e2e.ts > the orchestrator proposes, the owner applies, declines, or finds it stale 20.70s
+✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 390 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 813ms
+✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 1024 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 854ms
+✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > gallery at 1440 px: Send stays whole, no sideways scroll, no serious axe violations or duplicate regions 806ms
+✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > the model picker names itself with its visible text and opens from the keyboard 860ms
+✓ |web| test/e2e/pyre.e2e.ts > Pyre parts fit any width and are accessible > action cards with the same title get distinct region names 255ms
+✓ |web| test/e2e/release.e2e.ts > a project ships by pull request: PRs open, land when merged, and workflow or settings changes wait for the owner 90.29s
+✓ |web| test/e2e/setup-fix.e2e.ts > forge fixes its own setup and the held task merges with no try spent 48.49s
+✓ |web| test/e2e/setup-hold.e2e.ts > a broken setup holds the task without a try, and the task merges once the setup is fixed 54.82s
+✓ |web| test/e2e/setup-refused.e2e.ts > a setup fix that would loosen the bar is refused 35.84s
+✓ |web| test/e2e/smoke.e2e.ts > the app opens 324ms
+✓ |web| test/e2e/stop-all.e2e.ts > stop everything holds every team until the owner starts again 11.71s
+✓ |web| test/e2e/team-review-settings.e2e.ts > Sparks: a reviewer model per team and a method switch per repository 481ms
+✓ |web| test/e2e/triggers.e2e.ts > a failed main check wakes a finished team once and Sentry queues only new alerts 125.89s
+✓ |web| test/e2e/trusted-merge.e2e.ts > forge verifies a task itself and refuses work a lenient verifier passed 22.56s
+✓ |web| test/e2e/verify-origin.e2e.ts > forge's own verification stays on the dev server whatever the worker's features.json says 21.03s
+✓ |web| test/e2e/verify-origin.e2e.ts > forge's own verification follows no redirect off the dev server and types none of forge's secrets 22.24s
+Test Files  23 passed (23)
+Tests  32 passed (32)
+Duration  974.00s (16m 14s, startup 427ms)

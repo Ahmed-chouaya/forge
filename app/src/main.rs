@@ -6,6 +6,7 @@ mod mine;
 mod orchestrator;
 mod plumbing;
 mod release;
+mod push;
 mod runtime;
 mod sandbox;
 mod sched;
@@ -193,8 +194,8 @@ async fn run_api(UrlPath((id, run_id)): UrlPath<(usize, String)>) -> ApiResult {
 
 async fn evidence(UrlPath((id, run, feature, file)): UrlPath<(usize, String, String, String)>) -> Result<Response, ApiError> {
     let root = repo(id)?;
-    let path = safe_evidence_path(&root, &run, &feature, &file).ok_or(ApiError(StatusCode::NOT_FOUND, "no such evidence".into()))?;
-    let bytes = tokio::fs::read(&path).await.map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    let handle = open_evidence(&root, &run, &feature, &file).ok_or(ApiError(StatusCode::NOT_FOUND, "no such evidence".into()))?;
+    let bytes = read_media(handle).await?;
     let mime = evidence_type(&file).unwrap_or("application/octet-stream");
     Ok((
         [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=3600"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src 'self'; media-src 'self'")],
@@ -207,7 +208,7 @@ async fn evidence(UrlPath((id, run, feature, file)): UrlPath<(usize, String, Str
 /// tracks (never ignored ones such as .env), never dotfiles, served sandboxed with no scripts.
 /// The file to show and its type, or None: only files git tracks (never ignored ones such as .env), never dotfiles
 /// or paths that leave the repository, only types a browser can show safely.
-fn repo_file_path(root: &Path, rel: &str) -> Option<(PathBuf, &'static str)> {
+fn repo_file_path(root: &Path, rel: &str) -> Option<(std::fs::File, &'static str)> {
     let mut rel = rel.trim_matches('/').to_string();
     if rel.is_empty() || rel.split('/').any(|p| p.is_empty() || p.starts_with('.')) {
         return None;
@@ -215,7 +216,7 @@ fn repo_file_path(root: &Path, rel: &str) -> Option<(PathBuf, &'static str)> {
     if root.join(&rel).is_dir() {
         rel = format!("{rel}/index.html");
     }
-    let tracked = std::process::Command::new("git").args(["ls-files", "--error-unmatch", "--", &rel]).current_dir(root).output().is_ok_and(|o| o.status.success());
+    let tracked = std::process::Command::new("git").args(["--literal-pathspecs", "ls-files", "--error-unmatch", "--", &rel]).current_dir(root).output().is_ok_and(|o| o.status.success());
     if !tracked {
         return None;
     }
@@ -232,14 +233,21 @@ fn repo_file_path(root: &Path, rel: &str) -> Option<(PathBuf, &'static str)> {
         "md" | "txt" | "json" | "csv" | "yml" | "yaml" | "toml" => "text/plain; charset=utf-8",
         _ => return None,
     };
-    Some((root.join(rel), mime))
+    Some((open_repo_file(root, Path::new(&rel))?, mime))
+}
+
+async fn read_media(handle: std::fs::File) -> Result<Vec<u8>, ApiError> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    tokio::fs::File::from_std(handle).read_to_end(&mut bytes).await.map_err(|_| ApiError(StatusCode::NOT_FOUND, "file unavailable".into()))?;
+    Ok(bytes)
 }
 
 /// A file the team committed, for the owner to look at (mockups, plans, images); served sandboxed with no scripts.
 async fn repo_file(UrlPath((id, rel)): UrlPath<(usize, String)>) -> Result<Response, ApiError> {
     let root = repo(id)?;
-    let (path, mime) = repo_file_path(&root, &rel).ok_or(ApiError(StatusCode::NOT_FOUND, "no such file in the repository".into()))?;
-    let bytes = tokio::fs::read(&path).await.map_err(|_| ApiError(StatusCode::NOT_FOUND, "no such file in the repository".into()))?;
+    let (handle, mime) = repo_file_path(&root, &rel).ok_or(ApiError(StatusCode::NOT_FOUND, "no such file in the repository".into()))?;
+    let bytes = read_media(handle).await?;
     Ok((
         [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "sandbox allow-popups; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'")],
         bytes,
@@ -272,7 +280,9 @@ mod file_tests {
         std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
         std::fs::write(root.join(".env"), "SECRET=1").unwrap();
         std::fs::write(root.join("docs/run.sh"), "x").unwrap();
+        std::os::unix::fs::symlink("../.env", root.join("docs/private.txt")).unwrap();
         git(&["add", "-A"]);
+        assert!(repo_file_path(root, "docs/private.txt").is_none());
         assert_eq!(repo_file_path(root, "docs/m/").unwrap().1, "text/html; charset=utf-8", "a folder opens its index.html");
         assert!(repo_file_path(root, ".env").is_none());
         assert!(repo_file_path(root, "docs/../.env").is_none());
@@ -439,13 +449,82 @@ mod file_tests {
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
-        if let Some(p) = peer {
-            req = req.extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(p.parse().unwrap()));
-        }
+        req = req.extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(peer.unwrap_or("127.0.0.1:9999").parse().unwrap()));
         let req = req.body(body.map_or(Body::empty(), |b| Body::from(b.to_string()))).unwrap();
         let res = router(jobs.clone()).oneshot(req).await.unwrap();
         let status = res.status().as_u16();
         (status, String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).into_owned())
+    }
+
+    #[tokio::test]
+    async fn remote_sign_in_and_revocation_require_the_right_listener() {
+        use tower::ServiceExt;
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, _proj) = home_with_project();
+        let jobs = SharedJobs::default();
+        let host = "forge.example.ts.net:8443";
+        let local = "127.0.0.1:4545";
+        let login = "owner@example.com";
+        let password = "long-test-password";
+        let peer = axum::extract::ConnectInfo::<std::net::SocketAddr>("127.0.0.1:8440".parse().unwrap());
+        let call = |method: &str, path: &str, authority: &str, bearer: &str, data: Value, extra: (&str, &str)| {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .extension(peer)
+                .header("content-type", "application/json")
+                .header("x-forge", "1")
+                .header("host", authority)
+                .header("authorization", bearer)
+                .header(extra.0, extra.1)
+                .body(Body::from(data.to_string()))
+                .unwrap();
+            router(jobs.clone()).layer(axum::Extension(Remote)).oneshot(request)
+        };
+        let identity = ("tailscale-user-login", login);
+        let config = json!({"password":password});
+        assert_eq!(call("GET", "/api/settings", host, "", Value::Null, identity).await.unwrap().status(), 403);
+        assert_eq!(browser(&jobs, "PUT", "/api/remote", &[("host", local), ("x-forge", "1")], Some(config.clone()), None).await.0, 200);
+        auth::test_link(host);
+        assert_eq!(browser(&jobs, "GET", "/api/settings", &[("host", local), identity], None, None).await.0, 403);
+        assert_eq!(browser(&jobs, "GET", "/api/settings", &[("host", host)], None, None).await.0, 403);
+        assert_eq!(browser(&jobs, "PUT", "/api/remote", &[("host", local), ("x-forge", "1")], Some(json!({})), None).await.0, 400);
+        let missing = axum::http::Request::builder().uri("/api/settings").header("host", local).body(Body::empty()).unwrap();
+        assert_eq!(router(jobs.clone()).oneshot(missing).await.unwrap().status(), 403);
+        for h in [local, "localhost", "[::1]:4547", "forge.example.ts.net:443"] {
+            assert_eq!(call("GET", "/api/settings", h, "", Value::Null, identity).await.unwrap().status(), 403);
+        }
+        for path in ["/api/settings", "/api/events",  "/api/repos", "/api/push"] {
+            assert_eq!(call("GET", path, host, "", Value::Null, identity).await.unwrap().status(), 401);
+        }
+        for extra in [("tailscale-funnel-request", "?1"), ("origin", "https://other.ts.net")] {
+            assert_eq!(call("POST", "/api/login", host, "", config.clone(), extra).await.unwrap().status(), 403);
+        }
+        let logged = call("POST", "/api/login", host, "", config.clone(), identity).await.unwrap();
+        assert_eq!(logged.status(), 200);
+        let reply: Value = serde_json::from_slice(&axum::body::to_bytes(logged.into_body(), 4096).await.unwrap()).unwrap();
+        let bearer = format!("Bearer {}", reply["token"].as_str().unwrap());
+        let status = auth::status();
+        assert_eq!(status["devices"][0]["label"], login);
+        assert!(!status.to_string().contains(reply["token"].as_str().unwrap()));
+        let device = status["devices"][0]["id"].as_str().unwrap();
+        let remove = format!("/api/devices/{device}");
+        for (method, path) in [("PUT", "/api/remote"), ("POST", "/api/remote/setup"), ("DELETE", &remove)] {
+            assert_eq!(call(method, path, host, &bearer, config.clone(), identity).await.unwrap().status(), 403);
+        }
+        let authorized = call("GET", "/api/settings", host, &bearer, Value::Null, identity).await.unwrap();
+        assert_eq!(authorized.status(), 200);
+        assert_eq!(authorized.headers()["cache-control"], "no-store");
+        let stream = call("GET", "/api/events", host, &bearer, Value::Null, identity).await.unwrap();
+        assert_eq!(stream.status(), 200);
+        assert_eq!(browser(&jobs, "DELETE", &remove, &[("host", local), ("x-forge", "1")], None, None).await.0, 200);
+        assert_eq!(call("GET", "/api/settings", host, &bearer, Value::Null, identity).await.unwrap().status(), 401);
+        assert!(axum::body::to_bytes(stream.into_body(), 1024).await.unwrap().is_empty());
+        for _ in 0..4 {
+            assert!(login_allowed(std::net::Ipv4Addr::LOCALHOST.into()));
+        }
+        assert!(!login_allowed(std::net::Ipv4Addr::LOCALHOST.into()));
+        *LOGINS.lock().unwrap() = None;
     }
 
     /// The web app's own guards: a web page cannot write (no x-forge header), and a DNS-rebinding page (a foreign Host)
@@ -2255,45 +2334,83 @@ async fn static_file(caller: AgentCaller, uri: Uri) -> Response {
     match Assets::get(file) {
         Some(content) => {
             let mime = mime_guess::from_path(file).first_or_octet_stream();
-            let cache = if file == "index.html" { "no-store" } else { "max-age=31536000, immutable" };
-            ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string())], Body::from(content.data.into_owned())).into_response()
+            let cache = if file.starts_with("assets/") { "max-age=31536000, immutable" } else { "no-cache" };
+            let policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'";
+            ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string()),
+              (header::CONTENT_SECURITY_POLICY, policy.into()), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into())], Body::from(content.data.into_owned())).into_response()
         }
         None => (StatusCode::NOT_FOUND, "the web UI was not built: run `npm run build` in web/").into_response(),
     }
 }
 
+#[derive(Clone)]
+struct Remote;
+
+#[derive(Clone)]
+struct PhonePort(u16);
+
 fn is_local(req: &axum::extract::Request) -> bool {
-    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-    let host_name = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
-    let peer_loopback = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().is_none_or(|c| c.0.ip().is_loopback());
-    peer_loopback && ["127.0.0.1", "localhost", "[::1]"].contains(&host_name)
+    if req.extensions().get::<Remote>().is_some()
+        || req.headers().keys().any(|k| k.as_str().starts_with("tailscale-") || k.as_str().starts_with("x-forwarded-"))
+    {
+        return false;
+    }
+    let Some(host) = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()) else { return false };
+    let name = host.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map(|(n, _)| n).unwrap_or(host);
+    ["127.0.0.1", "localhost", "[::1]"].contains(&name)
 }
 
-async fn guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn guard(mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let path = req.uri().path().to_string();
     let write = !matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
     if write && req.headers().get("x-forge").is_none() {
         return (StatusCode::FORBIDDEN, "missing x-forge header").into_response();
     }
-    // In-process requests (the tool server, a proposal being applied): never from the network.
     if req.extensions().get::<tools::Caller>().is_some() {
         if !path.starts_with("/api/") {
             return (StatusCode::FORBIDDEN, "agents call only the API").into_response();
         }
         return next.run(req).await;
     }
-    if req.extensions().get::<tools::Internal>().is_some() || is_local(&req) {
+    if req.extensions().get::<tools::Internal>().is_some() {
         return next.run(req).await;
     }
-    if !auth::enabled() {
-        return (StatusCode::FORBIDDEN, "remote access is off: open the app on this machine, App settings → Remote access").into_response();
+    let denied = || ApiError(StatusCode::FORBIDDEN, "remote access is off or the address is invalid".into()).into_response();
+    if !req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().is_some_and(|c| c.0.ip().is_loopback()) {
+        return denied();
     }
-    let cookie = req.headers().get(header::COOKIE).and_then(|c| c.to_str().ok()).unwrap_or("");
-    let public = path == "/api/login" || path == "/api/remote" || !path.starts_with("/api/");
-    if public || auth::valid_session(cookie) {
-        return next.run(req).await;
+    let remote = req.extensions().get::<Remote>().is_some();
+    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    if req.headers().get_all(header::HOST).iter().count() != 1 {
+        return denied();
     }
-    (StatusCode::UNAUTHORIZED, Json(json!({ "error": "login required", "login": true }))).into_response()
+    let scheme = if remote { "https" } else { "http" };
+    if req.headers().get_all(header::ORIGIN).iter().any(|v| v.as_bytes() != format!("{scheme}://{host}").as_bytes()) {
+        return denied();
+    }
+    if remote {
+        if req.headers().contains_key("tailscale-funnel-request") || auth::host().as_deref() != Some(host) {
+            return denied();
+        }
+        if path.starts_with("/api/devices/") || path.starts_with("/api/remote/") || (path == "/api/remote" && write) {
+            return denied();
+        }
+        let public = path == "/api/login" || path == "/api/remote" || !path.starts_with("/api/");
+        if !public {
+            let credential = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+            let Some(session) = auth::authenticate(credential, host) else {
+                return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "login required", "login": true }))).into_response();
+            };
+            req.extensions_mut().insert(session);
+        }
+    } else if !is_local(&req) || path == "/api/login" {
+        return denied();
+    }
+    let mut response = next.run(req).await;
+    if path.starts_with("/api/") {
+        response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
 /// An agent's request, checked against its allowlist after routing (the route pattern, so encodings and `..` cannot
@@ -2332,41 +2449,79 @@ fn login_allowed(ip: std::net::IpAddr) -> bool {
     true
 }
 
-async fn login(connect: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>, Json(body): Json<Password>) -> Response {
-    let ip = connect.map(|c| c.0.0.ip()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-    if !login_allowed(ip) {
-        return ApiError(StatusCode::TOO_MANY_REQUESTS, "too many attempts; wait a minute".into()).into_response();
+async fn login(headers: axum::http::HeaderMap, _: axum::Extension<Remote>, Json(body): Json<Password>) -> Response {
+    if !login_allowed(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)) {
+        return ApiError(StatusCode::TOO_MANY_REQUESTS, "too many attempts, wait a minute".into()).into_response();
     }
-    match auth::login(&body.password) {
-        Some(token) => ([(header::SET_COOKIE, format!("forge_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"))], Json(json!({ "ok": true }))).into_response(),
-        None => {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            ApiError(StatusCode::UNAUTHORIZED, "wrong password".into()).into_response()
-        }
+    let label = headers.get("tailscale-user-login").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    match tokio::task::spawn_blocking(move || auth::login(&body.password, &label, &host)).await {
+        Ok(Some(token)) => Json(json!({"token":token})).into_response(),
+        _ => ApiError(StatusCode::UNAUTHORIZED, "wrong password".into()).into_response(),
     }
 }
 
 async fn remote_status(req: axum::extract::Request) -> ApiResult {
-    Ok(Json(json!({ "enabled": auth::enabled(), "local": is_local(&req) })))
+    if !is_local(&req) {
+        return Ok(Json(json!({"enabled":auth::enabled(),"local":false})));
+    }
+    let mut value = auth::status();
+    value["available"] = json!(req.extensions().get::<PhonePort>().is_some());
+    Ok(Json(value))
 }
 
 async fn set_remote(req: axum::extract::Request) -> ApiResult {
     if !is_local(&req) {
-        return Err(ApiError(StatusCode::FORBIDDEN, "change remote access from this machine only".into()));
+        return Err(agent_refused("change remote access from this machine only"));
     }
-    let bytes = axum::body::to_bytes(req.into_body(), 64 * 1024).await.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
-    let body: Value = serde_json::from_slice(&bytes).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
-    match body["password"].as_str() {
-        Some(p) => auth::set_password(p)?,
-        None => auth::disable()?,
+    let bytes = axum::body::to_bytes(req.into_body(), 4096).await.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid password".into()))?;
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    match (body.get("password"), body.get("disable")) {
+        (Some(Value::String(p)), None) => {
+            let password = p.clone();
+            tokio::task::spawn_blocking(move || auth::set_password(&password))
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "could not store password".into()))??;
+        }
+        (None, Some(Value::Bool(true))) => auth::disable()?,
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "provide a password or explicitly disable remote access".into())),
     }
-    Ok(Json(json!({ "enabled": auth::enabled() })))
+    Ok(Json(auth::status()))
+}
+
+async fn setup_remote(req: axum::extract::Request) -> ApiResult {
+    if !is_local(&req) {
+        return Err(agent_refused("set up Tailscale locally"));
+    }
+    let port = req
+        .extensions()
+        .get::<PhonePort>()
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Use port 4545 for Forge and leave 4547 free for remote access.".into()))?
+        .0;
+    if crate::runtime::test_runtime() && port != 4547 {
+        auth::test_proxy()?;
+    } else {
+        auth::setup().await?;
+    }
+    Ok(Json(auth::status()))
+}
+
+async fn remove_device(UrlPath(id): UrlPath<String>, req: axum::extract::Request) -> ApiResult {
+    if !is_local(&req) {
+        return Err(agent_refused("remove devices locally"));
+    }
+    auth::remove(&id)?;
+    Ok(Json(auth::status()))
 }
 
 fn router(jobs: SharedJobs) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/login", post(login))
+        .route("/api/remote/setup", post(setup_remote))
+        .route("/api/devices/{id}", axum::routing::delete(remove_device))
+        .route("/api/push", get(push::get).put(push::put))
+        .route("/api/events",get(push::events))
         .route("/api/remote", get(remote_status).put(set_remote))
         .route("/api/tracker", get(get_tracker).put(put_tracker))
         .route("/api/settings", get(get_settings).put(put_settings))
@@ -2486,12 +2641,24 @@ async fn main() -> anyhow::Result<()> {
     }
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let port: u16 = flag("--port").and_then(|p| p.parse().ok()).unwrap_or(4545);
-    let host = flag("--host").unwrap_or_else(|| "127.0.0.1".into());
+    if flag("--host").is_some() {
+        eprintln!("--host has retired. Use App settings → Remote access for Tailscale. Listening locally only.");
+    }
+    if port == 4547 {
+        anyhow::bail!("port 4547 is reserved for remote access")
+    }
+    let host = String::from("127.0.0.1");
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => anyhow::bail!("port {port} is already in use: is the forge app already running? Open http://{host}:{port} or pass --port"),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            anyhow::bail!("port {port} is already in use: is the forge app already running? Open http://{host}:{port} or pass --port")
+        }
         Err(e) => return Err(e.into()),
     };
+    let app_dir = store::forge_home().join("app");
+    std::fs::create_dir_all(&app_dir)?;
+    let engine_lock = std::fs::OpenOptions::new().create(true).append(true).open(app_dir.join("engine.lock"))?;
+    engine_lock.try_lock().map_err(|e| anyhow::anyhow!("Cannot lock the Forge data folder. Use a separate FORGE_HOME for another engine. {e}"))?;
     println!("forge app: http://{host}:{port}");
     // Every fence leaves out the port this app really listens on (sandbox::forge_ports), also in child processes.
     unsafe { std::env::set_var("FORGE_APP_PORT", port.to_string()) };
@@ -2514,6 +2681,27 @@ async fn main() -> anyhow::Result<()> {
     let _ = *release::STARTED;
     team::spawn_loop(jobs.clone());
     orchestrator::spawn_loop(jobs.clone());
-    axum::serve(listener, router(jobs).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    push::start(jobs.clone());
+    let mut local = router(jobs.clone());
+    let phone = if runtime::test_runtime() {
+        flag("--test-phone-port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p > 1024 && *p != 4547 && *p != 4545)
+    } else {
+        (port == 4545).then_some(4547)
+    };
+    if let Some(port) = phone {
+        match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => {
+                local = local.layer(axum::Extension(PhonePort(port)));
+                let remote = router(jobs).layer(axum::Extension(Remote));
+                tokio::spawn(async move {
+                    if let Err(e) = axum::serve(listener, remote.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
+                        eprintln!("Remote listener stopped: {e}");
+                    }
+                });
+            }
+            Err(e) => eprintln!("Remote access unavailable on port {port}: {e}"),
+        }
+    }
+    axum::serve(listener, local.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

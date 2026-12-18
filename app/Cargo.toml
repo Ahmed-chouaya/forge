@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+argon2 = "0.5"
+futures-util = "0.3"
+rustix = { version = "1", features = ["fs"] }
 axum = "0.8"
 tower = { version = "0.5", features = ["util"] }
 mime_guess = "2"
