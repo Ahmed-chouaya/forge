@@ -97,8 +97,8 @@ export function Release({ repo, reload }: RepoProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState<{ index: number | null; d: Deploy; error: string | null } | null>(null)
-  const [shipTo, setShipTo] = useState<string | null>(null)
-  const [rollTo, setRollTo] = useState<string | null>(null)
+  const [shipping, setShipTo] = useState<{ line: Deploy; newest: ShipState["newest"] } | null>(null)
+  const [rolling, setRollTo] = useState<DeployState | null>(null)
   if (!s) return state.error ? <ErrorNote error={state.error} /> : <EmptyState>Loading the ship policy…</EmptyState>
 
   const base = baseDraft ?? s.policy.base
@@ -160,7 +160,7 @@ export function Release({ repo, reload }: RepoProps) {
   }
   const deploys = s.policy.deploys ?? []
   const stateOf = (d: Deploy) => s.deploys.find((x) => x.name === d.name && x.branch === d.branch)
-  const deployAct = (name: string, action: string, sha?: string | null) => act(() => post(`/api/repos/${repo.id}/ship/deploy`, { name, action, sha }))
+  const deployAct = ({ name, branch }: Deploy | DeployState, action: string, sha?: string | null) => act(() => post(`/api/repos/${repo.id}/ship/deploy`, { name, branch, action, sha }))
   const saveDeploys = async (next: Deploy[]) => {
     try {
       await put(`/api/repos/${repo.id}/ship`, { policy: policyNow({ deploys: next }) })
@@ -173,9 +173,7 @@ export function Release({ repo, reload }: RepoProps) {
   }
   const notices = deploys.map((d) => ({ d, st: stateOf(d) })).filter((x) => x.st?.notice)
   const litRoll = !s.held && !s.waiting.github ? notices.find((x) => x.st?.offer)?.d.name : undefined
-  const shipping = deploys.find((d) => d.name === shipTo)
-  const rolling = deploys.find((d) => d.name === rollTo)
-  const rollingState = rolling && stateOf(rolling)
+  const rollbackChanged = rolling && !s.deploys.some((x) => x.name === rolling.name && x.branch === rolling.branch && x.offer === rolling.offer && x.notice === rolling.notice)
   const live = s.prs.filter((p) => p.state === "open" || p.state === "merged_on_github")
   const interrupted = (at: number, status: string) => status === "started" && at < s.started
 
@@ -200,8 +198,8 @@ export function Release({ repo, reload }: RepoProps) {
           tone="danger"
           action={
             <div className="flex flex-wrap gap-2">
-              {st?.offer && <Button variant={litRoll === d.name ? "primary" : "secondary"} disabled={busy || Boolean(st.want)} onClick={() => setRollTo(d.name)}>Roll back to {short(st.offer)}</Button>}
-              <Button variant="ghost" disabled={busy} onClick={() => void deployAct(d.name, "dismiss")}>Dismiss</Button>
+              {st?.offer && <Button variant={litRoll === d.name ? "primary" : "secondary"} disabled={busy || Boolean(st.want)} onClick={() => { setError(null); setRollTo(st) }}>Roll back to {short(st.offer)}</Button>}
+              <Button variant="ghost" disabled={busy} onClick={() => void deployAct(d, "dismiss")}>Dismiss</Button>
             </div>
           }
         >
@@ -249,8 +247,8 @@ export function Release({ repo, reload }: RepoProps) {
                   meta={`${rule} · ${deployState(st, d)}`}
                   actions={
                     <div className="flex flex-wrap gap-2">
-                      {!onBase && <Button size="sm" variant="secondary" disabled={busy || Boolean(st?.want)} onClick={() => setShipTo(d.name)}>Ship to {d.name}</Button>}
-                      {st?.offer && <Button size="sm" variant="ghost" disabled={busy || Boolean(st.want)} onClick={() => setRollTo(d.name)}>Roll back to {short(st.offer)}</Button>}
+                      {!onBase && <Button size="sm" variant="secondary" disabled={busy || Boolean(st?.want)} onClick={() => { setError(null); setShipTo({ line: d, newest: s.newest }) }}>Ship to {d.name}</Button>}
+                      {st?.offer && <Button size="sm" variant="ghost" disabled={busy || Boolean(st.want)} onClick={() => { setError(null); setRollTo(st) }}>Roll back to {short(st.offer)}</Button>}
                       <Button size="sm" variant="ghost" onClick={() => setEditing({ index: i, d, error: null })}>Edit</Button>
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(() => put(`/api/repos/${repo.id}/ship`, { policy: policyNow({ deploys: deploys.filter((_, j) => j !== i) }) }))}>Remove</Button>
                     </div>
@@ -346,10 +344,11 @@ export function Release({ repo, reload }: RepoProps) {
         })()}
       </Dialog>
 
-      <Dialog open={Boolean(shipping)} onClose={() => setShipTo(null)} title={`Ship to ${shipping?.name ?? ""}`}>
+      <Dialog open={Boolean(shipping)} onClose={() => setShipTo(null)} title={`Ship to ${shipping?.line.name ?? ""}`}>
         {shipping && (() => {
-          const st = stateOf(shipping)
-          const n = s.newest
+          const { line, newest: n } = shipping
+          const st = stateOf(line)
+          const changed = n?.sha !== s.newest?.sha || !deploys.some((d) => d.name === line.name && d.branch === line.branch)
           if (!n || n.sha === st?.source) {
             return (
               <>
@@ -361,21 +360,23 @@ export function Release({ repo, reload }: RepoProps) {
           return (
             <>
               <p>{n.task ? `${short(n.sha)} · ${n.task.id} ${n.task.title}` : short(n.sha)}</p>
-              {n.sha === st?.failed && <p className="text-danger">this commit failed on {shipping.name}</p>}
+              {n.sha === st?.failed && <p className="text-danger">this commit failed on {line.name}</p>}
+              <ErrorNote error={changed ? "The deployment changed. Close this dialog and check the new target." : error} />
               <div className="flex flex-wrap justify-end gap-2">
                 <Button variant="ghost" onClick={() => setShipTo(null)}>Close</Button>
-                <Button disabled={busy} onClick={() => void deployAct(shipping.name, "ship", n.sha).then((ok) => ok && setShipTo(null))}>Ship to {shipping.name}</Button>
+                <Button disabled={busy || changed} onClick={() => void deployAct(line, "ship", n.sha).then((ok) => ok && setShipTo(null))}>Ship to {line.name}</Button>
               </div>
             </>
           )
         })()}
       </Dialog>
 
-      <Dialog open={Boolean(rolling && rollingState?.offer)} onClose={() => setRollTo(null)} title={`Roll back ${rolling?.name ?? ""} to ${short(rollingState?.offer ?? null)}?`}>
-        {rollingState?.notice && <p>{rollingState.notice}</p>}
+      <Dialog open={Boolean(rolling?.offer)} onClose={() => setRollTo(null)} title={`Roll back ${rolling?.name ?? ""} to ${short(rolling?.offer ?? null)}?`}>
+        {rolling && <p>{rolling.notice ?? rolling.offerWarning}</p>}
+        <ErrorNote error={rollbackChanged ? "The rollback changed. Close this dialog and check the new offer." : error} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={() => setRollTo(null)}>Close</Button>
-          <Button disabled={busy} onClick={() => rolling && void deployAct(rolling.name, "rollback", rollingState?.offer).then((ok) => ok && setRollTo(null))}>Roll back to {short(rollingState?.offer ?? null)}</Button>
+          <Button disabled={busy || Boolean(rollbackChanged)} onClick={() => rolling && void deployAct(rolling, "rollback", rolling?.offer).then((ok) => ok && setRollTo(null))}>Roll back to {short(rolling?.offer ?? null)}</Button>
         </div>
       </Dialog>
 

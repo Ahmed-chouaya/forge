@@ -101,10 +101,16 @@ test('landed work deploys to staging, ships to production on the press, and a fa
     await expect(screen.getByText(new RegExp(`^when you press · good: ${short(t1)}`))).toBeVisible({ timeout: 90_000 });
 
     // CUJ 3: T2 lands and is shipped; production fails twice; forge rolls back to T1's files with a new commit.
+    // A poll while a confirmation is open must never substitute a new commit.
+    await screen.getByRole('button', { name: 'Ship to production' }).click();
+    await expect(screen.getByRole('dialog').getByText('Nothing new to ship')).toBeVisible();
     await setTeam(true);
     const two = await poll(board, (x) => task(x, 'T2')?.status === 'done', 90);
     expect(task(two, 'T2')?.status, JSON.stringify(two?.tasks)).toBe('done');
     const t2 = onGithub('main');
+    await expect(screen.getByText(`staging: ${short(t2)}`, { exact: true })).toBeVisible({ timeout: 40_000 });
+    await expect(screen.getByRole('dialog').getByText('Nothing new to ship')).toBeVisible();
+    await screen.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).last().click();
     await setTeam(false);
     await app.open(`/#/r/${id}/release`);
     await screen.getByRole('button', { name: 'Ship to production' }).click();
@@ -131,6 +137,7 @@ test('landed work deploys to staging, ships to production on the press, and a fa
       await expect(screen.getByText('staging → staging')).toBeVisible();
       const wide = await browser.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
       expect(wide ? `release scrolls sideways at ${width}` : 'fits').toBe('fits');
+      await screen.getByText(rolled).scrollIntoView();
       keep(await app.screenshot(`deploys-${width}`), `deploys-${width}.png`);
       await screen.getByText('staging → staging').scrollIntoView();
       keep(await app.screenshot(`deploys-rows-${width}`), `deploys-rows-${width}.png`);

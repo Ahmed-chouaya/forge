@@ -560,7 +560,7 @@ mod file_tests {
         let Some(fx) = release::fixture::new() else { return };
         fx.main();
         let l1 = fx.landed("one.txt");
-        let body = json!({ "name": "x", "action": "dismiss" });
+        let body = json!({ "name": "x", "branch": "x", "action": "dismiss" });
         assert_eq!(tools::call_api(&fx.jobs, chief(), "POST", "/api/repos/0/ship/deploy", Some(&body)).await.0, 403);
         let (status, out) = tools::call_api(&fx.jobs, None, "POST", "/api/repos/0/ship/deploy", Some(&body)).await;
         assert_eq!((status, out["error"].as_str().unwrap_or("")), (400, "there is no deploy line named x"));
@@ -993,6 +993,7 @@ async fn accept_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(body
 #[derive(Deserialize)]
 struct ShipDeploy {
     name: String,
+    branch: String,
     action: String,
     #[serde(default)]
     sha: Option<String>,
@@ -1002,7 +1003,7 @@ async fn deploy_ship(caller: AgentCaller, UrlPath(id): UrlPath<usize>, Json(b): 
     ship_owner_only(&caller)?;
     let r = root_str(&repo(id)?);
     Ok(Json(blocking(move || {
-        release::deploy_action(&r, &b.name, &b.action, b.sha)?;
+        release::deploy_action(&r, &b.name, &b.branch, &b.action, b.sha)?;
         ship_state(&r)
     })
     .await?))

@@ -2160,6 +2160,7 @@ pub struct DeployState {
     pub want: Option<Want>,
     pub notice: Option<String>,
     pub offer: Option<String>,
+    pub offer_warning: Option<String>,
     pub replace: Option<String>,
 }
 
@@ -2394,6 +2395,13 @@ fn guard(repo: &str, e: &Deploy, want: &Want) -> std::result::Result<(), String>
         return Err(refuse);
     }
     want_allowed(&f, repo, want).map_err(|x| format!("{x:#}"))?;
+    if want.by == "forge" && want.kind == "rollback" {
+        let source = state_of(&f, e).and_then(|x| x.source.as_deref()).ok_or("missing rollback source")?;
+        let files = ask_undo(repo, &f, &want.sha, source)?;
+        if !files.is_empty() {
+            return Err(format!("rolling back to {} would undo {} on the ask list", short(&want.sha), files.join(", ")));
+        }
+    }
     if !rev(repo, &github_ref(&f.policy.base)).is_some_and(|fo| is_ancestor(repo, &want.sha, &fo)) {
         return Err(format!("forge deploys only commits it landed on {}: {} is not there", f.policy.base, short(&want.sha)));
     }
@@ -2460,6 +2468,13 @@ fn deploy(repo: &str, g: &Github, slug: &str, e: &Deploy, want: &Want, st: &Depl
             c
         }
     };
+    // The followed ref may belong to a previous origin if the latest fetch failed.
+    match remote_branch(repo, g, slug, &f.policy.base) {
+        Ok(Some(base)) if rev(repo, &base).is_none() => return Passing(format!("waiting for the next fetch of {}", f.policy.base)),
+        Ok(Some(base)) if is_ancestor(repo, src, &base) => {}
+        Ok(_) => return lasting(format!("could not confirm {} on {slug}'s {}", short(src), f.policy.base)),
+        Err(err) => return Passing(format!("{err:#}")),
+    }
     if let Err(why) = guard(repo, e, want) {
         return lasting(why);
     }
@@ -2558,15 +2573,19 @@ fn carry_out(repo: &str, g: &Github, slug: &str, e: &Deploy) -> Result<bool> {
         let now = now_secs();
         match outcome {
             Outcome::Done { pushed } => {
+                // A settings change can cancel or replace a request after its push has already succeeded.
+                if x.want.as_ref() == Some(&want) {
+                    x.want = None;
+                }
                 if want.by == "owner" {
                     x.notice = None;
                 } else if want.kind == "rollback" && x.notice.is_none() {
                     x.notice = Some(format!("{} was rolled back to {} after {} failed health checks of {}", e.name, short(&want.sha), x.fails, short(x.failed.as_deref().unwrap_or("?"))));
                 }
-                *x = DeployState { pushed: Some(pushed), source: Some(want.sha.clone()), kind: want.kind.clone(), since: now, checked: now, phase: "waiting".into(), name: x.name.clone(), branch: x.branch.clone(), good: x.good.take(), failed: x.failed.take(), notice: x.notice.take(), ..Default::default() };
-                false
+                *x = DeployState { pushed: Some(pushed), source: Some(want.sha.clone()), kind: want.kind.clone(), since: now, checked: now, phase: "waiting".into(), name: x.name.clone(), branch: x.branch.clone(), good: x.good.take(), failed: x.failed.take(), notice: x.notice.take(), want: x.want.take(), ..Default::default() };
+                x.want.is_some() || s.policy.level == "local"
             }
-            _ if x.want.as_ref() != Some(&want) => false,
+            _ if x.want.as_ref() != Some(&want) => x.want.is_some(),
             Outcome::Passing(_) => {
                 x.want.as_mut().unwrap().tries += 1;
                 true
@@ -2790,20 +2809,24 @@ pub fn deploys(repo: &str, g: &Github) -> Result<()> {
 }
 
 /// The owner's Ship to, Roll back and Dismiss (Technical Plan §4): checks and records in one write, never pushes.
-pub fn deploy_action(repo: &str, name: &str, action: &str, sha: Option<String>) -> Result<()> {
+pub fn deploy_action(repo: &str, name: &str, branch: &str, action: &str, sha: Option<String>) -> Result<()> {
     if !["ship", "rollback", "dismiss"].contains(&action) {
         bail!("unknown action {action}: use ship, rollback or dismiss");
     }
     with_ship(repo, |f| -> Result<()> {
         let e = f.policy.deploys.iter().find(|d| d.name == name).cloned().ok_or_else(|| anyhow!("there is no deploy line named {name}"))?;
+        if e.branch != branch {
+            bail!("the branch for {name} changed: look again");
+        }
         let i = f.deploys.iter().position(|s| s.name == e.name && s.branch == e.branch).unwrap_or_else(|| {
             f.deploys.push(DeployState { name: e.name.clone(), branch: e.branch.clone(), ..Default::default() });
             f.deploys.len() - 1
         });
         if action == "dismiss" {
             let x = &mut f.deploys[i];
-            if x.notice.take().is_none() {
-                bail!("there is no notice on {name}");
+            let notice = x.notice.take().ok_or_else(|| anyhow!("there is no notice on {name}"))?;
+            if x.offer.is_some() {
+                x.offer_warning = Some(notice);
             }
             x.replace = None;
             return Ok(());
@@ -2836,6 +2859,7 @@ pub fn deploy_action(repo: &str, name: &str, action: &str, sha: Option<String>) 
         let x = &mut f.deploys[i];
         if action == "ship" {
             x.offer = None;
+            x.offer_warning = None;
         }
         (x.want, x.notice) = (Some(want), None);
         Ok(())
@@ -4386,7 +4410,9 @@ mod c3 {
     }
 
     fn act(fx: &Fx, name: &str, action: &str, sha: Option<&str>) -> Result<()> {
-        deploy_action(&fx.repo, name, action, sha.map(String::from))
+        let policy = load(&fx.repo)?.policy;
+        let branch = policy.deploys.iter().find(|d| d.name == name).map_or("", |d| &d.branch);
+        deploy_action(&fx.repo, name, branch, action, sha.map(String::from))
     }
 
     fn err(r: Result<()>) -> String {
@@ -4638,6 +4664,7 @@ mod c3 {
         assert_eq!(err(act(&fx, "production", "rollback", Some(&l2))), format!("there is no rollback to {} on offer for production: look again", short(&l2)));
         act(&fx, "production", "dismiss", None).unwrap();
         assert_eq!(st(&fx, "production").offer.as_deref(), Some(l1.as_str()), "the offer survives Dismiss");
+        assert!(st(&fx, "production").offer_warning.unwrap().contains("migrations/0001.sql"));
         act(&fx, "production", "rollback", Some(&l1)).unwrap();
         pass(&fx);
         let head = fx.on_github("production").unwrap();
@@ -5004,14 +5031,14 @@ mod c3 {
         watching(&fx, "production", &l2, Some(&l1), "deploy");
         edit_st(&fx, "production", |x| (x.notice, x.fails) = (Some("old".into()), 0));
         let repo = fx.repo.clone();
-        BETWEEN_READ_AND_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || deploy_action(&repo, "production", "dismiss", None).unwrap())));
+        BETWEEN_READ_AND_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || deploy_action(&repo, "production", "production", "dismiss", None).unwrap())));
         pass(&fx);
         let s = st(&fx, "production");
         assert!(s.notice.is_none() && s.fails == 1, "{s:?}");
         // An owner's want written before the alert's write: phase alert, failed and the step, no forge want or notice.
         watching(&fx, "production", &l2, Some(&l1), "deploy");
         let (repo, l3c) = (fx.repo.clone(), l3.clone());
-        BETWEEN_READ_AND_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || deploy_action(&repo, "production", "ship", Some(l3c)).unwrap())));
+        BETWEEN_READ_AND_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || deploy_action(&repo, "production", "production", "ship", Some(l3c)).unwrap())));
         let alerts = steps(&fx, "alert").len();
         pass(&fx);
         let s = st(&fx, "production");
@@ -5021,10 +5048,104 @@ mod c3 {
         set_lines(&fx, vec![lines[0].clone()]).unwrap();
         let staging_before = fx.on_github("staging");
         let (repo, l3c) = (fx.repo.clone(), l3.clone());
-        BETWEEN_READ_AND_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || deploy_action(&repo, "staging", "ship", Some(l3c)).unwrap())));
+        BETWEEN_READ_AND_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || deploy_action(&repo, "staging", "staging", "ship", Some(l3c)).unwrap())));
         pass(&fx);
         assert_eq!(st(&fx, "staging").want.map(|w| w.by), Some("owner".into()));
         assert_eq!(fx.on_github("staging"), staging_before);
+    }
+
+    #[test]
+    fn a_queued_deploy_cannot_export_history_to_a_changed_origin() {
+        let Some(fx) = fixture::new() else { return };
+        fx.main();
+        set_lines(&fx, vec![line("prod", "prod", "https://example.invalid", false)]).unwrap();
+        let sha = fx.landed("one.txt");
+        assert!(deploy_action(&fx.repo, "prod", "old", "ship", Some(sha.clone())).is_err());
+        act(&fx, "prod", "ship", Some(&sha)).unwrap();
+        let other = fx.github.join("owner/other.git");
+        git_in(fx.root(), &["init", "--bare", other.to_str().unwrap()]);
+        git_in(fx.root(), &["remote", "set-url", "origin", "https://github.com/owner/other.git"]);
+        assert!(follow(&fx.repo, &fx.g()).is_err());
+        GIT_CALLS.lock().unwrap().clear();
+        pass(&fx);
+        assert!(pushes().is_empty());
+        assert!(crate::store::git(&other, &["rev-parse", "--verify", "refs/heads/prod"]).is_none());
+    }
+
+    #[test]
+    fn a_rollback_retry_checks_the_current_ask_list() {
+        let Some(fx) = fixture::new() else { return };
+        fx.main();
+        let host = fx.host();
+        host.set("prod", "prod", 500, true, "");
+        set_lines(&fx, vec![line("prod", "prod", &host.url("prod"), false)]).unwrap();
+        let good = fx.landed("one.txt");
+        let bad = fx.landed("change.sql");
+        bare(&fx, &["update-ref", "refs/heads/prod", &bad]);
+        watching(&fx, "prod", &bad, Some(&good), "deploy");
+        fx.gh(&["fail-protection", SLUG, "on"]);
+        pass(&fx);
+        assert_eq!(st(&fx, "prod").want.unwrap().tries, 1);
+        fx.gh(&["fail-protection", SLUG, "off"]);
+        let mut policy = load(&fx.repo).unwrap().policy;
+        policy.ask.push("change.sql".into());
+        set_policy(&fx.repo, policy, None).unwrap();
+        pass(&fx);
+        assert_eq!(fx.on_github("prod"), Some(bad));
+        let state = st(&fx, "prod");
+        assert_eq!(state.offer, Some(good));
+        assert!(state.notice.unwrap().contains("change.sql"));
+    }
+
+    #[test]
+    fn a_deploy_waits_for_a_new_remote_base_and_tracks_the_push_after_a_policy_change() {
+        let Some(fx) = fixture::new() else { return };
+        fx.main();
+        let host = fx.host();
+        host.set("prod", "prod", 200, true, "");
+        set_lines(&fx, vec![line("prod", "prod", &host.url("prod"), true)]).unwrap();
+        let sha = fx.landed("one.txt");
+        fx.github_commit(&[("two.txt", "two")]);
+        pass(&fx);
+        assert!(fx.on_github("prod").is_none());
+        assert_eq!(st(&fx, "prod").want.unwrap().tries, 1);
+        follow(&fx.repo, &fx.g()).unwrap();
+        let repo = fx.repo.clone();
+        BETWEEN_READ_AND_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || {
+            let mut p = load(&repo).unwrap().policy;
+            p.deploys[0].auto = false;
+            set_policy(&repo, p, None).unwrap();
+        })));
+        pass(&fx);
+        assert_eq!(fx.on_github("prod"), Some(sha.clone()));
+        let state = st(&fx, "prod");
+        assert_eq!(state.source, Some(sha));
+        assert!(state.want.is_none());
+        assert_eq!(state.phase, "watching");
+    }
+
+    #[test]
+    fn a_finished_deploy_preserves_a_newer_owner_request() {
+        let Some(fx) = fixture::new() else { return };
+        fx.main();
+        let host = fx.host();
+        set_lines(&fx, vec![line("prod", "prod", &host.url("prod"), true)]).unwrap();
+        let one = fx.landed("one.txt");
+        let two = fx.landed("two.txt");
+        edit_st(&fx, "prod", |x| x.want = Some(Want { sha: one.clone(), kind: "deploy".into(), by: "forge".into(), tries: 0 }));
+        let (repo, next) = (fx.repo.clone(), two.clone());
+        BETWEEN_READ_AND_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || {
+            let mut p = load(&repo).unwrap().policy;
+            p.deploys[0].auto = false;
+            set_policy(&repo, p, None).unwrap();
+            deploy_action(&repo, "prod", "prod", "ship", Some(next)).unwrap();
+        })));
+        pass(&fx);
+        assert_eq!(fx.on_github("prod"), Some(one));
+        let state = st(&fx, "prod");
+        assert_eq!(state.want.unwrap().sha, two);
+        assert_eq!(state.source, fx.on_github("prod"));
+        assert_eq!(state.phase, "waiting");
     }
 
     /// The security review's findings (C3), one check each.
