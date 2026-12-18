@@ -434,9 +434,11 @@ fn gh(g: &Github, args: &[&str], stdin: Option<&str>) -> Result<String> {
         c.env("FORGE_TEST_GITHUB", root);
     }
     let mut child = c.spawn().map_err(|e| anyhow!("could not run gh ({}): {e}", g.gh.display()))?;
-    if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
-        input.write_all(text.as_bytes())?;
-    }
+    // A large body must not block the timeout. If gh exits early its refusal explains the broken pipe.
+    let writer = stdin.zip(child.stdin.take()).map(|(text, mut input)| {
+        let body = text.to_owned();
+        std::thread::spawn(move || input.write_all(body.as_bytes()))
+    });
     // Output is read on threads so a large answer never blocks gh while forge waits for it to exit.
     let (mut so, mut se) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let out_t = std::thread::spawn(move || {
@@ -464,6 +466,9 @@ fn gh(g: &Github, args: &[&str], stdin: Option<&str>) -> Result<String> {
     let (out, err) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
     if !status.success() {
         bail!("gh {}: {}", args.iter().take(2).copied().collect::<Vec<_>>().join(" "), err.trim());
+    }
+    if let Some(writer) = writer {
+        writer.join().map_err(|_| anyhow!("could not write the pull request description"))??;
     }
     Ok(out.trim().to_string())
 }
@@ -3181,6 +3186,16 @@ mod tests {
                 assert!(!a.starts_with('+') || a.contains(":refs/forge/github-fetched/"), "{args:?}");
             }
         }
+    }
+
+    #[test]
+    fn early_gh_exit_reports_the_refusal_and_never_accepts_a_short_write() {
+        let g = Github { gh: "/bin/sh".into(), root: None, poll_secs: 0 };
+        let body = "x".repeat(2 * 1024 * 1024);
+        let failed = gh(&g, &["-c", "echo 'HTTP 502' >&2; exit 1"], Some(&body)).unwrap_err();
+        assert!(failed.to_string().ends_with(": HTTP 502"), "{failed}");
+        assert!(gh(&g, &["-c", "exit 0"], Some(&body)).is_err());
+        assert_eq!(gh(&g, &["-c", "wc -c"], Some(&body)).unwrap(), body.len().to_string());
     }
 
     #[test]
