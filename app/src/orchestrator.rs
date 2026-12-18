@@ -516,9 +516,9 @@ fn state_line() -> String {
 /// its turns is an owner turn, even one the owner's message starts. A routine message (the daily briefing) starts
 /// fresh, so one briefing costs one bounded turn, not a session that grows every day.
 fn turn_kind(t: &Thread) -> (bool, Option<String>) {
-    let runtime = crate::runtime::split(&crate::runtime::resolve(&t.model)).0.to_string();
+    let model = crate::runtime::resolve(&t.model);
     let routine = t.unanswered().last().is_some_and(|m| m.by == "routine");
-    (t.due() && t.id != BRIEFING, t.session.clone().filter(|_| t.runtime == runtime && !routine))
+    (t.due() && t.id != BRIEFING, t.session.clone().filter(|_| crate::runtime::can_resume(&model, &t.runtime) && !routine))
 }
 
 fn start_reply(jobs: &SharedJobs, t: &mut Thread) {

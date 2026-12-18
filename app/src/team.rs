@@ -1031,10 +1031,10 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
     let previous = t.worker_job.as_deref().and_then(|j| jobs.job(j));
     // Keep the previous attempt's worktree; continue its session only on the same runtime (a Claude Code run cannot open an OpenCode session, or the reverse).
     let workspace = previous.as_ref().filter(|p| p.worktree.as_deref().is_some_and(|w| Path::new(w).is_dir()));
-    let runtime = crate::runtime::split(&crate::runtime::resolve(&team.model("worker"))).0.to_string();
+    let runtime_model = crate::runtime::resolve(&team.model("worker"));
     // A run that failed before doing anything still has a session id, but nothing to resume.
     let did_work = |p: &Job| p.steps > 0 || !p.messages.is_empty();
-    let resume = workspace.filter(|p| !t.fresh_session && p.session_id.is_some() && did_work(p) && (if p.runtime.is_empty() { "claude" } else { p.runtime.as_str() }) == runtime);
+    let resume = workspace.filter(|p| !t.fresh_session && p.session_id.is_some() && did_work(p) && crate::runtime::can_resume(&runtime_model, &p.runtime));
     let plumbing = t.kind == "plumbing";
     let text = if plumbing { crate::plumbing::fix_prompt(&format!("Task {}: {}\n\n{}", t.id, t.title, t.description), &owner_dev(&team.repo)) } else { task_text(team, &t) };
     let (prompt_fn, title): (Box<dyn FnOnce(&crate::jobs::Workspace) -> String + Send>, String) = match (resume, &t.feedback) {
@@ -1108,8 +1108,8 @@ fn start_verifier(jobs: &SharedJobs, team: &mut Team, tid: &str) {
         team.event(format!("{tid}: its worktree was gone before verification; it starts again on a fresh branch"), None);
         return;
     }
-    let verifier_runtime = crate::runtime::split(&crate::runtime::resolve(&team.model("verifier"))).0.to_string();
-    let unfinished = t.verify_resume.as_deref().and_then(|j| jobs.job(j)).filter(|j| j.session_id.is_some() && (if j.runtime.is_empty() { "claude" } else { j.runtime.as_str() }) == verifier_runtime);
+    let runtime_model = crate::runtime::resolve(&team.model("verifier"));
+    let unfinished = t.verify_resume.as_deref().and_then(|j| jobs.job(j)).filter(|j| j.session_id.is_some() && crate::runtime::can_resume(&runtime_model, &j.runtime));
     let (prompt, resume) = match &unfinished {
         Some(j) => ("You stopped without a verdict. From what you already checked, list the problems (what is wrong and how to fix it), then end with a final line that is exactly `VERDICT: PASS` or `VERDICT: FAIL`.".to_string(), j.session_id.clone()),
         // A setup fix gets the fixed review checklist instead of the task prompt.
@@ -1353,7 +1353,7 @@ fn finished(job: &Option<Job>) -> bool {
 /// One step of the loop for one team: read finished jobs, decide, start what fits in the free slots.
 /// The runtime refused to resume the session (it never existed, or belongs to another runtime): a forge problem, not the model's.
 fn session_lost(job: &Job) -> bool {
-    job.status == Status::Failed && job.lines.iter().rev().take(8).any(|l| l.contains("No conversation found") || l.contains("--resume requires") || l.to_lowercase().contains("session not found"))
+    job.runtime != "opencode" && job.status == Status::Failed && job.lines.iter().rev().take(8).any(|l| l.contains("No conversation found") || l.contains("--resume requires") || l.to_lowercase().contains("session not found"))
 }
 
 /// The ref a worker's branch is compared with: in an own clone, the main repository's branch as last fetched
@@ -2512,9 +2512,9 @@ fn start_review_run(jobs: &SharedJobs, team: &mut Team, tid: &str, which: Option
     };
     let Some(run) = (match which { Some(i) => round.sparks.get(i).cloned(), None => round.judge.clone() }) else { return };
     let model = team.model("reviewer");
-    let runtime = crate::runtime::split(&crate::runtime::resolve(&model)).0.to_string();
+    let runtime_model = crate::runtime::resolve(&model);
     let prev = run.resume.as_deref().and_then(|j| jobs.job(j));
-    let resume = prev.filter(|p| (if p.runtime.is_empty() { "claude" } else { p.runtime.as_str() }) == runtime).and_then(|p| p.session_id.clone());
+    let resume = prev.filter(|p| crate::runtime::can_resume(&runtime_model, &p.runtime)).and_then(|p| p.session_id.clone());
     let dir = worker.worktree.clone().unwrap_or_default();
     let base = base_ref(&worker);
     let earlier = t.verdicts.iter().rev().find(|v| v.by == "sparks" && !v.pass).map(|v| v.notes.clone());
@@ -3397,7 +3397,9 @@ mod tests {
         assert_eq!(parse_verdict("looks good"), None);
         assert_eq!(parse_verdict("Straße ok\n**VERDICT: SETUP today, check:mobile-test home**\n"), Some(Ruling::Setup(vec!["today".into(), "check:mobile-test".into(), "home".into()])));
 
-        let mut job: Job = serde_json::from_value(json!({ "id": "j1", "repo": "/r", "kind": "agent", "title": "t", "status": "failed", "started": 0, "ended": null, "resultOk": false, "result": "Free usage limit reached.", "model": "opencode:opencode/x-free" })).unwrap();
+        let mut job: Job = serde_json::from_value(json!({ "id": "j1", "repo": "/r", "kind": "agent", "title": "t", "status": "failed", "started": 0, "ended": null, "resultOk": false, "result": "Free usage limit reached.", "model": "opencode:opencode/x-free", "runtime": "opencode" })).unwrap();
+        job.lines.push("Report why the service said session not found".into());
+        assert!(!session_lost(&job));
         assert!(runtime_error(&job).is_some());
         wait_or_pause(&mut team, "could not start a worker".into(), &anyhow::anyhow!("{} (50%) is used; new agents wait until Tue 14:00", crate::jobs::WEEKLY_WAIT));
         wait_or_pause(&mut team, "could not start the lead".into(), &anyhow::anyhow!("{} (50%) is used; new agents wait until Tue 14:00", crate::jobs::WEEKLY_WAIT));
@@ -3419,6 +3421,7 @@ mod tests {
         team.paused_reason = None;
         model_failed(&mut team, &job, "Free usage limit reached.");
         assert!(!team.running && team.paused_reason.as_deref().unwrap().contains("opencode/x-free stopped working: Free usage limit reached"));
+        job.runtime = "claude".into();
         job.result = None;
         job.lines = vec!["● done: error_during_execution".into(), "Error: --resume requires a valid session ID".into()];
         assert_eq!(runtime_error(&job).as_deref(), Some("Error: --resume requires a valid session ID"), "the real error, not a vague one");

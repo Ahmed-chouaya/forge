@@ -1,9 +1,6 @@
-//! Agent runtimes: Claude Code (and the e2e fake agent). A model is chosen as "runtime:model", e.g.
-//! "claude:claude-sonnet-5-5"; "claude:" means Claude Code's default. OpenCode models are listed and named, but start_agent
-//! refuses them for now.
+//! Model selection and command lines for Claude Code, OpenCode and scripted tests.
 use crate::jobs::{app_settings, forge_cli};
 use serde_json::{Value, json};
-use std::sync::Mutex;
 
 pub struct Spec<'a> {
     pub model: &'a str,
@@ -36,9 +33,16 @@ pub fn resolve(model_ref: &str) -> String {
     if m.contains(':') { m } else { format!("claude:{m}") }
 }
 
+/// Each OpenCode invocation has an empty home. Continue from Forge's handoff instead.
+pub fn can_resume(model: &str, previous: &str) -> bool {
+    let rt = split(model).0;
+    rt != "opencode" && rt == if previous.is_empty() { "claude" } else { previous }
+}
+
 pub fn valid(model_ref: &str) -> bool {
     let (rt, m) = split(model_ref);
-    let known = rt == "claude" || rt == "opencode" || (rt == "fake" && test_runtime() && !m.contains('/') && !m.contains(".."));
+    if rt == "opencode" { return crate::opencode::valid(m); }
+    let known = rt == "claude" || (rt == "fake" && test_runtime() && !m.contains('/') && !m.contains(".."));
     known && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_./#@".contains(c))
 }
 
@@ -53,6 +57,7 @@ fn fake_dir() -> std::path::PathBuf {
 
 pub fn command(spec: &Spec) -> (String, Vec<String>) {
     let (rt, model) = split(spec.model);
+    if rt == "opencode" { return crate::opencode::command(model, spec.prompt); }
     if rt == "fake" {
         let dir = fake_dir();
         let script = dir.join("fake").join(format!("{model}.json"));
@@ -91,8 +96,6 @@ pub fn command(spec: &Spec) -> (String, Vec<String>) {
     ("claude".into(), args)
 }
 
-static OPENCODE_MODELS: Mutex<Option<(i64, Vec<String>)>> = Mutex::new(None);
-
 fn on_path(program: &str) -> bool {
     std::process::Command::new("sh").args(["-c", &format!("command -v {program}")]).output().is_ok_and(|o| o.status.success())
 }
@@ -106,14 +109,7 @@ pub fn models() -> Value {
             list.push(json!({ "ref": format!("claude:{m}"), "runtime": "claude", "label": format!("Claude Code · {m}") }));
         }
     }
-    let now = crate::store::now_secs();
-    let mut cache = OPENCODE_MODELS.lock().unwrap();
-    if cache.as_ref().is_none_or(|(at, _)| now - at > 600) && on_path("opencode") {
-        let out = std::process::Command::new("opencode").arg("models").output();
-        let names: Vec<String> = out.map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| l.contains('/') && !l.contains(' ')).collect()).unwrap_or_default();
-        *cache = Some((now, names));
-    }
-    for m in cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default() {
+    for m in crate::opencode::models() {
         list.push(json!({ "ref": format!("opencode:{m}"), "runtime": "opencode", "label": format!("OpenCode · {m}"), "free": m.ends_with("-free") }));
     }
     if test_runtime() {

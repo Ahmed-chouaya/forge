@@ -3,6 +3,7 @@ mod company;
 mod jobs;
 mod keys;
 mod mine;
+mod opencode;
 mod orchestrator;
 mod plumbing;
 mod release;
@@ -1386,7 +1387,7 @@ async fn review_job(State(jobs): State<SharedJobs>, caller: AgentCaller, UrlPath
             if !runtime::valid(&runtime::resolve(&model)) {
                 return Err(ApiError(StatusCode::BAD_REQUEST, format!("unknown model {model}")));
             }
-            let same = runtime::split(&runtime::resolve(&model)).0 == if parent.runtime.is_empty() { "claude" } else { parent.runtime.as_str() };
+            let same = runtime::can_resume(&runtime::resolve(&model), &parent.runtime);
             let prompt = if same { prompt } else { format!("{}{}", task_prompt(&format!("{}\n\n{prompt}", parent.prompt.clone().unwrap_or_default()), &jobs::Workspace { cwd: parent.worktree.clone().unwrap_or_else(|| parent.repo.clone()), branch: parent.branch.clone(), ..Default::default() }), jobs::handoff(&parent)) };
             let spec = AgentSpec { model, resume: same.then_some(session), owner_turn: caller.is_none(), ..Default::default() };
             let new = jobs.start_agent(&parent.repo.clone(), "agent", &title, Some(note), Some(&parent), spec, move |_| prompt)?;
@@ -2318,10 +2319,10 @@ async fn health() -> ApiResult {
     let (prog, args) = forge_cli();
     let has = |p: &str| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
     let fence = match sandbox::available() {
-        Ok(()) => json!({ "ok": true, "message": "Agents run fenced: own files, processes and network; no forge API, no ~/.forge, no credentials." }),
+        Ok(()) => json!({ "ok": true, "message": "Agents run with isolated files, processes and network. Connected models receive a login inside the fence." }),
         Err(why) => json!({ "ok": false, "message": why }),
     };
-    Ok(Json(json!({ "forgeCli": format!("{prog} {}", args.join(" ")), "claude": has("claude"), "node": has("node"), "git": has("git"), "fence": fence, "claudeWeek": jobs::claude_week().map(|u| json!({ "used": u.used, "resets": u.resets, "resetsText": jobs::local_time(u.resets) })) })))
+    Ok(Json(json!({ "forgeCli": format!("{prog} {}", args.join(" ")), "claude": has("claude"), "opencode": opencode::executable().is_some(), "node": has("node"), "git": has("git"), "fence": fence, "claudeWeek": jobs::claude_week().map(|u| json!({ "used": u.used, "resets": u.resets, "resetsText": jobs::local_time(u.resets) })) })))
 }
 
 async fn static_file(caller: AgentCaller, uri: Uri) -> Response {

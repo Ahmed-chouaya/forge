@@ -131,7 +131,7 @@ export type Debt = {
 export type Tracker = { url: string; tokenSet: boolean }
 export type AppSettings = { permissionMode: "default" | "acceptEdits" | "bypassPermissions"; model: string; commit: boolean; notify: boolean; isolation: "worktree" | "inplace"; maxTaskUsd: number; dailyRepoUsd: number; maxTaskMinutes: number; stallMinutes: number; toolStallMinutes: number; maxTaskSteps: number; weeklyShare: number; fixReserve: number; sandboxPorts?: number[]; sandboxHome?: string[]; allowUnfenced?: boolean; projectsFolder?: string; neverShip?: string[]; chiefProjectsPerDay?: number; chiefTeamsPerDay?: number }
 export type Leftover = { pid: number; start: number; cwd: string; cmd: string; rss: number }
-export type Health = { forgeCli: string; claude: boolean; node: boolean; git: boolean; fence?: { ok: boolean; message: string }; claudeWeek: { used: number; resets: number; resetsText: string } | null }
+export type Health = { forgeCli: string; claude: boolean; opencode: boolean; node: boolean; git: boolean; fence?: { ok: boolean; message: string }; claudeWeek: { used: number; resets: number; resetsText: string } | null }
 export type GitInfo = { uncommitted: string; commits: { sha: string; subject: string; when: string; author: string }[] }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {

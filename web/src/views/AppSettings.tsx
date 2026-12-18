@@ -8,7 +8,7 @@ import { ModelPicker } from "../ui/ModelPicker"
 type NumberKey = "maxTaskUsd" | "dailyRepoUsd" | "stallMinutes" | "toolStallMinutes" | "maxTaskSteps" | "weeklyShare"
 
 const LIMITS: { key: NumberKey; name: string; help: string; steps: number[]; show: (n: number) => string }[] = [
-  { key: "maxTaskUsd", name: "Per task", help: "For pay-per-use billing: Claude Code stops the agent here. A Claude subscription uses the weekly share instead. OpenCode reports cost but cannot be capped.", steps: [2, 5, 10, 20, 30, 40], show: (n) => `$${n}` },
+  { key: "maxTaskUsd", name: "Per task", help: "Claude Code stops here unless a subscription uses the weekly share. OpenCode stops when a step reports reaching this amount, so spending can go over.", steps: [2, 5, 10, 20, 30, 40], show: (n) => `$${n}` },
   { key: "dailyRepoUsd", name: "Per repository per day", help: "For pay-per-use billing: no new agents once a repository spent this today (UTC). A Claude subscription uses the weekly share instead.", steps: [10, 20, 40, 80, 120, 200], show: (n) => `$${n}` },
   { key: "stallMinutes", name: "Stop a silent agent", help: "No output between steps for this long: the agent is stuck.", steps: [2, 5, 7.5, 10, 20, 30], show: (n) => `${n} min` },
   { key: "toolStallMinutes", name: "Silent inside a step", help: "The longer window while a command or model call runs, so tests and slow models survive.", steps: [5, 10, 15, 20, 30, 60], show: (n) => `${n} min` },
@@ -227,7 +227,7 @@ export function AppSettings() {
       {s && (
         <>
           <Card flush title="Models">
-            <SettingRow name="Default model" help="Used when a chat, task or team role does not pick one." aside={note("model")}>
+            <SettingRow name="Default model" help="Applies when a chat, task or role has no model. Free OpenCode models run anonymously. Other OpenCode models require a stored API key that commands in the job can read." aside={note("model")}>
               <ModelPicker allowDefault={false} value={s.model.includes(":") ? s.model : `claude:${s.model}`} onChange={(model) => save("model", model)} />
             </SettingRow>
             <SettingRow name="Permissions" help="What headless agents may run without asking." aside={note("permissionMode")}>
@@ -315,6 +315,7 @@ export function AppSettings() {
       <Card title="This machine">
         <div className="flex flex-wrap gap-2">
           {tool(health.data?.claude, "claude")}
+          {tool(health.data?.opencode, "opencode")}
           {tool(health.data?.node, "node")}
           {tool(health.data?.git, "git")}
         </div>

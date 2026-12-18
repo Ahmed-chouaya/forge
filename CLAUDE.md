@@ -201,8 +201,9 @@ test.
 The owner's project **Systms** (`~/Projects/Systms`, Expo + Django, team on `claude-haiku-5-5`). Phase 1 is being
 built (about 50 of 60 tasks done at the end of 2026-11-26; main passes all checks). The owner's Google OAuth client IDs
 are in `.env` and `mobile/.env`; the web client secret, `CALENDAR_TOKEN_KEY` and `CALENDAR_PROVIDER` wait in the Keys
-panel. The team runs 2 agents at once (owner's setting). OpenCode's free tier on this account is used up: OpenCode
-models need a provider (`opencode auth login`) or a subscription.
+panel. The team runs 2 agents at once (owner's setting). OpenCode's anonymous free catalog is separate
+from connected providers. Use only anonymous models on throwaway projects for live runtime tests. See
+`docs/designs/forge-opencode.md` for provider key handling and handoffs.
 
 Bugs found by the experiment and fixed (do not reintroduce): provider failures must pause with the real reason;
 never resume a session across runtimes or from a run that did no work; job ids must be unique (two tasks once shared

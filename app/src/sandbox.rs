@@ -69,6 +69,8 @@ pub struct Fence {
     pub unlock: Vec<PathBuf>,
     /// An agent runtime runs inside (it gets its login files and auth variables); repository commands do not.
     pub agent: bool,
+    /// OpenCode uses a throwaway home and receives no Claude files or auth variables.
+    pub opencode: Option<PathBuf>,
     /// Ports on this machine the process may connect to: forge's tool server, and services the owner allowed in App
     /// settings (a local database). Forge's own app ports are never forwarded.
     pub host_ports: Vec<u16>,
@@ -265,6 +267,48 @@ fn auth_env() -> Vec<(String, String)> {
     AUTH_VARS.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect()
 }
 
+// Include aliases of the private directories when checking optional home mounts.
+fn oc_private() -> Vec<PathBuf> {
+    let h = home();
+    let mut paths: Vec<_> = [".opencode", ".local/share/opencode", ".config/opencode", ".local/state/opencode", ".cache/opencode", ".claude", ".config/gh", ".forge"].iter()
+        .map(|p| h.join(p)).chain([forge_home()]).collect();
+    for var in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+        if let Some(root) = std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()) {
+            paths.push(root.join("opencode"));
+        }
+    }
+    paths.extend(paths.iter().filter_map(|p|p.canonicalize().ok()).collect::<Vec<_>>());
+    paths
+}
+
+fn overlaps(path: &Path, private: &[PathBuf]) -> bool {
+    let src = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    private.iter().any(|p| src.starts_with(p) || p.starts_with(&src))
+}
+
+pub fn oc_isolated(f: &Fence) -> Result<(), String> {
+    let private = oc_private();
+    let hidden = [home(), PathBuf::from("/tmp"), PathBuf::from("/run")];
+    if private.iter().any(|p| !hidden.iter().any(|root| p.starts_with(root))) {
+        return Err("OpenCode requires its private files and Forge data under the isolated home, /tmp or /run".into());
+    }
+    let forge = forge_home().canonicalize().map_err(|_| "Cannot find the Forge home")?;
+    let reserved = [PathBuf::from("/tmp/oc-home"),PathBuf::from(crate::opencode::BIN),PathBuf::from("/tmp/forge-bin")];
+    for path in f.read.iter().chain(&f.overlay).chain(&f.write).chain(&f.lock).chain(&f.unlock) {
+        if overlaps(path, &reserved) || reserved.iter().any(|dir| path.starts_with(dir) || dir.starts_with(path)) {
+            return Err("OpenCode requires an empty temporary home outside the project".into());
+        }
+        if !path.exists() { continue; }
+        let src = path.canonicalize().map_err(|_| "Cannot check a project mount")?;
+        if src.starts_with(forge.join("worktrees")) || src.starts_with(forge.join("app/orchestrator/work"))
+            || src.starts_with(forge.join("app/agent-mcp")) && src.file_stem() == Some(std::ffi::OsStr::new(&f.job)) {
+            continue;
+        }
+        if overlaps(&src, &private) { return Err("OpenCode cannot mount a project that overlaps private data".into()); }
+    }
+    Ok(())
+}
+
 /// The command that runs `program args` inside the fence: `pasta … -- bwrap … -- program args`.
 pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path, fence: &Fence) -> (String, Vec<String>) {
     let h = home();
@@ -311,10 +355,13 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
         b.extend(["--dir".into(), s(dir)]);
     }
     b.extend(["--ro-bind".into(), s(&resolv_conf()), s(&target)]);
-    for dir in home_read(fence.agent) {
+    let claude = fence.agent && fence.opencode.is_none();
+    let private = fence.opencode.as_ref().map(|_| oc_private()).unwrap_or_default();
+    for dir in home_read(claude) {
+        if !private.is_empty() && overlaps(&dir, &private) { continue; }
         b.extend(["--ro-bind".into(), s(&dir), s(&dir)]);
     }
-    if fence.agent {
+    if claude {
         // ~/.claude is an empty throwaway folder (part of the $HOME tmpfs): nothing of the owner's (history, backups,
         // settings, plugins, login) shows; only this working directory's agent session folder is bound in. The login
         // comes through CLAUDE_SECURESTORAGE_CONFIG_DIR (below).
@@ -343,6 +390,9 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
     for file in fence.mask.iter().filter(|f| f.is_file()) {
         b.extend(["--ro-bind".into(), "/dev/null".into(), s(file)]);
     }
+    if let Some(bin) = &fence.opencode {
+        b.extend(["--ro-bind".into(), s(bin), crate::opencode::BIN.into(), "--tmpfs".into(), "/tmp/oc-home".into()]);
+    }
     b.extend(["--chdir".into(), s(cwd), "--clearenv".into()]);
     let mut vars: Vec<(String, String)> = vec![
         ("HOME".into(), s(&h)),
@@ -352,9 +402,20 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
         ("PATH".into(), std::env::var("PATH").unwrap_or_default().split(':').filter(|d| !hidden(Path::new(d))).collect::<Vec<_>>().join(":")),
         ("npm_config_cache".into(), "/tmp/npm-cache".into()),
     ];
-    if fence.agent {
+    if claude {
         vars.extend(auth_env());
         vars.push(("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), s(&h.join(LOGIN_IN_FENCE))));
+    }
+    if fence.opencode.is_some() {
+        let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bin/forge.js");
+        if let Ok(path) = cli.canonicalize() {
+            b.extend(["--symlink".into(), s(&path), "/tmp/forge-bin/forge".into()]);
+            if let Some((_, path)) = vars.iter_mut().find(|(k,_)| k == "PATH") {
+                path.insert_str(0, "/tmp/forge-bin:");
+            }
+        }
+        vars.retain(|(k,_)| k != "HOME");
+        vars.extend([("HOME", "/tmp/oc-home"), ("XDG_DATA_HOME","/tmp/oc-home/.local/share"), ("XDG_CONFIG_HOME","/tmp/oc-home/.config"), ("XDG_CACHE_HOME","/tmp/oc-home/.cache"), ("XDG_STATE_HOME","/tmp/oc-home/.local/state"), ("OPENCODE_DISABLE_PROJECT_CONFIG","1"), ("OPENCODE_DISABLE_AUTOUPDATE","1")].map(|(k,v)| (k.into(), v.into())));
     }
     vars.extend(env.iter().cloned());
     for (k, v) in vars {
@@ -559,6 +620,32 @@ mod tests {
             old
         }
     }
+    #[test]
+    fn opencode_filters_home_aliases_and_private_project_mounts() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let h = tmp.path().join("home");
+        let forge = h.join(".forge");
+        let private = h.join(".local/lib/opencode");
+        let alias = h.join(".local/share/opencode");
+        for p in [&forge, &private, alias.parent().unwrap()] { std::fs::create_dir_all(p).unwrap(); }
+        std::os::unix::fs::symlink(&private,&alias).unwrap();
+        let _fake = FakeHome::new(&h,&forge);
+        let mut f = Fence { agent:true, opencode:Some("/usr/bin/true".into()), ..Default::default() };
+        assert!(oc_isolated(&f).is_ok());
+        let (_,args)=wrap(crate::opencode::BIN,&[],&[],tmp.path(),&f);
+        assert!(!args.windows(2).any(|w| w[0]=="--ro-bind" && w[1]==h.join(".local/lib").to_string_lossy()));
+        assert!(!args.iter().any(|a| a.contains("CLAUDE_SECURESTORAGE_CONFIG_DIR")));
+        assert!(args.windows(2).any(|w| w==["HOME","/tmp/oc-home"]));
+        f.write.push("/tmp/oc-home".into());
+        assert!(oc_isolated(&f).is_err());
+        f.write.clear();
+        f.read.push(private);
+        assert!(oc_isolated(&f).is_err());
+        f.read=vec![h];
+        assert!(oc_isolated(&f).is_err());
+    }
+
     impl Drop for FakeHome {
         fn drop(&mut self) {
             for (k, v) in [("HOME", &self.0), ("FORGE_HOME", &self.1)] {

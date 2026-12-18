@@ -70,6 +70,8 @@ pub struct Job {
     /// "claude" (also when empty, for older jobs) or "opencode".
     #[serde(default)]
     pub runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_limit: Option<f64>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -452,7 +454,7 @@ impl Jobs {
                     }
                     if job.status == Status::Running && job.pid.is_none() && !log_path(&job.id, "out").exists() {
                         // forge died while it set this job up: not the agent's failure (a team redoes it, no try spent).
-                        let _ = std::fs::remove_file(token_file(&job.id));
+                        clear_agent_files(&job.id);
                         job.status = Status::Cancelled;
                         job.ended = Some(now_secs());
                         job.lines.push("[forge-app restarted before this job's agent started]".into());
@@ -460,6 +462,10 @@ impl Jobs {
                     } else if job.status == Status::Running && !job.pid.is_some_and(pid_alive) && !log_path(&job.id, "out").exists() {
                         job.status = Status::Failed;
                         job.lines.push("[forge-app restarted while this job was running]".into());
+                    }
+                    if job.runtime == "opencode" && job.status != Status::Running && !(job.status == Status::Cancelled && job.pid.is_some() && log_path(&job.id, "out").exists()) {
+                        clear_agent_files(&job.id);
+                        let _ = std::fs::remove_file(log_path(&job.id, "out"));
                     }
                     jobs.jobs.lock().unwrap().insert(job.id.clone(), job);
                 }
@@ -692,9 +698,14 @@ impl Jobs {
 
     /// A job that never launched: its tool token file goes too.
     fn fail(&self, id: &str, why: String) {
-        let _ = std::fs::remove_file(token_file(id));
+        clear_agent_files(id);
         crate::sandbox::drop_agent_login(id);
         self.update(id, |j| {
+            if j.status == Status::Cancelled { return; }
+            if j.runtime == "opencode" {
+                j.result_ok = Some(false);
+                j.result = Some(why.clone());
+            }
             j.lines.push(format!("✗ {why}"));
             j.status = Status::Failed;
             j.ended = Some(now_secs());
@@ -740,11 +751,6 @@ impl Jobs {
         let model = crate::runtime::resolve(&spec.model);
         if !crate::runtime::valid(&model) {
             bail!("unknown model {model}");
-        }
-        // OpenCode keeps the owner's credentials, sessions and automations in one writable folder its agents would
-        // share; until agents get a folder of their own, they do not start.
-        if crate::runtime::split(&model).0 == "opencode" {
-            bail!("OpenCode agents are off for now: OpenCode keeps your own logins, sessions and automations in a folder agents could change. Use a Claude model, or wait for OpenCode agents to get a folder of their own");
         }
         // Verifiers finish work already built; the owner's own chats (orchestrator, lead replies to the owner) are the
         // owner's choice. A lead reply to the orchestrator is not, so the orchestrator cannot spend past the limit.
@@ -794,18 +800,28 @@ impl Jobs {
         let runtime = crate::runtime::split(&model).0.to_string();
         self.update(&id, |j| {
             j.runtime = runtime.clone();
+            if runtime == "opencode" {
+                j.agent = true;
+                j.opencode_limit = budget;
+            }
             j.model = Some(model.clone());
             j.team = spec.team;
             j.thread = spec.thread.clone();
             j.owner_turn = spec.owner_turn;
         });
+        self.persist(&id);
+        let is_oc = runtime == "opencode";
+        let oc_model = crate::runtime::split(&model).1.to_owned();
+        let oc_config = |tools| crate::opencode::config(&oc_model, spec.read_only, spec.full || settings["permissionMode"] == "bypassPermissions", tools);
         // The token reaches the runtime only in a private config file, never in the prompt or the logged command.
         let tools = match (spec.tools, crate::tools::TOOL_PORT.get()) {
             (true, Some(&port)) => {
                 let token = crate::auth::random_hex(32);
                 self.update(&id, |j| j.tool_token = Some(crate::tools::hash_token(&token)));
                 let file = token_file(&id);
-                if let Err(e) = write_private(&file, &crate::tools::mcp_config(port, &token).to_string()) {
+                let mut config = crate::tools::mcp_config(port, &token);
+                if is_oc { config = oc_config(Some(config)); }
+                if let Err(e) = write_private(&file, &config.to_string()) {
                     self.fail(&id, format!("could not write the tool config: {e:#}"));
                     return Err(e);
                 }
@@ -817,6 +833,12 @@ impl Jobs {
             }
             _ => None,
         };
+        if is_oc && tools.is_none() {
+            if let Err(e) = write_private(&token_file(&id), &oc_config(None).to_string()) {
+                self.fail(&id, format!("could not write OpenCode settings: {e:#}"));
+                return Err(e);
+            }
+        }
         let me = self.clone();
         let repo = repo.to_string();
         let create = isolate && reuse.is_none();
@@ -835,7 +857,26 @@ impl Jobs {
                 }
             }
             let mut env = agent_env_for(&repo, &ws, &kind_owned);
-            if let Some((file, _)) = &tools {
+            let mut oc = None;
+            if is_oc {
+                env.retain(|(k,_)| k.starts_with("FORGE_") || k.starts_with("GIT_"));
+                let prepared = tokio::task::spawn_blocking(move || crate::opencode::prepare(&oc_model)).await;
+                match prepared {
+                    Ok(Ok((bin, key))) => {
+                        oc = Some(bin);
+                        env.push(("OPENCODE_CONFIG".into(), token_file(&id).to_string_lossy().into_owned()));
+                        if let Some(key) = key {
+                            let file = token_file(&id).with_extension("key");
+                            if write_private(&file, &key.to_string()).is_err() {
+                                return me.fail(&id, "could not prepare the OpenCode login".into());
+                            }
+                            env.push(("FORGE_OC_KEY".into(), file.to_string_lossy().into_owned()));
+                        }
+                    }
+                    Ok(Err(e)) => return me.fail(&id, e.to_string()),
+                    Err(_) => return me.fail(&id, "OpenCode setup failed".into()),
+                }
+            } else if let Some((file, _)) = &tools {
                 env.push(("FORGE_MCP_CONFIG".into(), file.to_string_lossy().into_owned()));
             }
             let mut prompt = make_prompt(&ws);
@@ -847,6 +888,11 @@ impl Jobs {
             let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", match budget.filter(|_| runtime == "claude") { Some(b) => format!("budget ${b:.2} · "), None => String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
             me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
             let mut fence = fence_for(&kind_owned, spec.read_only, &repo, &ws);
+            fence.opencode = oc;
+            if is_oc {
+                if tools.is_none() { fence.read.push(token_file(&id)); }
+                fence.read.push(token_file(&id).with_extension("key"));
+            }
             fence.role = kind_owned.clone();
             fence.job = id.clone();
             if let Some((file, port)) = &tools {
@@ -856,11 +902,11 @@ impl Jobs {
             // Cancelled, or the owner stopped everything, while the clone was made: it never launches. A stopped team's
             // job is spared, so the team redoes it after Start without counting a failure.
             if me.job(&id).is_none_or(|j| j.status != Status::Running) {
-                let _ = std::fs::remove_file(token_file(&id));
+                clear_agent_files(&id);
                 return;
             }
             if stopped() && !spec.owner_turn {
-                let _ = std::fs::remove_file(token_file(&id));
+                clear_agent_files(&id);
                 crate::team::spare_cancelled(std::slice::from_ref(&id));
                 if me.cancel(&id).is_ok() {
                     me.log(&id, format!("✗ {STOPPED} before this agent started"));
@@ -883,15 +929,22 @@ impl Jobs {
         let (program, args, env) = match fence {
             Some(f) => {
                 let (p, a, e, fenced) = fenced_launch(program, args, env, &ws.cwd, &f, true).map_err(|why| anyhow!(why))?;
-                self.log(id, if fenced { "● fenced: own files, processes and network; no forge API, no ~/.forge, no credentials" } else { "● NOT fenced: the owner allowed unfenced agents in App settings" });
+                self.log(id, if f.opencode.is_some() {
+                    if token_file(id).with_extension("key").exists() { "● fenced OpenCode · temporary home · commands can read the selected provider's key" }
+                    else { "● fenced OpenCode · temporary home · anonymous provider" }
+                } else if fenced { "● fenced: own files, processes and network; no forge API, no ~/.forge, no credentials" } else { "● NOT fenced: the owner allowed unfenced agents in App settings" });
                 (p, a, e)
             }
             None => (program, args, env),
         };
-        let out = std::fs::File::create(log_path(id, "out"))?;
-        let err = std::fs::File::create(log_path(id, "err"))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let oc = self.job(id).is_some_and(|j| j.runtime == "opencode");
+        let out = if oc {
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(log_path(id, "out"))?
+        } else { std::fs::File::create(log_path(id, "out"))? };
+        let err = if oc { Stdio::null() } else { Stdio::from(std::fs::File::create(log_path(id, "err"))?) };
         let mut cmd = Command::new(&program);
-        cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err)).process_group(0).kill_on_drop(false);
+        cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(err).process_group(0).kill_on_drop(false);
         let child = cmd.spawn().map_err(|e| anyhow!("could not start {program}: {e}"))?;
         let pid = child.id();
         // Recorded under the jobs lock only if the job is still running: a cancel that landed since the caller's check
@@ -964,13 +1017,30 @@ impl Jobs {
         let mut out = Tail::new(log_path(&id, "out"));
         let mut err = Tail::new(log_path(&id, "err"));
         let pid = self.job(&id).and_then(|j| j.pid);
+        let mut oc = self.job(&id).is_some_and(|j| j.runtime == "opencode").then(crate::opencode::Stream::default);
+        if oc.is_some() && child.is_none() {
+            self.update(&id, |j| {
+                j.session_id = None;
+                j.in_tool = false;
+                j.tokens = 0;
+                j.cost_usd = None;
+                j.steps = 0;
+                j.messages.clear();
+                j.result = None;
+                j.result_ok = None;
+            });
+        }
+        let consume = |line: String, stream: &mut Option<crate::opencode::Stream>| {
+            if let Some(stream) = stream { self.update(&id, |j| stream.line(&line, j)); }
+            else { self.handle_line(&id, line, agent); }
+        };
         let mut exit_ok: Option<bool> = None;
         let mut last_progress = now_secs();
         loop {
             let mut progressed = false;
             for line in out.read() {
                 progressed = true;
-                self.handle_line(&id, line, agent);
+                consume(line, &mut oc);
             }
             for line in err.read() {
                 progressed = true;
@@ -986,11 +1056,11 @@ impl Jobs {
                 last_progress = now_secs();
             }
             // The owner's login refresh reaches the agents within a tick (one way: nothing an agent writes reaches the owner).
-            if agent && !crate::runtime::test_runtime() {
+            if agent && oc.is_none() && !crate::runtime::test_runtime() {
                 crate::sandbox::sync_claude_login();
             }
             if exit_ok.is_none() && agent {
-                let why = self.job(&id).and_then(|j| watchdog(now_secs(), j.started, last_progress, j.in_tool, j.steps, &app_settings()));
+                let why = oc.as_ref().and_then(|stream| stream.failed()).map(String::from).or_else(|| self.job(&id).and_then(|j| watchdog(now_secs(), j.started, last_progress, j.in_tool, j.steps, &app_settings())));
                 if let Some(why) = why {
                     self.log(&id, format!("[forge stopped the agent: {why} (App settings)]"));
                     self.update(&id, |j| j.stopped = Some(why));
@@ -1019,7 +1089,7 @@ impl Jobs {
             }
         }
         for line in out.finish().into_iter() {
-            self.handle_line(&id, line, agent);
+            consume(line, &mut oc);
         }
         for line in err.finish().into_iter() {
             self.log(&id, line);
@@ -1037,6 +1107,7 @@ impl Jobs {
         }
         self.update(&id, |j| {
             j.ended = Some(now_secs());
+            let ok = oc.map_or(ok, |stream| stream.finish(j, child.is_some() && exit_ok == Some(true)));
             if j.status == Status::Running {
                 j.status = if ok { Status::Ok } else { Status::Failed };
             }
@@ -1055,7 +1126,7 @@ impl Jobs {
         if agent {
             crate::sandbox::drop_agent_login(&id);
             // Its tool token is dead now (the job is no longer running); the file holding it goes too.
-            let _ = std::fs::remove_file(token_file(&id));
+            clear_agent_files(&id);
         }
         if agent && !crate::runtime::test_runtime() && app_settings()["notify"] != false {
             if let Some(job) = self.job(&id) {
@@ -1382,6 +1453,11 @@ fn token_file(id: &str) -> PathBuf {
     forge_home().join("app").join("agent-mcp").join(format!("{id}.json"))
 }
 
+fn clear_agent_files(id: &str) {
+    let _ = std::fs::remove_file(token_file(id));
+    let _ = std::fs::remove_file(token_file(id).with_extension("key"));
+}
+
 /// The process forge started with its stdout on `log`: the topmost of those writing to it (its children inherit it).
 fn pid_writing_to(log: &Path) -> Option<u32> {
     let writers: Vec<(u32, u32)> = std::fs::read_dir("/proc").ok()?.flatten().filter_map(|e| {
@@ -1541,11 +1617,14 @@ fn use_fence() -> std::result::Result<bool, String> {
 /// allowed unfenced agents; otherwise why not. `relay`: an agent writing to a log file runs behind `forge-app relay`
 /// (pasta loses output when a socket is in its stdio chain); a caller that reads through its own pipes does not need it.
 fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>, cwd: &str, f: &crate::sandbox::Fence, relay: bool) -> std::result::Result<(String, Vec<String>, Vec<(String, String)>, bool), String> {
-    if !use_fence()? {
+    if f.opencode.is_some() {
+        crate::sandbox::oc_isolated(f)?;
+        crate::sandbox::available().map_err(|why| format!("OpenCode requires the Linux fence: {why}"))?;
+    } else if !use_fence()? {
         return Ok((program, args, env, false));
     }
     // The test forge's scripted agents need no login, and its throwaway FORGE_HOME gets no copy of the owner's.
-    if f.agent && !crate::runtime::test_runtime() {
+    if f.agent && f.opencode.is_none() && !crate::runtime::test_runtime() {
         crate::sandbox::agent_login_dir(&f.job);
         crate::sandbox::sync_claude_login();
     }
@@ -2653,16 +2732,10 @@ mod tests {
     }
 
     #[test]
-    fn opencode_agents_stay_off_until_their_data_folder_is_their_own() {
-        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _in = rt.enter();
-        let jobs: SharedJobs = Arc::new(Jobs::default());
-        let repo = home.path().to_string_lossy().into_owned();
-        let err = jobs.start_agent(&repo, "agent", "t", None, None, AgentSpec { in_place: true, model: "opencode:opencode/any".into(), ..Default::default() }, |_| String::new()).unwrap_err();
-        assert!(err.to_string().contains("OpenCode agents are off"), "{err}");
+    fn opencode_continues_by_handoff_and_never_runs_as_claude() {
+        assert!(!crate::runtime::can_resume("opencode:opencode/x-free","opencode"));
+        assert!(!crate::runtime::can_resume("claude:", "opencode"));
+        assert!(crate::runtime::can_resume("claude:", ""));
     }
 
     #[test]
@@ -2833,6 +2906,52 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(1));
         let again = Jobs::load();
         std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(again.job(&id).unwrap().status, Status::Cancelled);
+    }
+
+    #[test]
+    fn opencode_replays_charges_before_cleaning_cancelled_private_files() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let jobs = Jobs::default();
+        let id = jobs.insert(new_id("agent"), "/demo", "agent", "test", None, None, &Workspace::default());
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        jobs.update(&id, |j| {
+            j.runtime = "opencode".into();
+            j.agent = true;
+            j.status = Status::Cancelled;
+            j.pid = Some(pid);
+            j.opencode_limit = Some(0.25);
+            j.cost_usd = Some(0.25);
+        });
+        jobs.persist(&id);
+        let key = token_file(&id).with_extension("key");
+        write_private(&key, "synthetic-key").unwrap();
+        write_private(&token_file(&id), "synthetic-token").unwrap();
+        write_private(&log_path(&id, "out"), r#"{"type":"step_start"}
+{"type":"text","part":{"text":"VERDICT: PASS"}}
+{"type":"tool_use","part":{"tool":"read","state":{"status":"completed","output":"synthetic-key"}}}
+{"type":"step_finish","part":{"cost":0.25,"tokens":{"input":1,"output":1},"reason":"tool-calls"}}
+{"type":"step_start"}
+{"type":"step_finish","part":{"cost":0.5,"tokens":{"input":2,"output":2},"reason":"stop"}}
+"#).unwrap();
+        let again = Jobs::load();
+        for _ in 0..100 {
+            if !key.exists() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(!key.exists() && !token_file(&id).exists() && !log_path(&id,"out").exists());
+        let job = again.job(&id).unwrap();
+        assert_eq!((job.status.clone(), job.cost_usd, job.tokens), (Status::Cancelled, Some(0.75), 6));
+        assert!(job.messages.is_empty());
+        let saved = serde_json::to_string(&job).unwrap();
+        assert!(!saved.contains("synthetic-key") && !saved.contains("VERDICT: PASS"));
+        again.fail(&id,"cancelled during setup".into());
         assert_eq!(again.job(&id).unwrap().status, Status::Cancelled);
     }
 
