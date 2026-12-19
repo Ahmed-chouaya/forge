@@ -1,6 +1,6 @@
 import { Badge, EmptyState, PageHeader, Tabs } from "../pyre"
 import type { Job, Repo } from "../api"
-import { href, type Route } from "../hooks/useRoute"
+import { href, useRepositoryTabs, type Route } from "../hooks/useRoute"
 import { Runs, UpdateSetupBanner, isAgentTask } from "./Runs"
 import { Quality } from "./Quality"
 import { RepoSettings } from "./RepoSettings"
@@ -11,6 +11,7 @@ import { Team } from "./Team"
 export type RepoProps = { repo: Repo; jobs: Job[]; reload: () => void; item?: string }
 
 export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Extract<Route, { page: "repo" }>; jobs: Job[]; reload: () => void }) {
+  useRepositoryTabs(route.tab)
   const awaiting = jobs.filter((j) => isAgentTask(j) && j.status !== "running" && !j.review).length
   const t = repo.team
   const tabs = [

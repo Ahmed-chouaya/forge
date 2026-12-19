@@ -130,7 +130,7 @@ export function App() {
       <SidebarSection>
         <SidebarLink icon="grid" href={href.hq} active={route.page === "hq"}>Headquarters</SidebarLink>
       </SidebarSection>
-      <SidebarSection label={ORCHESTRATOR} className="scrollbar-none max-h-60 min-h-16 overflow-y-auto">
+      <SidebarSection label={ORCHESTRATOR} className="scrollbar-none max-md:shrink-0 md:max-h-60 md:min-h-16 md:overflow-y-auto">
         <SidebarLink icon="plus" href={href.newChat} active={route.page === "home"}>New chat</SidebarLink>
         {(chats.data ?? []).slice(0, 12).map((c) => (
           <SidebarLink key={c.id} href={href.chat(c.id)} active={route.page === "chat" && route.id === c.id} icon={c.busy ? undefined : "chat"} glyph={c.busy ? "thinking" : undefined}>{c.title}</SidebarLink>
@@ -139,12 +139,12 @@ export function App() {
       <SidebarSection>
         <SidebarLink href={href.inbox} active={route.page === "inbox"} glyph={inboxCount > 0 ? "waiting" : "idle"} trailing={inboxCount > 0 && <span className="rounded border border-flame/25 bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Needs you</SidebarLink>
       </SidebarSection>
-      <SidebarSection label="Departments" className="min-h-40 overflow-y-auto">
+      <SidebarSection label="Departments" className="max-md:shrink-0 md:min-h-40 md:overflow-y-auto">
         {departments.map((e) => (
           <SidebarLink key={e.id} href={href.dept(e.id)} active={route.page === "dept" && route.id === e.id} glyph={e.record && !e.record.enabled ? "idle" : "done"}>{e.name}</SidebarLink>
         ))}
       </SidebarSection>
-      <SidebarSection label="Projects" className="scrollbar-none min-h-16 overflow-y-auto">
+      <SidebarSection label="Projects" className="scrollbar-none max-md:shrink-0 md:min-h-16 md:overflow-y-auto">
         {(repos.data ?? []).map((r) => (
           <SidebarLink key={r.root} href={href.repo(r.id)} active={route.page === "repo" && route.repo === r.id} glyph={r.exists ? repoGlyph(r) : "stuck"} trailing={!r.exists && <span className="text-label text-danger">missing</span>}>{r.name}</SidebarLink>
         ))}

@@ -5,4 +5,22 @@
   .grid > * {
     min-width: 0;
   }
+
+  html:has(dialog:modal) {
+    overflow: hidden;
+  }
+
+  #pyre-sidebar {
+    overscroll-behavior-y: contain;
+  }
+}
+
+@variant max-md {
+  html:has(header > [aria-controls="pyre-sidebar"][aria-expanded="true"]:last-child) {
+    overflow: hidden;
+
+    main:not(:has(dialog:modal)) {
+      display: none;
+    }
+  }
 }
