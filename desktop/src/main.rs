@@ -150,7 +150,7 @@ fn main() {
             #[cfg(not(target_os = "linux"))]
             let auto = auto_launch::AutoLaunchBuilder::new()
                 .set_app_name("Forge")
-                .set_app_path(exe.to_str().ok_or(io::ErrorKind::InvalidInput)?)
+                .set_app_path(exe.to_str().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?)
                 .set_args(&[url.as_str()])
                 .build()?;
             #[cfg(not(target_os = "linux"))]

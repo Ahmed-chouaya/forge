@@ -13,7 +13,12 @@ const allowed = join(base, "output");
 const priv = join(base, "private");
 const exe = resolve("app/target/debug/forge-app" + (process.platform === "win32" ? ".exe" : ""));
 const env = { ...process.env, FORGE_HOME: join(base, "data"), EXAMPLE_SECRET: "hidden" };
-const servers = [createServer(s => s.end()), createServer(s => s.end())];
+const connections = [0, 0];
+const servers = connections.map((_, index) => createServer(socket => {
+  connections[index]++;
+  socket.on("error", err => { if (err.code !== "ECONNRESET") throw err; });
+  socket.end("connected");
+}));
 try {
   mkdirSync(repo);
   mkdirSync(allowed);
@@ -25,8 +30,8 @@ try {
     'if (process.env.EXAMPLE_SECRET) throw Error("environment leak");',
     'if (fs.existsSync(process.argv[1]) && (() => {try { fs.readFileSync(process.argv[1]); return true } catch { return false }})()) throw Error("private data");',
     'fs.writeFileSync("discard", "temporary"); fs.writeFileSync(process.argv[2], "ok");',
-    'net.connect(+process.argv[3], "127.0.0.1").on("connect", () => console.log("allowed"));',
-    'net.connect(+process.argv[4], "127.0.0.1").on("connect", () => process.exit(2)).on("error", () => console.log("blocked"));',
+    'net.connect(+process.argv[3], "127.0.0.1").on("data", data => console.log("allowed", data.toString()));',
+    'net.connect(+process.argv[4], "127.0.0.1").on("connect", () => process.exit(2)).on("error", err => console.log("blocked", err.code)).setTimeout(5000, function() { this.destroy(); console.log("blocked timeout") });',
   ].join("\n");
   const args = ["wrap", "--cwd", repo, "--evidence", allowed, "--to-host", String(ok), "--", process.execPath, "-e", script, priv, join(allowed,"result"), String(ok), String(blocked)];
   if (process.platform === "win32" && !(await import("../src/windows/node_modules/@microsoft/mxc-sdk/dist/v1/index.js")).getPlatformSupport().availableMethods.includes("processcontainer")) {
@@ -36,7 +41,8 @@ try {
     console.log("::warning::Runner lacks MXC ProcessContainer. Verified refusal only. Successful Windows agent execution still requires a capable Windows machine.");
   } else {
     const result = await promisify(execFile)(exe, args, { env, cwd: base, timeout: 30000 });
-    assert.match(result.stdout, /allowed/);
+    assert.deepEqual(connections, [1, 0]);
+    assert.match(result.stdout, /allowed connected/);
     assert.match(result.stdout, /blocked/);
     assert.equal(readFileSync(join(allowed, "result"), "utf8"), "ok");
     assert(!existsSync(join(repo, "discard")));

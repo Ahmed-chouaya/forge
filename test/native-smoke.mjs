@@ -49,6 +49,19 @@ try {
   const page = await browser.newPage();
   await page.goto(url);
   await page.getByRole("main").waitFor();
+  if (process.platform !== "win32" || (await import("../src/windows/node_modules/@microsoft/mxc-sdk/dist/v1/index.js")).getPlatformSupport().availableMethods.includes("processcontainer")) {
+    const prompt = "Prepare the checkout brief for review";
+    const { id } = await api("chats", { text: prompt, model: "fake:phone-reply", files: [] });
+    let thread;
+    for (let i = 0; i < 60; i++) {
+      await wait(500);
+      thread = await api("chats/" + id);
+      if (thread.messages.some(m => m.text === "The checkout brief is ready to review.")) break;
+    }
+    assert(thread.messages.some(m => m.text === "The checkout brief is ready to review."), JSON.stringify(thread.messages));
+    assert.equal(thread.messages.filter(m => m.text === prompt).length, 1);
+    console.log("Scripted agent replied to a chat in the native sandbox");
+  }
   console.log("Native engine, private settings, Git registration, safe files and embedded app passed on", process.platform);
 } finally {
   await browser?.close();
