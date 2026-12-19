@@ -901,6 +901,11 @@ Set "done": true only when the brief is fully built and verified and there is no
     )
 }
 
+fn task_uploads(team: &Team, text: &str) -> Vec<String> {
+    team.chat.iter().chain(team.decisions.iter().flat_map(|d| &d.thread))
+        .flat_map(|m| &m.files).filter(|f| !f.path.is_empty() && text.contains(&f.path)).map(|f| f.id.clone()).collect()
+}
+
 fn task_text(team: &Team, t: &Task) -> String {
     let criteria = if t.acceptance.is_empty() { "- (none given: use judgment)".into() } else { t.acceptance.iter().map(|a| format!("- {a}")).collect::<Vec<_>>().join("\n") };
     let setup = if t.kind == "setup" {
@@ -1045,8 +1050,7 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
     let resume = workspace.filter(|p| !t.fresh_session && p.session_id.is_some() && did_work(p) && crate::runtime::can_resume(&runtime_model, &p.runtime));
     let plumbing = t.kind == "plumbing";
     let text = if plumbing { crate::plumbing::fix_prompt(&format!("Task {}: {}\n\n{}", t.id, t.title, t.description), &owner_dev(&team.repo)) } else { task_text(team, &t) };
-    let uploads = team.chat.iter().chain(team.decisions.iter().flat_map(|d| &d.thread))
-        .flat_map(|m| &m.files).filter(|f| !f.path.is_empty() && text.contains(&f.path)).map(|f| f.id.clone()).collect();
+    let uploads = task_uploads(team, &text);
     let (prompt_fn, title): (Box<dyn FnOnce(&crate::jobs::Workspace) -> String + Send>, String) = match (resume, &t.feedback) {
         (Some(_), Some(fb)) if plumbing => {
             let msg = format!("Forge did not accept your setup fix for {}:\n\n{fb}\n\nChange only dev in forge.json (no other file, no commit), run forge verify until the listed units pass, and end with the forge-plumbing block.", t.id);
@@ -1126,7 +1130,7 @@ fn start_verifier(jobs: &SharedJobs, team: &mut Team, tid: &str) {
         None if t.kind == "plumbing" => (crate::plumbing::review_prompt(&owner_dev(&team.repo), &candidate_dev(&worker).unwrap_or(Value::Null)), None),
         None => (verifier_prompt(team, &t, &worker), None),
     };
-    let spec = AgentSpec { model: team.model("verifier"), resume, read_only: true, full: true, team: true, ..Default::default() };
+    let spec = AgentSpec { uploads: task_uploads(team, &task_text(team, &t)), model: team.model("verifier"), resume, read_only: true, full: true, team: true, ..Default::default() };
     match jobs.start_agent(&team.repo.clone(), "verify-agent", &format!("Verify {}: {}", t.id, t.title), Some(t.title.clone()), Some(&worker), spec, move |_| prompt) {
         Ok(id) => {
             let task = team.task_mut(tid).unwrap();
@@ -3281,6 +3285,15 @@ pub fn view(jobs: &SharedJobs, team: &Team) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn task_files_are_selected_from_this_teams_attachments_only() {
+        let mut team = Team::default();
+        let file = |id: &str| Attachment { id: id.into(), path: format!("/uploads/{id}/brief.txt"), name: "brief.txt".into(), size: 1, mime: "text/plain".into() };
+        team.chat.push(Said { by: "owner".into(), text: "See files".into(), at: 0, thread: None, files: vec![file("aa"), file("bb")] });
+        assert_eq!(task_uploads(&team, "Read /uploads/bb/brief.txt and /uploads/cc/brief.txt"), vec!["bb"]);
+        assert!(task_uploads(&team, "No attachments").is_empty());
+    }
+
     #[test]
     fn long_upload_names_keep_their_extension() {
         let long = format!("{}.png", "a".repeat(120));

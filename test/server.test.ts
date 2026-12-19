@@ -14,7 +14,10 @@ test("in a worktree, a server already on the task's port is never reused: forge 
   const squatter = createServer((_, res) => res.end("someone else")).listen(taken);
   process.env.FORGE_DEV_PORT = String(taken);
   const config = upgradeConfig({ version: 2, checks: [], verifiers: [], dev: { command: serve(taken), url: `http://localhost:${taken}` } });
-  const { server, config: used } = await ensureServer(mkdtempSync(join(tmpdir(), "forge-srv-")), config);
+  let started: number | undefined;
+  const { server, config: used } = await ensureServer(mkdtempSync(join(tmpdir(), "forge-srv-")), config, {}, child => { started = child.pid });
+  assert.ok(started);
+  assert.equal(started, server?.pid);
   try {
     const port = new URL(used.dev!.url).port;
     assert.notEqual(port, String(taken));

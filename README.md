@@ -38,6 +38,8 @@ Every local process can reach the owner interface without signing in. Use a dedi
 
 Check **App settings → Agent fence** before starting work. The Mac and Windows ports are experimental. They refuse agent work if the native sandbox is unavailable. Windows Server can run the interface without supporting isolated jobs. No Linux guest is required.
 
+Use a native agent executable on PATH. Windows commands use `cmd.exe` semantics. A development server must accept the configured port in its command or via `PORT`. The Windows sandbox routes HTTP clients through a checked proxy. Tools that ignore proxy settings or require raw connections to local databases may fail. A missing capability stops the job. Interrupted jobs on macOS and Windows are marked failed on engine restart so that you can check the checkout before retrying.
+
 ### Install on Windows
 
 In PowerShell, run the installer from the checkout. It installs the Windows sandbox SDK under `src/windows` and probes the OS capability.
@@ -276,7 +278,7 @@ Build the bundled connection screen once with `npm --prefix web ci` and `npm --p
 - **Android 9+** with JDK 17, SDK 36 and Gradle 9.4.1. Run `gradle -p mobile/android assembleDebug`. Install the debug APK from `mobile/android/build/outputs/apk/debug/` on your test device.
 - **iOS 16+** with Xcode and XcodeGen on macOS. Run `mobile/ios/build.sh` to build for Simulator. For an iPhone, open `mobile/ios/Forge.xcodeproj`, choose your development team and device, and sign and run from Xcode.
 
-Follow steps 1 and 2 under [phone access](#phone-access). Paste the verified link into **Private link**, tap **Connect**, then sign in. Open Chat to send a prompt. After a disconnect, reconnect and check the conversation before sending again. For background Web Push alerts use the installed browser app. The native builds do not register for APNs or FCM.
+Follow steps 1 and 2 under [phone access](#phone-access). Paste the verified link into **Private link**, tap **Connect**, then sign in. Open Chat to send a prompt. After a disconnect, reconnect and check the conversation before sending again. For background Web Push alerts use the installed browser app. The native builds do not register for APNs or FCM. Update the engine before connecting. Both apps check the Forge response header before displaying the login page. Always check the machine name yourself.
 
 ### Desktop client
 
@@ -354,7 +356,7 @@ npm run test:e2e
 cargo test --release --locked --manifest-path desktop/Cargo.toml
 ```
 
-The phone check uses full Chromium, OpenSSL, a temporary local HTTPS proxy and an isolated engine. A simulated push subscription and a synthetic browser event keep notification testing local. The native Linux checks and owner-device limits are recorded in [the client design](docs/designs/forge-company-c5-c6.md).
+The phone check uses full Chromium, OpenSSL, a temporary local HTTPS proxy and an isolated engine. A simulated push subscription and a synthetic browser event keep notification testing local. The original Linux checks and owner-device limits are recorded in [the client design](docs/designs/forge-company-c5-c6.md).
 
 ## License
 

@@ -33,7 +33,7 @@ if (import.meta.main) {
   const session = performServerHandshake(pipePair(process.stdin, process.stdout));
   session.on("stream", stream => {
     stream.respond({ ":status": 200 });
-    link(stream, dial(Number(port), "127.0.0.1"));
+    link(stream, dial(Number(port), "127.0.0.1").once("error", e => console.error("Dev server", e.message)));
   });
   const child = spawn(program, args, { stdio: ["ignore", 2, 2], windowsVerbatimArguments: process.platform === "win32" });
   session.on("close", () => child.kill()).on("error", () => child.kill());
