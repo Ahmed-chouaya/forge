@@ -10,15 +10,15 @@ export function Textarea({ label, hint, error, id, className, rows = 4, ...props
   const note = error ?? hint
   return (
     <div className={cn("grid gap-1.5", className)}>
-      {label && <label htmlFor={fieldId} className="text-[11px] text-muted uppercase">{label}</label>}
+      {label && <label htmlFor={fieldId} className="text-body text-ink">{label}</label>}
       <textarea
         id={fieldId}
         rows={rows}
         aria-invalid={error ? true : undefined}
         aria-describedby={note ? noteId : undefined}
         className={cn(
-          "w-full resize-y border border-line bg-bg px-3 py-2 text-sm text-ink caret-flame placeholder:text-muted/60",
-          "transition-colors hover:border-line-strong focus:border-flame focus:outline-none",
+          "w-full resize-y rounded-lg border border-[#393939] bg-bg px-3 py-2 text-sm text-ink caret-flame placeholder:text-muted/60",
+          "transition-colors hover:border-line-strong focus:border-flame focus:ring-2 focus:ring-flame/15 focus:outline-none",
           "aria-invalid:border-danger disabled:opacity-40",
         )}
         {...props}

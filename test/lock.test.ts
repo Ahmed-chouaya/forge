@@ -38,7 +38,9 @@ test("one browser check at a time: a second taker waits, says so once, and gets 
 
 test("a holder killed with SIGKILL frees the lock", async () => {
   const file = lockFile();
-  const holder = spawn("sh", ["-c", 'exec 9<"$1"; flock 9; echo held; sleep 60', "x", file], { stdio: ["ignore", "pipe", "ignore"] });
+  // `exec sleep` so the killed process is the one holding the descriptor. Without it the lock outlives the kill:
+  // the child inherits fd 9 and keeps it (dash does, bash does not), so the lock stays busy for the full 60 s.
+  const holder = spawn("sh", ["-c", 'exec 9<"$1"; flock 9; echo held; exec sleep 60', "x", file], { stdio: ["ignore", "pipe", "ignore"] });
   await new Promise((r) => holder.stdout.once("data", r));
   const taking = takeCheckLock(() => {}, env(file));
   await new Promise((r) => setTimeout(r, 500));

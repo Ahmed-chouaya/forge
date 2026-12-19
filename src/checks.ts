@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fencedShell } from "./fence.ts";
 import { isAbsolute, relative } from "node:path";
 import type { Check } from "./config.ts";
+import { CHECK_FORMATS } from "./config.ts";
 import type { Diagnostic } from "./ratchet.ts";
 
 export type CheckResult = {
@@ -53,6 +54,10 @@ export function parseOutput(root: string, check: Check, stdout: string): Diagnos
         return m?.file ? [{ file: rel(root, m.file), line: Number(m.line ?? 0), rule: ns(check, m.rule), message: m.message ?? line }] : [];
       });
     }
+    default:
+      // Only reachable through a hand-edited forge.json that loadConfig should have refused: fail as a check,
+      // never as `undefined` diagnostics that crash the ratchet with "reading 'file'".
+      throw new Error(`check ${check.name}: unknown format ${JSON.stringify((check as Check).format ?? null)} (expected one of ${CHECK_FORMATS.join(", ")})`);
   }
 }
 

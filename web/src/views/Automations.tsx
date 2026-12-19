@@ -122,7 +122,7 @@ function Editor({ repoId, draft, onClose, onSaved }: { repoId: number; draft: Pa
             <div className="grid gap-3">
               <Input label="Time (this machine's clock)" type="time" value={f.at ?? "07:00"} onChange={(e) => setForm({ ...f, at: e.target.value })} />
               <fieldset className="grid gap-2">
-                <legend className="mb-1.5 text-label text-muted uppercase">Days (none means every day)</legend>
+                <legend className="mb-1.5 text-label text-muted">Days (none means every day)</legend>
                 <div className="flex flex-wrap gap-1">
                   {DAYS.map((d, i) => {
                     const on = (f.days ?? []).includes(i)

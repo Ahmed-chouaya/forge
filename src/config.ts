@@ -53,6 +53,22 @@ export type Method = {
 /** An extra process forge starts for the page-opening part of every check (a backend), on a port forge picks. */
 export type DevService = { name: string; command: string };
 
+/** Every format `parseOutput` can turn into diagnostics; anything else cannot be counted or ratcheted. */
+export const CHECK_FORMATS: CheckFormat[] = ["oxlint", "eslint", "sarif", "ruff", "lines", "exit"];
+
+/** What `check`, `baseline` and `verify` need from every entry: a name to report, a command to run, a format to parse.
+ *  A hand-edited forge.json is a boundary: a missing field is a plain message, never a crash inside the ratchet. */
+export function checkChecks(config: ForgeConfig): void {
+  (config.checks ?? []).forEach((c: Check, i: number) => {
+    const bad = (why: string) => new Error(`forge.json checks[${i}]: ${why}`);
+    if (!c || typeof c !== "object") throw bad("needs a name, a command and a format");
+    if (typeof c.name !== "string" || !c.name.trim()) throw bad("needs a string name");
+    if (typeof c.command !== "string" || !c.command.trim()) throw bad(`"${c.name}" needs a string command`);
+    if (!CHECK_FORMATS.includes(c.format)) throw bad(`"${c.name}": format ${JSON.stringify(c.format ?? null)} is not one of ${CHECK_FORMATS.join(", ")}`);
+    if (c.format === "lines" && typeof c.pattern !== "string") throw bad(`"${c.name}": format "lines" needs a pattern with named groups file, line, message (rule optional)`);
+  });
+}
+
 /** The rules for `dev.services` that every check enforces (forge.json is saved through a shape check only). */
 export function checkServices(dev: ForgeConfig["dev"]): void {
   if (!dev) return;
@@ -166,11 +182,27 @@ export function writeJson(file: string, value: unknown): void {
 }
 
 export function loadConfig(root: string): ForgeConfig {
+  const file = configFile(root);
+  const config = withOwnerSettings(upgradeConfig(readForgeJson(file)), root, process.env.FORGE_OWNER_ROOT, process.env.FORGE_TASK_KIND);
+  checkServices(config.dev);
+  checkChecks(config);
+  return withPortOverride(config, process.env.FORGE_DEV_PORT);
+}
+
+/** The repo's forge.json, or the one sentence a person can act on. */
+export function configFile(root: string): string {
   const file = join(root, "forge.json");
   if (!existsSync(file)) throw new Error(`no forge.json in ${root}: run \`forge init\` first`);
-  const config = withOwnerSettings(upgradeConfig(readJson<Record<string, unknown>>(file)), root, process.env.FORGE_OWNER_ROOT, process.env.FORGE_TASK_KIND);
-  checkServices(config.dev);
-  return withPortOverride(config, process.env.FORGE_DEV_PORT);
+  return file;
+}
+
+/** forge.json is hand-edited, so bad JSON is a normal mistake: name the file instead of a stack trace. */
+export function readForgeJson(file: string): Record<string, unknown> {
+  try {
+    return readJson<Record<string, unknown>>(file);
+  } catch (err) {
+    throw new Error(`forge.json is not valid JSON (${file}): ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 export function withOwnerSettings(config: ForgeConfig, root: string, ownerRoot: string | undefined, taskKind: string | undefined): ForgeConfig {

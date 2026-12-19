@@ -231,14 +231,14 @@ export function AppSettings() {
               <ModelPicker allowDefault={false} value={s.model.includes(":") ? s.model : `claude:${s.model}`} onChange={(model) => save("model", model)} />
             </SettingRow>
             <SettingRow name="Permissions" help="What headless agents may run without asking." aside={note("permissionMode")}>
-              <Select label="Permissions" value={s.permissionMode} onChange={(e) => save("permissionMode", e.target.value as Settings["permissionMode"])} options={[
+              <Select aria-label="Permissions" value={s.permissionMode} onChange={(e) => save("permissionMode", e.target.value as Settings["permissionMode"])} options={[
                 { value: "acceptEdits", label: "Edit files, run forge, npm, npx, node and git" },
                 { value: "bypassPermissions", label: "Run anything without asking" },
                 { value: "default", label: "Ask for everything (headless runs will stall)" },
               ]} />
             </SettingRow>
             <SettingRow name="Where agents work" help="Own worktree per task lets several run at once; each gets a branch, env files and its own dev server port." aside={note("isolation")}>
-              <Select label="Where agents work" value={s.isolation} onChange={(e) => save("isolation", e.target.value as Settings["isolation"])} options={[
+              <Select aria-label="Where agents work" value={s.isolation} onChange={(e) => save("isolation", e.target.value as Settings["isolation"])} options={[
                 { value: "worktree", label: "Own worktree and branch per task" },
                 { value: "inplace", label: "In the repository folder (one at a time)" },
               ]} />

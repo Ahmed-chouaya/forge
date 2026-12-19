@@ -2,43 +2,43 @@
    Every token is also a plain CSS variable on :root, so non-Tailwind code can use var(--color-ink) etc. */
 
 @theme {
-  /* surfaces: near-black with a warm cast */
-  --color-bg: #050404;
-  --color-surface: #0e0b09;
-  --color-surface-2: #17120e;
-  --color-line: #2e241b;
-  --color-line-strong: #4a3a2b;
+  /* graphite surfaces */
+  --color-bg: #090909;
+  --color-surface: #141414;
+  --color-surface-2: #222222;
+  --color-line: #303030;
+  --color-line-strong: #484848;
 
   /* text */
-  --color-ink: #f6e9d6;
-  --color-muted: #9a8c7a;
+  --color-ink: #f5f5f5;
+  --color-muted: #aaa;
 
   /* fire */
   --color-ember: #da3a00; /* molten body of lit buttons and bars */
-  --color-flame: #ff8a3d; /* focus rings, links, active borders */
-  --color-spark: #ffb02e; /* small highlights: eyebrows, counters */
+  --color-flame: #ff873d; /* focus rings, links, active borders */
+  --color-spark: #f4c36a; /* small highlights: eyebrows, counters */
 
   /* status */
-  --color-success: #8fd16a;
-  --color-danger: #ff5a45;
+  --color-success: #89e3af;
+  --color-danger: #ff8b81;
 
   /* type */
   --font-display: "Silkscreen", ui-monospace, monospace;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-sans: var(--font-mono); /* the body face is mono */
+  --font-sans: "Geist Variable", system-ui, sans-serif;
 
   /* pixel grid: fire is drawn in 3px cells; layout spacing stays on 4px */
   --spacing: 4px;
 
-  /* zero radius everywhere: the system is square on purpose */
-  --radius-*: initial;
-  --radius-none: 0;
+  --color-button: #17120e;
+  --color-button-edge: #4a3a2b;
+  --color-button-ink: #f6e9d6;
 
   --ease-out-pixel: cubic-bezier(0.65, 0, 0.2, 1);
 
-  /* type scale: label 11, body 13, title 16, then 24 / 32 / 48 for screen heads */
-  --text-label: 11px;
-  --text-body: 13px;
+  /* type scale: label 12, body 14, title 16, then 24 / 32 / 48 for screen heads */
+  --text-label: 12px;
+  --text-body: 14px;
   --text-title: 16px;
   --text-title--line-height: 1.35;
   --text-head: 24px;
@@ -80,14 +80,20 @@
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
+[data-paused] *, [data-paused] *::before, [data-paused] *::after { animation: none !important; transition: none !important; }
+
 @layer base {
+  pre, code, .font-mono, .font-display { letter-spacing: normal; }
+  h1, h2, h3 { letter-spacing: -0.035em; }
+  button:enabled { cursor: pointer; }
   :root {
     color-scheme: dark;
   }
   body {
     background: var(--color-bg);
     color: var(--color-ink);
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
+    letter-spacing: -0.015em;
     font-size: var(--text-body);
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
@@ -108,4 +114,72 @@
 @utility scrollbar-none {
   scrollbar-width: none;
   &::-webkit-scrollbar { display: none; }
+}
+
+.pyre-fill {
+  position: relative;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg,#ba2700,#ff5308 36%,#ff8c11 78%,#ffcb47 96%,#fffcd1);
+  box-shadow: inset 0 -2px 3px #b21c0059, inset 0 1px 1px #ffeb9a99, 0 0 8px #ff650059, 0 3px 18px #fe410035;
+  transition: width .2s linear;
+}
+.pyre-fill::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(110deg,transparent 39%,#ffc04d77 46%,#fffadb 50%,#ffda6788 54%,transparent 61%) 100% 0/250% 100%;
+  animation: pyre-shine 2s ease-in-out infinite;
+}
+.pyre-fill::after {
+  content: "";
+  position: absolute;
+  right: min(2px,10%);
+  top: 50%;
+  transform: translateY(-50%);
+  height: 8px;
+  width: min(8px,80%);
+  border-radius: 50%;
+  background: #fffde2;
+  box-shadow: 0 0 5px 2px #fff09b, 0 0 12px 4px #ffac23, 0 0 23px 7px #ff540069;
+}
+@keyframes pyre-shine {
+  0%, 12% { background-position: 100% 0; }
+  88%, 100% { background-position: 0 0; }
+}
+@keyframes pyre-temperature {
+  0%,22%,100% { color: #ffdaa9; }
+  32%,54% { color: #ff94a4; }
+  65%,88% { color: #9edfff; }
+}
+.pyre-glyph {
+  filter: drop-shadow(0 0 6px color-mix(in srgb,currentColor 56%,transparent));
+  animation: pyre-temperature 9s linear infinite;
+}
+.pyre-notch::before, .pyre-notch::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 100%;
+  width: 11px;
+  height: 12px;
+  background: radial-gradient(ellipse at 0 100%,transparent 68%,black 72%);
+}
+.pyre-notch::after { left: 100%; transform: scaleX(-1); }
+
+.pyre-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background-image: linear-gradient(#ffffff0c 1px,transparent 1px),linear-gradient(90deg,#ffffff0c 1px,transparent 1px);
+  background-size: 32px 32px;
+  background-position: center;
+  mask-image: linear-gradient(90deg,#0002,black);
+}
+@media (width < 640px) {
+  .pyre-hero > div { mask-image: linear-gradient(90deg, transparent 15%, black 85%); }
+  .pyre-hero p { text-shadow: 0 1px 4px black, 0 0 10px black; }
 }

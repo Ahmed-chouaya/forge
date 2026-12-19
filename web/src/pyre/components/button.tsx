@@ -1,5 +1,6 @@
-import { useState, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from "react"
+import { useEffect, useState, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from "react"
 import { createPortal } from "react-dom"
+import { useMotion } from "./motion"
 import { FireCanvas } from "./fire-canvas"
 import { cn } from "../cn"
 
@@ -21,9 +22,9 @@ const sizes = {
 }
 
 const variants = {
-  primary: "bg-surface-2 text-white [text-shadow:0_1px_0_rgb(0_0_0/0.6),0_0_3px_rgb(0_0_0/0.5)]",
-  secondary: "bg-surface-2 text-ink shadow-[inset_0_0_0_1px_var(--color-line-strong)] hover:text-white [text-shadow:0_1px_0_rgb(0_0_0/0.45)]",
-  ghost: "bg-surface text-ink shadow-[inset_0_0_0_1px_var(--color-line)] hover:text-flame hover:shadow-[inset_0_0_0_1px_var(--color-flame)]",
+  primary: "bg-button text-white [text-shadow:0_1px_0_rgb(0_0_0/0.6),0_0_3px_rgb(0_0_0/0.5)]",
+  secondary: "bg-button text-button-ink shadow-[inset_0_0_0_1px_var(--color-button-edge)] hover:text-white [text-shadow:0_1px_0_rgb(0_0_0/0.45)]",
+  ghost: "bg-[#0e0b09] text-ink shadow-[inset_0_0_0_1px_var(--color-line)] hover:text-flame hover:shadow-[inset_0_0_0_1px_var(--color-flame)]",
 }
 
 const SPARKS = Array.from({ length: 10 }, (_, i) => {
@@ -32,20 +33,22 @@ const SPARKS = Array.from({ length: 10 }, (_, i) => {
   return { "--dx": `${Math.round(Math.cos(a) * d * 1.6)}px`, "--dy": `${Math.round(Math.sin(a) * d - 10)}px`, animationDelay: `${(i % 3) * 40}ms` }
 })
 
-function Sparks({ x, y }: { x: number; y: number }) {
+function Sparks({ x, y, onDone }: { x: number; y: number; onDone: () => void }) {
   return createPortal(
     <span aria-hidden className="pointer-events-none fixed z-50" style={{ left: x, top: y }}>
-      {SPARKS.map((s, i) => <i key={i} className="absolute size-[3px] animate-spark opacity-0" style={s as CSSProperties} />)}
+      {SPARKS.map((s, i) => <i key={i} onAnimationEnd={i === 2 ? onDone : undefined} className="absolute size-[3px] animate-spark opacity-0" style={s as CSSProperties} />)}
     </span>,
     document.body,
   )
 }
 
 export function Button({ variant = "primary", size = "md", lit = true, overlay, type = "button", className, children, onClick, ...props }: Props) {
+  const { moving } = useMotion()
   const [burst, setBurst] = useState<{ n: number; x: number; y: number } | null>(null)
+  useEffect(() => { if (!moving) setBurst(null) }, [moving])
   const burning = variant === "primary" && lit && !props.disabled
   const click = (e: MouseEvent<HTMLButtonElement>) => {
-    if (burning) {
+    if (burning && moving) {
       const r = e.currentTarget.getBoundingClientRect()
       setBurst((b) => ({ n: (b?.n ?? 0) + 1, x: r.left + r.width / 2, y: r.top + r.height / 2 }))
     }
@@ -56,13 +59,13 @@ export function Button({ variant = "primary", size = "md", lit = true, overlay, 
       type={type}
       onClick={click}
       className={cn(
-        "relative isolate inline-flex shrink-0 items-center justify-center overflow-hidden whitespace-nowrap font-display uppercase select-none",
+        "relative isolate inline-flex shrink-0 items-center justify-center overflow-hidden whitespace-nowrap rounded-lg font-medium select-none",
         "transition-[color,box-shadow,translate] duration-150 active:translate-y-px",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-flame",
         "disabled:pointer-events-none disabled:opacity-40",
         sizes[size],
         variants[variant],
-        variant === "primary" && !lit && "text-white/40",
+        variant === "primary" && !lit && !props.disabled && "text-white/40",
         className,
       )}
       {...props}
@@ -71,7 +74,7 @@ export function Button({ variant = "primary", size = "md", lit = true, overlay, 
       {variant === "secondary" && <FireCanvas mode="molten" lit={false} igniteOnHover className="-z-10" />}
       <span className="relative inline-flex items-center gap-[inherit]">{children}</span>
       {overlay}
-      {burst && <Sparks key={burst.n} x={burst.x} y={burst.y} />}
+      {burst && <Sparks key={burst.n} x={burst.x} y={burst.y} onDone={() => setBurst(null)} />}
     </button>
   )
 }

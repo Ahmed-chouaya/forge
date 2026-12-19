@@ -1,36 +1,34 @@
+import { useMotion } from "./motion"
 import { useEffect, useState } from "react"
 import { cn } from "../cn"
 
 export type GlyphState = "thinking" | "reading" | "building" | "verifying" | "researching" | "waiting" | "stuck" | "done" | "idle" | "idea"
 
-const FRAMES: Record<GlyphState, number[][]> = {
-  thinking: [[0, 1, 4, 5], [1, 2, 5, 6], [5, 6, 9, 10], [4, 5, 8, 9]],
-  reading: [[0, 4, 8, 12], [1, 5, 9, 13], [2, 6, 10, 14], [3, 7, 11, 15]],
-  building: [[12, 13, 14, 15], [8, 9, 10, 11, 12, 13, 14, 15], [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]],
-  verifying: [[0, 2, 5, 7, 8, 10, 13, 15], [1, 3, 4, 6, 9, 11, 12, 14]],
-  researching: [[5], [1, 4, 6, 9], [0, 2, 5, 8, 10], [1, 4, 6, 9]],
-  waiting: [[5, 6, 9, 10]],
-  stuck: [[0, 3, 5, 6, 9, 10, 12, 15]],
-  done: [[3, 4, 6, 8, 9]],
-  idle: [[5]],
-  idea: [[1, 4, 5, 6, 9, 13]],
+const FRAMES: Record<GlyphState, string[]> = {
+  thinking: ["24578", "345678", "4678", "2578", "1258", "0125", "0123", "0367", "3678", "4578", "2458", "125", "0124", "013", "036", "367"],
+  reading: ["13456", "0238", "0267", "0357", "1678", "2578", "1456", "0358"],
+  building: ["1357", "1357", "012345678", "02468", "02468", "012345678"],
+  verifying: ["036", "147", "258", "147"],
+  researching: ["4", "13457", "1357", "01235678", "0268", "1357"],
+  waiting: ["345"],
+  stuck: ["02468"],
+  done: [""],
+  idle: ["4"],
+  idea: ["013457"],
 }
 
-const COLOR: Record<GlyphState, string> = {
-  thinking: "var(--color-flame)",
-  reading: "var(--color-spark)",
-  building: "var(--color-ember)",
-  verifying: "var(--color-flame)",
-  researching: "var(--color-spark)",
-  waiting: "var(--color-spark)",
-  stuck: "var(--color-danger)",
-  done: "var(--color-success)",
-  idle: "var(--color-line-strong)",
-  idea: "var(--color-spark)",
+const colors: Record<GlyphState, string> = {
+  thinking: "text-[#ffdaa9]",
+  reading: "text-[#a5dfff] [animation-delay:-6s]",
+  building: "text-[#ff9aa6] [animation-delay:-3s]",
+  verifying: "text-[#9feaff] [animation-delay:-7s]",
+  researching: "text-[#ffdaa9] [animation-delay:-1s]",
+  waiting: "text-spark",
+  stuck: "text-danger",
+  done: "text-success",
+  idle: "text-muted",
+  idea: "text-spark",
 }
-
-const SPEED: Partial<Record<GlyphState, number>> = { thinking: 440, reading: 170, building: 240, verifying: 440, researching: 420 }
-const FIRE = ["var(--color-ember)", "var(--color-flame)", "var(--color-spark)"]
 
 export const glyphLabel: Record<GlyphState, string> = {
   thinking: "Thinking",
@@ -45,30 +43,36 @@ export const glyphLabel: Record<GlyphState, string> = {
   idea: "Idea",
 }
 
-function useFrame(state: GlyphState) {
-  const [frame, setFrame] = useState(0)
-  const speed = SPEED[state]
-  useEffect(() => {
-    if (!speed || matchMedia("(prefers-reduced-motion: reduce)").matches) return
-    const t = setInterval(() => setFrame((f) => f + 1), speed)
-    return () => clearInterval(t)
-  }, [speed])
-  return frame
-}
-
 export function Glyph({ state, size = "sm", label, className }: { state: GlyphState; size?: "sm" | "lg"; label?: string; className?: string }) {
-  const frame = useFrame(state)
+  const { moving } = useMotion()
+  const [frame, setFrame] = useState(0)
   const frames = FRAMES[state]
-  const on = frames[frame % frames.length] ?? []
+  const active = frames.length > 1
+  useEffect(() => {
+    if (!active || !moving) return
+    const timer = setInterval(() => setFrame((f) => f + 1), 100)
+    return () => clearInterval(timer)
+  }, [active, moving])
+  const on = frames[frame % frames.length]!
   return (
-    <span
-      role="img"
-      aria-label={label ?? glyphLabel[state]}
-      className={cn("inline-grid shrink-0 gap-px", size === "lg" ? "auto-rows-[5px] grid-cols-[repeat(4,5px)]" : "auto-rows-[3px] grid-cols-[repeat(4,3px)]", className)}
-    >
-      {Array.from({ length: 16 }, (_, i) => (
-        <i key={i} className="bg-[#1e1712]" style={on.includes(i) ? { background: state === "building" ? FIRE[(i + frame) % 3] : COLOR[state] } : undefined} />
+    <span role="img" aria-label={label ?? glyphLabel[state]}
+      className={cn("inline-grid shrink-0 grid-cols-3 grid-rows-3", size === "lg" ? "size-[21px]" : "size-[15px]", colors[state], active && "pyre-glyph", className)}>
+      {state === "done" ? (
+        <svg className="col-span-full row-span-full" viewBox="0 0 5 5" fill="currentColor"><path d="M0 2h1v1h1V2h1V1h1V0h1v2H4v1H3v1H2v1H1V4H0Z" /></svg>
+      ) : Array.from({ length: 9 }, (_, i) => (
+        <i key={i} className={cn("bg-current", active && "transition-opacity duration-[115ms]", !on.includes(String(i)) && "opacity-10")} />
       ))}
     </span>
+  )
+}
+
+export function Activity({ state, detail }: { state: GlyphState; detail: React.ReactNode }) {
+  return (
+    <div className="grid w-full justify-items-center before:h-[9px] before:w-full before:rounded-t-md before:bg-black">
+      <div className="pyre-notch relative grid max-w-[calc(100%-22px)] justify-items-center gap-1 rounded-b-[19px] bg-black px-4 pt-1.5 pb-3 shadow-lg">
+        <span className="max-w-full truncate text-[13px] text-muted">{detail}</span>
+        <span className="flex items-center gap-2.5 text-title font-medium"><Glyph state={state} />{glyphLabel[state]}</span>
+      </div>
+    </div>
   )
 }

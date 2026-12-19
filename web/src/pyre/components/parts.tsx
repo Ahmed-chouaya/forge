@@ -4,7 +4,7 @@ import { cn } from "../cn"
 export function Meter({ value, label, className }: { value: number; label: string; className?: string }) {
   const pct = Math.round(Math.min(1, Math.max(0, value)) * 100)
   return (
-    <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className={cn("h-[3px] bg-line", className)}>
+    <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className={cn("h-1 overflow-hidden rounded-full bg-line", className)}>
       <span className={cn("block h-full", pct >= 100 ? "bg-danger" : "bg-muted")} style={{ width: `${pct}%` }} />
     </div>
   )
@@ -19,15 +19,15 @@ export function Bracket({ label, children, className }: { label: string; childre
 }
 
 export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="border border-line-strong px-1.5 font-mono text-label text-ink">{children}</kbd>
+  return <kbd className="rounded border bg-surface-2 border-line-strong px-1.5 font-mono text-label text-ink">{children}</kbd>
 }
 
 export function PageHeader({ title, sub, actions }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
   return (
     <header className="flex min-w-0 flex-wrap items-end justify-between gap-4">
       <div className="grid min-w-0 gap-1.5">
-        <h1 className="font-display text-head uppercase [overflow-wrap:anywhere] md:text-hero">{title}</h1>
-        {sub && <p className="max-w-[68ch] text-title text-muted">{sub}</p>}
+        <h1 className="font-[540] text-head tracking-[-0.045em] [overflow-wrap:anywhere] md:text-hero">{title}</h1>
+        {sub && <p className="max-w-[68ch] [overflow-wrap:anywhere] text-body text-muted">{sub}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </header>
@@ -43,7 +43,7 @@ const bannerTones = {
 
 export function Banner({ tone = "info", title, children, action, className }: { tone?: keyof typeof bannerTones; title?: ReactNode; children?: ReactNode; action?: ReactNode; className?: string }) {
   return (
-    <div role={tone === "danger" ? "alert" : "status"} className={cn("flex flex-wrap items-center justify-between gap-3 border px-4 py-3", bannerTones[tone], className)}>
+    <div role={tone === "danger" ? "alert" : "status"} className={cn("flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3", bannerTones[tone], className)}>
       <div className="grid min-w-0 gap-0.5">
         {title && <b className="font-bold">{title}</b>}
         {children && <span>{children}</span>}
@@ -60,7 +60,7 @@ export function ErrorNote({ error }: { error: string | null | undefined }) {
 
 export function EmptyState({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <div className="grid justify-items-center gap-4 border border-dashed border-line px-4 py-10 text-center text-muted">
+    <div className="grid justify-items-center gap-4 rounded-xl bg-surface border border-dashed border-line px-4 py-10 text-center text-muted">
       <p className="max-w-[60ch]">{children}</p>
       {action}
     </div>
@@ -69,8 +69,8 @@ export function EmptyState({ children, action }: { children: ReactNode; action?:
 
 export function Collapsible({ summary, count, defaultOpen, children, className }: { summary: ReactNode; count?: number; defaultOpen?: boolean; children: ReactNode; className?: string }) {
   return (
-    <details open={defaultOpen} className={cn("group border border-line", className)}>
-      <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-3 text-muted select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame [&::-webkit-details-marker]:hidden">
+    <details open={defaultOpen} className={cn("group rounded-xl bg-surface border border-line", className)}>
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-muted select-none hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame [&::-webkit-details-marker]:hidden">
         <span aria-hidden className="inline-block size-0 border-y-4 border-l-[6px] border-y-transparent border-l-current transition-transform duration-150 group-open:rotate-90" />
         <span className="grow">{summary}</span>
         {count !== undefined && <span className="tabular-nums">{count}</span>}
@@ -81,7 +81,7 @@ export function Collapsible({ summary, count, defaultOpen, children, className }
 }
 
 export function Flare({ trigger, className, ...props }: HTMLAttributes<HTMLDivElement> & { trigger: string | number }) {
-  return <div key={trigger} className={cn("border border-line shadow-[inset_3px_0_0_var(--color-line-strong)] animate-flare", className)} {...props} />
+  return <div key={trigger} className={cn("rounded-lg border border-line shadow-[inset_3px_0_0_var(--color-line-strong)] animate-flare", className)} {...props} />
 }
 
 export function useFlare() {

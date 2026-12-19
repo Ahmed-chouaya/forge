@@ -6,11 +6,11 @@ export function SettingRow({ name, help, children, aside, className }: { name: R
   return (
     <div className={cn("grid items-center gap-x-6 gap-y-2 border-b border-line px-4 py-3.5 last:border-b-0 min-[900px]:grid-cols-[240px_minmax(0,1fr)_auto]", className)}>
       <div className="grid gap-0.5">
-        <span className="text-ink">{name}</span>
+        <span className="font-medium text-ink">{name}</span>
         {help && <span className="text-label text-muted">{help}</span>}
       </div>
       <div className="min-w-0">{children}</div>
-      <div className="min-h-5 text-label min-[900px]:text-right">{aside}</div>
+      <div className="text-label max-[899px]:empty:hidden min-[900px]:text-right">{aside}</div>
     </div>
   )
 }

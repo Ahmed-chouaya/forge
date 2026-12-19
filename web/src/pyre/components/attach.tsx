@@ -8,7 +8,7 @@ export function AttachButton({ onFiles, accept = DEFAULT_ACCEPT, disabled, label
     <label
       title={label}
       className={cn(
-        "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center border border-line bg-surface text-muted transition-colors duration-150 hover:border-line-strong hover:text-ink focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-flame",
+        "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors duration-150 hover:border-line-strong hover:text-ink focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-flame",
         disabled && "pointer-events-none opacity-40",
       )}
     >
@@ -46,7 +46,7 @@ export function FileChip({ name, size, mime, state = "ready", error, thumbUrl, h
     </>
   )
   return (
-    <span className={cn("inline-flex max-w-64 min-h-11 items-stretch border bg-surface", state === "error" ? "border-danger/60" : "border-line")}>
+    <span className={cn("inline-flex max-w-64 min-h-11 items-stretch rounded-lg overflow-hidden border bg-surface", state === "error" ? "border-danger/60" : "border-line")}>
       {href ? <a href={href} target="_blank" rel="noreferrer" title={name} className="flex min-w-0 items-stretch focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">{body}</a> : <span className="flex min-w-0 items-stretch">{body}</span>}
       {onRemove && (
         <button type="button" aria-label={`Remove ${name || "pasted image"}`} onClick={onRemove} className="w-7 shrink-0 border-l border-line text-muted hover:text-danger focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">×</button>

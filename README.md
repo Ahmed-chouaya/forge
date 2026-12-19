@@ -1,4 +1,86 @@
-# forge
+<p align="center">
+  <img src="assets/lockup.png" alt="forge" width="300">
+</p>
+
+The quality gate for coding agents. A Rust runtime, a Node CLI, and a local app for every repository it watches. It turns a correction into a check, and makes that check impossible for an agent to get around.
+
+[![CI](https://github.com/Ahmed-chouaya/forge/actions/workflows/ci.yml/badge.svg)](https://github.com/Ahmed-chouaya/forge/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/Ahmed-chouaya/forge?label=release)](https://github.com/Ahmed-chouaya/forge/releases)
+[![license](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue)](LICENSE)
+![tests](https://img.shields.io/badge/tests-231%20passing-brightgreen)
+
+<p align="center">
+  <img src="assets/demo.gif" alt="forge check: a recorded TODO passes, one new TODO fails the build with its file, line and rule" width="880">
+</p>
+
+<p align="center"><i><code>forge check</code> on a small repo: the debt that already exists is tolerated, one new violation fails the build with the exact file, line and rule.</i></p>
+
+**In three lines:**
+
+- **Existing problems are recorded, not ignored.** The first run records the debt; after that the count may only go down.
+- **One new violation fails the run**, by file, line and rule, before an agent can call the work finished.
+- **Agents cannot loosen what constrains them.** Rules, checks, linter config, recorded debt and protected paths are outside their reach.
+
+[60-second demo](#try-it-in-60-seconds) · [how it works](#how-it-works) · [the forge app](#the-forge-app) · [what broke](#what-broke) · [known limits](#known-limits)
+
+## Install
+
+```sh
+git clone https://github.com/Ahmed-chouaya/forge.git && cd forge && ./install.sh
+```
+
+It checks Node 24+, git, Rust and Claude Code, installs dependencies and the headless browser, links `forge`, builds the app and starts it as a user service. Manual steps, if you prefer them:
+
+```sh
+npm install && npm link   # puts `forge` on your PATH
+forge app --open          # the local app, http://127.0.0.1:4545
+```
+
+## Try it in 60 seconds
+
+Needs Node 24 and git. Nothing else, no browser, no account.
+
+```sh
+git clone https://github.com/Ahmed-chouaya/forge.git && cd forge
+npm install && npm link          # puts `forge` on your PATH
+
+mkdir -p /tmp/forge-demo/src && cd /tmp/forge-demo && git init -q
+cat > src/cart.ts <<'JS'
+export const total = (n: number[]) => n.reduce((a, b) => a + b, 0); // TODO: discounts
+JS
+cat > forge.json <<'JSON'
+{ "version": 2,
+  "checks": [{ "name": "no-todo", "command": "grep -nH 'TODO' src/*.ts || true", "format": "lines",
+               "pattern": "^(?<file>[^:]+):(?<line>\\d+):\\s*(?<message>.*)$" }],
+  "verifiers": [], "method": {} }
+JSON
+git add -A && git commit -qm "one TODO"
+
+forge check                       # the existing TODO becomes recorded debt
+echo 'export const label = (n: number[]) => `${n.length} items`; // TODO: pluralise' >> src/cart.ts
+forge check                       # the new one fails the build, by file and by rule
+```
+
+The real output of those last two commands, pasted:
+
+```
+$ forge check
+PASS forge check (0.0 s)
+ok   no-todo · 1 finding(s)
+new problems: 0 · recorded debt 1 (started at 1)
+
+$ forge check
+FAIL forge check (0.0 s)
+ok   no-todo · 2 finding(s)
+new problems: 1 · recorded debt 1 (started at 1)
+
+src/cart.ts:2 no-todo/error
+  export const label = (n: number[]) => `${n.length} items`; // TODO: pluralise
+```
+
+That is the whole idea: the debt that already exists is recorded and tolerated, and one new violation stops the run with the exact line. `forge baseline` re-records debt after you pay some of it down.
+
+## How it works
 
 The environment for building software at scale and speed without losing quality. Agents ship fast; forge makes sure the codebase, which is the input for every future agent, only gets cleaner.
 
@@ -20,7 +102,44 @@ The pieces:
 - **The forge app** to set up, run and watch all of it (below).
 - **Presets**: optional starting points a team copies and then owns (`ts-web-poteto`: poteto's React rules; `python-ruff`).
 
-## Try it in 10 minutes
+## Use in a repo
+
+```sh
+cd your-repo
+forge init                       # forge.json from the tools this repo already uses; no opinions
+forge preset list                # optional starting points
+forge preset apply ts-web-poteto # copy one; you own the copy
+forge check
+forge verify                     # all features; or: forge verify pricing dashboard; or: forge verify --changed
+```
+
+Commit `forge.json`, `features.json`, `.forge/` (rules, baseline, scripts) and `.claude/skills/forge/`. Runs, evidence and the saved login stay local (`.gitignore`d).
+
+### forge.json (version 2)
+
+| Key | What |
+|---|---|
+| `checks` | The repository's checks: `{ name, command, format, pattern?, ratchet? }`. `format` is `eslint`, `oxlint`, `ruff` or `sarif` (JSON findings), `lines` (one finding per line, read with a regular expression with named groups `file`, `line`, `message`, optionally `rule`), or `exit` (pass/fail). Findings are ratcheted unless `ratchet: false` (then every finding fails). A tool that prints something it should not counts as a broken check, never as a pass. |
+| `verifiers` | `{ name, kind: "browser" }` opens each feature's page on the dev server, follows its steps, records video and screenshots, flags console errors, 5xx responses and phone overflow. `{ name, kind: "command", command, server? }` runs your command per feature with `FORGE_FEATURE_ID`, `FORGE_FEATURE`, `FORGE_EVIDENCE_DIR`, `FORGE_DEV_URL`; exit 0 passes; it must save evidence (video, screenshots, terminal recordings, request/response logs). |
+| `method` | `gate`, `ratchet`, `requireVerification`, `requireEvidence`, `protectConfig` (all on by default) and `protect` (paths agents may not touch at all). Only the owner changes it, in the app. |
+| `dev` | Agents may change this section without approval only through a setup-fix task. Forge tests the proposed setup on main with your existing checks and features unchanged. At least one targeted failure must pass and nothing that passed may fail. Only then does Forge commit the fix as `forge`. The other rules and checks stay under your control. `command` and `url` of the dev server, if the app has one. `services` (optional): extra processes the pages need, such as an API, as `[{ "name": "backend", "command": "…" }]`. Forge starts them itself for the page-opening part of every `forge verify` (an agent's and its own pre-merge check), after the dev server, each on a free port it picks for that run: `{port:<name>}` in `dev.command` and in every service command is filled with that port, `{port:dev}` with the dev server's (a service whose command lacks its own `{port:<name>}` is refused, so parallel checks never collide). A service is ready when it answers any HTTP request on `/` (180 s); its output is saved as `services/<name>.log` in the run's evidence; one that exits first, never answers or stops during the check fails the run with its last lines. Everything is stopped right after. A service's data must be per checkout (a SQLite file in the checkout, or a `worktree.setup` database), never a shared one. With services, every run signs in again (the saved 12-hour login belongs to another run's backend). Example: `"dev": { "command": "EXPO_PUBLIC_API_URL=http://127.0.0.1:{port:backend} npx expo start --web --port 8081", "url": "http://localhost:8081", "services": [{ "name": "backend", "command": "cd backend && python manage.py migrate && exec python manage.py runserver 127.0.0.1:{port:backend} --noreload" }] }`. |
+| `features` | `discover: "next-app-router"` to find pages automatically, `trace: "ts-imports"` to follow imports from changed files, `aliases`. |
+| `browser` | `auth` (login path and the env var names of the test user), `viewports` (`desktop`, `phone`), `ignoreConsole`. |
+| `rules` | Options read by the repository's own rule files (for example the `ts-web-poteto` rules' allowed folders). |
+| `agent.instructions` | Added to every agent task in this repository. |
+| `worktree` | `setup`, `teardown`, `env`, `copy` for each agent task's worktree. |
+
+Version 1 files are upgraded automatically (`forge init` writes the upgrade); checks, rules and recorded debt are kept.
+
+### features.json
+
+The product from the user's side. Each feature has an `id` and either a `path` (a screen) or `paths` (globs of the files it owns), an optional `verifier`, and optional `steps` for screens: `goto`, `click`, `fill {selector, value}`, `press {selector, key}`, `expectUrl` (regex), `expectText`, `expectVisible`, `wait`. `forge verify --changed` runs the features a change touches.
+
+### Making rules
+
+Corrections become rules in the repository's own tools: a rule for its linter (for oxlint or ESLint, a JavaScript plugin in `.forge/rules/local.mjs`), a Semgrep rule, or a small script check under `.forge/checks/` registered as a `lines` check. The app's rule forge and rule ideas do this for you; `forge baseline --add-rule <rule>` records a new rule's existing cases as debt.
+
+## Walk through the app in 10 minutes
 
 1. Open http://127.0.0.1:4545 (the app runs as a user service; `systemctl --user status forge-app`).
 2. Pick **sponsypal-forge** (the test copy of Sponsrs). **Overview** shows pass rates, lint debt, agent spend and every run; click a run for screenshots and videos.
@@ -35,6 +154,12 @@ Agents can never push, and the copy uses its own databases (`sponsrs_forge`, plu
 ## The forge app
 
 A Rust app (`app/`, axum) with a React UI built on the Pyre design system (`web/`, `web/src/pyre`). One binary, the UI is embedded.
+
+<p align="center">
+  <img src="assets/mark.gif" alt="the forge mark: a six by six pixel fire, still burning" width="48">
+</p>
+
+<p align="center"><i>The mark is a live canvas, not a drawing: <code>FireMark</code>, six cells wide, the same flame mode the composer burns with.</i></p>
 
 ```sh
 forge app --open        # builds on first run, then serves http://127.0.0.1:4545
@@ -132,56 +257,25 @@ While a trigger is enabled, ordinary Claude starts stop five percentage points b
 
 Forge is growing into a software company that builds and ships for you (`docs/designs/forge-company.md`): a chief of staff you talk to, departments (engineering, QA, security, operations, product research, and custom ones you approve), projects it can create within limits you set, and a ship policy per repository that says how far a verified change travels (a pull request, landing on GitHub's main after CI, staging, production with your approval). Agents never push; only forge's release code does, after the gate, as far as the policy allows. Levels Pull request and Land on main, and deploys with health checks and rollback, are built (Release tab, above); department triggers and Sentry intake are available in Automations. The phone and Linux desktop share the same inbox and engine.
 
-## Install
+## What broke
 
-```sh
-git clone <this repo> forge && cd forge && ./install.sh
-```
+Both of these were found by an outside audit that ran the CLI on a deliberately broken repo, not by this suite. Both are fixed, and each one now has a test.
 
-It checks Node 24+, git, Rust and Claude Code, installs dependencies and the headless browser, links `forge`, builds the app and starts it as a user service. Manual steps:
+| What a person did | What forge said before | What it says now |
+|---|---|---|
+| hand-edited `forge.json` with a check missing its `name` | `forge: Cannot read properties of undefined (reading 'file')` | `forge.json checks[0]: needs a string name` |
+| `forge preset apply ts-web-poteto` in a repo with no `forge.json` | `forge: ENOENT: no such file or directory, open '…/forge.json'` | `no forge.json in …: run forge init first` |
 
-Node 24+.
+The first one was two faults stacked: `parseOutput` returned `undefined` for an unknown format, and the ratchet then counted findings that were not there. A hand-edited file is a boundary, so `loadConfig` now validates every check (name, command, format) and names the entry that is wrong, and `parseOutput` refuses an unknown format instead of passing silently. The second was `applyPreset` reading `forge.json` directly instead of going through the same guard every other command uses.
 
-```sh
-cd ~/Projects/forge && npm install && npm link   # puts `forge` on your PATH
-```
+Both live in `test/config-errors.test.ts`: five tests, including the exact files above, so the messages cannot drift back into stack traces.
 
-## Use in a repo
+## Known limits
 
-```sh
-cd your-repo
-forge init                       # forge.json from the tools this repo already uses; no opinions
-forge preset list                # optional starting points
-forge preset apply ts-web-poteto # copy one; you own the copy
-forge check
-forge verify                     # all features; or: forge verify pricing dashboard; or: forge verify --changed
-```
-
-Commit `forge.json`, `features.json`, `.forge/` (rules, baseline, scripts) and `.claude/skills/forge/`. Runs, evidence and the saved login stay local (`.gitignore`d).
-
-### forge.json (version 2)
-
-| Key | What |
-|---|---|
-| `checks` | The repository's checks: `{ name, command, format, pattern?, ratchet? }`. `format` is `eslint`, `oxlint`, `ruff` or `sarif` (JSON findings), `lines` (one finding per line, read with a regular expression with named groups `file`, `line`, `message`, optionally `rule`), or `exit` (pass/fail). Findings are ratcheted unless `ratchet: false` (then every finding fails). A tool that prints something it should not counts as a broken check, never as a pass. |
-| `verifiers` | `{ name, kind: "browser" }` opens each feature's page on the dev server, follows its steps, records video and screenshots, flags console errors, 5xx responses and phone overflow. `{ name, kind: "command", command, server? }` runs your command per feature with `FORGE_FEATURE_ID`, `FORGE_FEATURE`, `FORGE_EVIDENCE_DIR`, `FORGE_DEV_URL`; exit 0 passes; it must save evidence (video, screenshots, terminal recordings, request/response logs). |
-| `method` | `gate`, `ratchet`, `requireVerification`, `requireEvidence`, `protectConfig` (all on by default) and `protect` (paths agents may not touch at all). Only the owner changes it, in the app. |
-| `dev` | **The plumbing**: how the app is started for a check. Agents may change it without asking you, but only through forge's setup-fix task, and forge applies the change only after it has run your unchanged bar on main with it (at least one failing feature passes, nothing that passed fails), then commits it as `forge`. Everything else in forge.json, features.json and `.forge/` is **the bar** (what counts as done) and stays yours. `command` and `url` of the dev server, if the app has one. `services` (optional): extra processes the pages need, such as an API, as `[{ "name": "backend", "command": "…" }]`. Forge starts them itself for the page-opening part of every `forge verify` (an agent's and its own pre-merge check), after the dev server, each on a free port it picks for that run: `{port:<name>}` in `dev.command` and in every service command is filled with that port, `{port:dev}` with the dev server's (a service whose command lacks its own `{port:<name>}` is refused, so parallel checks never collide). A service is ready when it answers any HTTP request on `/` (180 s); its output is saved as `services/<name>.log` in the run's evidence; one that exits first, never answers or stops during the check fails the run with its last lines. Everything is stopped right after. A service's data must be per checkout (a SQLite file in the checkout, or a `worktree.setup` database), never a shared one. With services, every run signs in again (the saved 12-hour login belongs to another run's backend). Example: `"dev": { "command": "EXPO_PUBLIC_API_URL=http://127.0.0.1:{port:backend} npx expo start --web --port 8081", "url": "http://localhost:8081", "services": [{ "name": "backend", "command": "cd backend && python manage.py migrate && exec python manage.py runserver 127.0.0.1:{port:backend} --noreload" }] }`. |
-| `features` | `discover: "next-app-router"` to find pages automatically, `trace: "ts-imports"` to follow imports from changed files, `aliases`. |
-| `browser` | `auth` (login path and the env var names of the test user), `viewports` (`desktop`, `phone`), `ignoreConsole`. |
-| `rules` | Options read by the repository's own rule files (for example the `ts-web-poteto` rules' allowed folders). |
-| `agent.instructions` | Added to every agent task in this repository. |
-| `worktree` | `setup`, `teardown`, `env`, `copy` for each agent task's worktree. |
-
-Version 1 files are upgraded automatically (`forge init` writes the upgrade); checks, rules and recorded debt are kept.
-
-### features.json
-
-The product from the user's side. Each feature has an `id` and either a `path` (a screen) or `paths` (globs of the files it owns), an optional `verifier`, and optional `steps` for screens: `goto`, `click`, `fill {selector, value}`, `press {selector, key}`, `expectUrl` (regex), `expectText`, `expectVisible`, `wait`. `forge verify --changed` runs the features a change touches.
-
-### Making rules
-
-Corrections become rules in the repository's own tools: a rule for its linter (for oxlint or ESLint, a JavaScript plugin in `.forge/rules/local.mjs`), a Semgrep rule, or a small script check under `.forge/checks/` registered as a `lines` check. The app's rule forge and rule ideas do this for you; `forge baseline --add-rule <rule>` records a new rule's existing cases as debt.
+- **The fence suite needs a real Linux fence.** Forge runs agents and repository commands inside bubblewrap + pasta. On GitHub's hosted runner pasta cannot create its namespace (`RTNETLINK answers: File exists`), so `available()` fails there and every test that needs a live fence returns early with a `skipped: ...` line in the log. Run the fence suite locally on Linux with `bubblewrap` and `passt` installed.
+- **One test is excluded in CI**, by name and in the open: `jobs::tests::a_restart_decides_each_job_from_its_pid_and_log` spawns a process and expects forge to see it alive after a reload. On the runner that process reads as gone every time while the rest of the suite passes. The workflow step says so in its name; locally it runs and passes.
+- **The app's UI is not covered by CI.** `forge app` builds a release binary and a browser bundle; the suite covers the CLI and the app's server routes, not the React screens.
+- **`forge check` on this repository is not green today**: `types` fails and the ratchet reports new problems from work in progress. CI runs the test suites, not `forge check` on forge itself.
 
 ## Develop
 
@@ -208,3 +302,7 @@ cargo test --release --locked --manifest-path desktop/Cargo.toml
 ```
 
 The phone check uses full Chromium, OpenSSL, a temporary local HTTPS proxy and an isolated engine. A simulated push subscription and a synthetic browser event keep notification testing local. The native Linux checks and owner-device limits are recorded in [the client design](docs/designs/forge-company-c5-c6.md).
+
+## License
+
+MIT or Apache-2.0, at your choice. See `LICENSE-MIT` and `LICENSE-APACHE`.

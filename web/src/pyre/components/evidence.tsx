@@ -21,7 +21,7 @@ export function EvidenceCard({ title, viewport, ok, flaky, path, at, shotUrl, vi
   onOpen: (view: EvidenceView) => void
 }) {
   return (
-    <article aria-label={`${title} on ${viewport}`} className={cn("grid content-start border bg-surface", ok ? "border-line" : "border-danger/60")}>
+    <article aria-label={`${title} on ${viewport}`} className={cn("grid content-start overflow-hidden rounded-xl border bg-surface", ok ? "border-line" : "border-danger/60")}>
       {shotUrl ? (
         <button type="button" onClick={() => onOpen({ kind: "image", url: shotUrl })} className="block border-b border-line bg-bg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame">
           <img src={shotUrl} alt={`Screenshot of ${title} (${viewport})`} loading="lazy" className="h-40 w-full object-cover object-top" />

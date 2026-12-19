@@ -1,4 +1,4 @@
-import { Badge, Button, Card, EmptyState, ErrorNote, List, ListRow, PageHeader } from "../pyre"
+import { Badge, Button, Card, EmptyState, ErrorNote, List, ListRow, FireHero } from "../pyre"
 import type { Company, Repo } from "../api"
 import { href } from "../hooks/useRoute"
 import { Markdown } from "../ui/Markdown"
@@ -11,7 +11,9 @@ export function Headquarters({ company, error, repos, inboxCount, working }: { c
   const b = company?.briefing
   return (
     <div className="grid max-w-5xl gap-6">
-      <PageHeader title="Headquarters" sub={state} actions={inboxCount > 0 && <Button onClick={() => { location.hash = href.inbox }}>Open Needs you</Button>} />
+      <FireHero title="Headquarters" sub={state}>
+        {inboxCount > 0 && <Button className="mt-4 justify-self-start" onClick={() => { location.hash = href.inbox }}>Open Needs you</Button>}
+      </FireHero>
       <ErrorNote error={error} />
       <Card title="Daily briefing" action={b && <a className="text-label text-flame hover:underline" href={href.chat(b.thread)}>Open the briefing chat</a>}>
         {b ? (

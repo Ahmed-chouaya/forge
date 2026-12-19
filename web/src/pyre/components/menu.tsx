@@ -75,7 +75,7 @@ export function Menu({ open, onClose, anchorRef, label, groups, value, onChange,
   const activeId = current ? optionId(current) : undefined
 
   return (
-    <div ref={panel} className={cn("absolute left-0 z-50 grid w-72 text-body max-w-[calc(100vw-2rem)] border border-line-strong bg-surface shadow-[0_12px_32px_rgba(0,0,0,.6)]", above ? "bottom-full mb-1" : "top-full mt-1")}>
+    <div ref={panel} className={cn("absolute left-0 z-50 grid rounded-xl w-72 text-body max-w-[calc(100vw-2rem)] border border-line-strong bg-surface shadow-[0_12px_32px_rgba(0,0,0,.6)]", above ? "bottom-full mb-1" : "top-full mt-1")}>
       {filter && (
         <div className="border-b border-line p-2">
           <input
@@ -90,7 +90,7 @@ export function Menu({ open, onClose, anchorRef, label, groups, value, onChange,
             onChange={(e) => { setQuery(e.target.value); setActive(0) }}
             onKeyDown={key}
             placeholder={`Filter ${label.toLowerCase()}`}
-            className="h-8 w-full border border-line bg-bg px-2.5 text-body text-ink placeholder:text-muted focus:border-flame focus:outline-none"
+            className="h-8 w-full rounded-lg border border-line bg-bg px-2.5 text-body text-ink placeholder:text-muted focus:border-flame focus:outline-none"
           />
         </div>
       )}
@@ -106,7 +106,7 @@ export function Menu({ open, onClose, anchorRef, label, groups, value, onChange,
       >
         {shown.map((g, gi) => (
           <div key={gi} role="group" aria-label={g.label}>
-            {g.label && <div className="px-3 pt-2 pb-1 text-label text-muted uppercase">{g.label}</div>}
+            {g.label && <div className="px-3 pt-2 pb-1 text-label text-muted">{g.label}</div>}
             {g.options.map((o) => {
               const selected = o.value === value
               const isActive = current === o
@@ -121,8 +121,8 @@ export function Menu({ open, onClose, anchorRef, label, groups, value, onChange,
                   onClick={() => pick(o)}
                   onPointerMove={() => { const i = enabled.indexOf(o); if (i >= 0) setActive(i) }}
                   className={cn(
-                    "grid cursor-pointer grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-x-2 border-l-2 px-3 py-1.5",
-                    isActive ? "border-flame bg-surface-2" : "border-transparent",
+                    "grid cursor-pointer grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-x-2 mx-1 rounded-md px-2 py-1.5",
+                    isActive && "bg-surface-2 outline-2 -outline-offset-2 outline-flame",
                     o.disabled && "cursor-default text-muted",
                   )}
                 >

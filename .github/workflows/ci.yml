@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install the headless browser the verifier uses
+        run: npx playwright install --with-deps chromium
+
+      # The fence tests run code inside bubblewrap + pasta, and the app's tests commit in temp repos
+      # that get their own HOME, so the identity has to come from the environment, not from ~/.gitconfig.
+      - name: Prepare the machine the app's tests need
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap passt
+      - name: Give git an identity the tests' throwaway HOMEs keep
+        run: |
+          echo "GIT_AUTHOR_NAME=forge CI" >> "$GITHUB_ENV"
+          echo "GIT_AUTHOR_EMAIL=ci@forge.invalid" >> "$GITHUB_ENV"
+          echo "GIT_COMMITTER_NAME=forge CI" >> "$GITHUB_ENV"
+          echo "GIT_COMMITTER_EMAIL=ci@forge.invalid" >> "$GITHUB_ENV"
+
+      # npm test = node --test test/*.test.ts (checks, ratchet, gate, presets, verifiers)
+      #            then cargo test --manifest-path app/Cargo.toml (the app)
+      # Split here so the one test that GitHub's runner cannot run is named, not hidden: see
+      # "Known limits" in the README.
+      - name: Test, node suite
+        run: node --test test/*.test.ts
+
+      - name: Test, the Rust app
+        run: cargo test --manifest-path app/Cargo.toml -- --skip a_restart_decides_each_job_from_its_pid_and_log

@@ -22,7 +22,7 @@ export function Login({ onDone }: { onDone: () => void }) {
   }
   return (
     <main className="grid min-h-screen place-items-center px-4">
-      <form className="grid w-full max-w-sm gap-5 border border-line bg-surface p-6" onSubmit={(e) => { e.preventDefault(); void submit() }}>
+      <form className="grid w-full max-w-sm gap-5 rounded-xl border border-line bg-surface p-6" onSubmit={(e) => { e.preventDefault(); void submit() }}>
         <span className="flex items-center gap-2 font-display text-base uppercase"><FireMark size={18} />Forge</span>
         <p className="text-muted">This device is not on the forge machine. Enter the remote access password.</p>
         <Input label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
