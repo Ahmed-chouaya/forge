@@ -13,9 +13,9 @@ export function memAvailable(text: string): number | null {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 /** flock(1) on a read-only descriptor, held until the helper's stdin closes (also when this process dies). */
-function tryFlock(file: string): Promise<(() => void) | null> {
+function tryFlock(file: string, helper?: string): Promise<(() => void) | null> {
   return new Promise((resolve) => {
-    const child = spawn("sh", ["-c", 'exec 9<"$1"; flock -n 9 && { echo ok; exec cat >/dev/null; }; exit 1', "lock", file], { stdio: ["pipe", "pipe", "ignore"] });
+    const child = helper ? spawn(helper, ["hold-lock", file], { stdio: ["pipe", "pipe", "ignore"] }) : spawn("sh", ["-c", 'exec 9<"$1"; flock -n 9 && { echo ok; exec cat >/dev/null; }; exit 1', "lock", file], { stdio: ["pipe", "pipe", "ignore"] });
     child.on("error", () => resolve(null));
     child.stdout.once("data", () => resolve(() => child.stdin.end()));
     child.on("exit", () => resolve(null));
@@ -50,7 +50,7 @@ export async function takeCheckLock(log: (line: string) => void = console.log, e
       await sleep(Math.min(5000, deadline - Date.now()));
       continue;
     }
-    const release = await tryFlock(file);
+    const release = await tryFlock(file, process.platform === "linux" ? undefined : env.FORGE_LOCK_HELPER ?? env.FORGE_WRAP);
     if (release) return release;
     reason = "the browser-check lock is busy";
     if (!toldLock) log("waiting for the browser-check lock: another check is opening pages on this machine (one at a time)");

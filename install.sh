@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-if [[ "$(uname -s)" != Linux ]]; then
-  echo "Run the Forge engine installer inside a Linux VM or on a Linux host. Open Forge in your browser from this device. See README.md under Install." >&2
+os=$(uname -s)
+if [[ "$os" != Linux && "$os" != Darwin ]]; then
+  echo "On Windows run install.ps1 in PowerShell. This installer supports Linux and macOS." >&2
   exit 1
 fi
 
@@ -16,7 +17,9 @@ need cargo "install Rust (https://rustup.rs)"
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || { echo "forge needs Node 24 or newer (found $(node -v))" >&2; exit 1; }
 command -v claude >/dev/null 2>&1 || echo "Claude Code is missing. Install it for Claude agents or use OpenCode."
 
-if ! bwrap --version 2>/dev/null | awk -F'[ .]' '$2 > 0 || $3 >= 11 {ok=1} END {exit !ok}' ||
+if [[ "$os" == Darwin ]]; then
+  need sandbox-exec "Seatbelt is required for isolated work"
+elif ! bwrap --version 2>/dev/null | awk -F'[ .]' '$2 > 0 || $3 >= 11 {ok=1} END {exit !ok}' ||
    ! command -v pasta >/dev/null || ! command -v ip >/dev/null; then
   echo "Forge can open, but isolated work needs bubblewrap 0.11+, pasta (passt), iproute2 and working Linux namespaces. Check App settings after installation." >&2
 fi
@@ -31,7 +34,7 @@ npm link
 echo "· building the app"
 npm run app:build
 
-if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+if [[ "$os" == Linux ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
   echo "· starting the app as a user service"
   forge app --install "$@"
 else

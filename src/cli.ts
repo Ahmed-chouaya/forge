@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { reviewTier, touchedPaths } from "./review-tier.ts";
 import { installAppBin, serviceUnit } from "./app-install.ts";
@@ -185,13 +186,14 @@ async function main() {
     case "app": {
       if (values.host) console.warn("--host has retired. Use App settings → Remote access to set up Tailscale.");
       if (!/^[0-9]+$/.test(values.port!) || Number(values.port) < 1 || Number(values.port) > 65535 || Number(values.port) === 4547) throw new Error("Choose a local port from 1 to 65535. Port 4547 is reserved for remote access.");
-      const here = new URL("../", import.meta.url).pathname;
-      const bin = `${here}app/target/release/forge-app`;
+      const here = fileURLToPath(new URL("../", import.meta.url));
+      const bin = `${here}app/target/release/forge-app` + (process.platform === "win32" ? ".exe" : "");
       if (!existsSync(bin)) {
         console.log("building the forge app (first run)…");
-        const res = spawnSync("npm", ["run", "app:build"], { cwd: here, stdio: "inherit" });
+        const res = spawnSync("npm", ["run", "app:build"], { cwd: here, stdio: "inherit", shell: process.platform === "win32" });
         if (res.status !== 0) throw new Error("building the app failed");
       }
+      if (values.install && process.platform !== "linux") throw new Error("Use forge app --open on this system. --install requires systemd.");
       if (values.install) {
         const unitDir = `${process.env.HOME}/.config/systemd/user`;
         mkdirSync(unitDir, { recursive: true });
@@ -206,7 +208,9 @@ async function main() {
       }
       const args = ["--port", values.port!];
       if (values.open) args.push("--open");
-      spawnSync(bin, args, { stdio: "inherit" });
+      const launched = spawnSync(bin, args, { stdio: "inherit" });
+      if (launched.error) throw launched.error;
+      process.exitCode = launched.status ?? 1;
       return;
     }
     case "ui":

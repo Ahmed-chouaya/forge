@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { copyFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -23,4 +24,4 @@ export function serviceUnit({ bin, port, path, totalBytes }: { bin: string; port
   return `[Unit]\nDescription=Forge app (http://127.0.0.1:${port})\n\n[Service]\nExecStart=${bin} --port ${port}\nEnvironment=PATH=${path}\nRestart=on-failure\nKillMode=process\nMemoryMax=${max}\nMemorySwapMax=0\nOOMPolicy=continue\n\n[Install]\nWantedBy=default.target\n`;
 }
 
-if (import.meta.main) console.log(`installed ${installAppBin(new URL("../app/target/release/forge-app", import.meta.url).pathname)}`);
+if (import.meta.main) console.log(`installed ${installAppBin(fileURLToPath(new URL("../app/target/release/forge-app", import.meta.url)) + (process.platform === "win32" ? ".exe" : ""))}`);

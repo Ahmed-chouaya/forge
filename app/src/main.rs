@@ -2682,7 +2682,7 @@ async fn run() -> anyhow::Result<()> {
     };
     let app_dir = store::forge_home().join("app");
     std::fs::create_dir_all(&app_dir)?;
-    let engine_lock = std::fs::OpenOptions::new().create(true).append(true).open(app_dir.join("engine.lock"))?;
+    let engine_lock = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(app_dir.join("engine.lock"))?;
     engine_lock.try_lock().map_err(|e| anyhow::anyhow!("Cannot lock the Forge data folder. Use a separate FORGE_HOME for another engine. {e}"))?;
     println!("forge app: http://{host}:{port}");
     // Every fence leaves out the port this app really listens on (sandbox::forge_ports), also in child processes.

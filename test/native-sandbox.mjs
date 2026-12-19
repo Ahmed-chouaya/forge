@@ -1,0 +1,48 @@
+import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
+import { createServer } from "node:net";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { execFile } from "node:child_process";
+
+const base = mkdtempSync(join(tmpdir(), "Forge isolation "));
+const repo = join(base, "project");
+const allowed = join(base, "output");
+const priv = join(base, "private");
+const exe = resolve("app/target/debug/forge-app" + (process.platform === "win32" ? ".exe" : ""));
+const env = { ...process.env, FORGE_HOME: join(base, "data"), EXAMPLE_SECRET: "hidden" };
+const servers = [createServer(s => s.end()), createServer(s => s.end())];
+try {
+  mkdirSync(repo);
+  mkdirSync(allowed);
+  writeFileSync(priv, "hidden");
+  for (const s of servers) await new Promise(resolve => s.listen(0, "127.0.0.1", resolve));
+  const [ok, blocked] = servers.map(s => s.address().port);
+  const script = [
+    'const fs = require("fs"), net = require("net");',
+    'if (process.env.EXAMPLE_SECRET) throw Error("environment leak");',
+    'if (fs.existsSync(process.argv[1]) && (() => {try { fs.readFileSync(process.argv[1]); return true } catch { return false }})()) throw Error("private data");',
+    'fs.writeFileSync("discard", "temporary"); fs.writeFileSync(process.argv[2], "ok");',
+    'net.connect(+process.argv[3], "127.0.0.1").on("connect", () => console.log("allowed"));',
+    'net.connect(+process.argv[4], "127.0.0.1").on("connect", () => process.exit(2)).on("error", () => console.log("blocked"));',
+  ].join("\n");
+  const args = ["wrap", "--cwd", repo, "--evidence", allowed, "--to-host", String(ok), "--", process.execPath, "-e", script, priv, join(allowed,"result"), String(ok), String(blocked)];
+  if (process.platform === "win32" && !(await import("../src/windows/node_modules/@microsoft/mxc-sdk/dist/v1/index.js")).getPlatformSupport().availableMethods.includes("processcontainer")) {
+    const result = spawnSync(exe, args, { env, cwd: base, encoding: "utf8", timeout: 20000 });
+    assert.match(result.stderr, /lacks MXC ProcessContainer/);
+    assert(!existsSync(join(allowed, "result")));
+    console.log("::warning::Runner lacks MXC ProcessContainer. Verified refusal only. Successful Windows agent execution still requires a capable Windows machine.");
+  } else {
+    const result = await promisify(execFile)(exe, args, { env, cwd: base, timeout: 30000 });
+    assert.match(result.stdout, /allowed/);
+    assert.match(result.stdout, /blocked/);
+    assert.equal(readFileSync(join(allowed, "result"), "utf8"), "ok");
+    assert(!existsSync(join(repo, "discard")));
+    console.log("Native isolation enforced on", process.platform);
+  }
+} finally {
+  for (const s of servers) s.close();
+  rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+}

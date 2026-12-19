@@ -1,6 +1,6 @@
 // Start the actual embedded app in a clean profile. Never register the Forge checkout.
 import { strict as assert } from "node:assert";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -27,6 +27,8 @@ try {
     return data;
   };
   assert.deepEqual(await api("repos"), []);
+  const duplicate = spawnSync(exe, ["--port", String(await freePort())], { env, cwd: temp, timeout: 5000, encoding: "utf8" });
+  assert.match(duplicate.stderr, /Cannot lock the Forge data folder/);
   await api("remote", { password: crypto.randomUUID() }, "PUT");
   assert.equal((await api("remote")).enabled, true);
   const repo = join(temp, "hello world");

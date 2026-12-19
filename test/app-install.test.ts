@@ -35,16 +35,18 @@ test("installer checks the engine platform before installation and warns about m
     uname() { echo "$PLATFORM"; }
     node() { return 0; }
     cargo() { return 0; }
+    sandbox-exec() { return 0; }
     npm() { exit 77; }
     bwrap() { echo "bubblewrap $VERSION"; }
     pasta() { return 0; }
     ip() { return 0; }
     ${script}
   `], { cwd: home, env: { HOME: home, PATH: process.env.PATH, PLATFORM: os, VERSION: version }, encoding: "utf8" });
-  for (const os of ["Darwin", "MINGW64_NT"]) {
-    const result = run(os, "0.11.0");
+  assert.equal(run("Darwin", "").status, 77);
+  {
+    const result = run("MINGW64_NT", "0.11.0");
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /Linux VM/);
+    assert.match(result.stderr, /install.ps1/);
     assert.deepEqual(readdirSync(home), []);
   }
   for (const version of ["0.10.0", "0.11.0", "1.0.0"]) {

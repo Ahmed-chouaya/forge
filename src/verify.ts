@@ -111,6 +111,7 @@ async function startOn(root: string, dev: { command: string; url: string }, port
 
 export function processesIn(root: string): number[] {
   const pids: number[] = [];
+  if (process.platform !== "linux") return [];
   for (const entry of readdirSync("/proc")) {
     if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
     try {
@@ -164,7 +165,8 @@ export async function ensureServer(root: string, config: ForgeConfig, ports: Rec
 function stopServer(child: ChildProcess | null) {
   if (child?.pid) {
     try {
-      process.kill(-child.pid, "SIGTERM");
+      if (process.platform === "win32") execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      else process.kill(-child.pid, "SIGTERM");
     } catch {}
   }
 }
@@ -212,7 +214,8 @@ async function stopAll(server: ChildProcess | null, running: Running[]) {
   const groups = [server, ...running.map((r) => r.child)].map((c) => c?.pid).filter((p): p is number => Boolean(p));
   const signal = (pid: number, sig: NodeJS.Signals | 0) => {
     try {
-      process.kill(-pid, sig);
+      if (process.platform === "win32" && sig) execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+      else process.kill(process.platform === "win32" ? pid : -pid, sig);
       return true;
     } catch {
       return false;
