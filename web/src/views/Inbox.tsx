@@ -6,7 +6,6 @@ import { href } from "../hooks/useRoute"
 import { usePoll } from "../hooks/usePoll"
 import { ago } from "../ui/format"
 
-// `repo` is missing only for the briefing, which belongs to no project.
 export type InboxItem = { key: string; repo?: Repo; kind: "review" | "failed" | "verify" | "automation" | "team" | "briefing" | "release"; title: string; detail: string; link: string; job?: Job; at: number }
 type ScheduleLite = { id: string; repo: string; name: string; action?: string; lastNote: string | null; lastRun: number | null; enabled: boolean }
 
@@ -36,7 +35,6 @@ export function inboxItems(repos: Repo[], jobs: Job[], schedules: ScheduleLite[]
     if (r.ship?.deployText) items.push({ key: `deploy-${r.root}`, repo: r, kind: "release", title: `${r.name}: a deploy needs you`, detail: r.ship.deployText, link: href.repo(r.id, "release"), at: Date.now() / 1000 })
   }
   for (const sch of schedules) {
-    // A briefing forge could not request (a failed chief turn shows in the Briefing chat instead).
     if (sch.action === "briefing" && sch.enabled && sch.lastNote?.startsWith("failed:")) {
       items.push({ key: `briefing-${sch.lastRun}`, kind: "briefing", title: "The daily briefing failed", detail: sch.lastNote.slice(8, 160), link: href.dept("office"), at: sch.lastRun ?? 0 })
     }

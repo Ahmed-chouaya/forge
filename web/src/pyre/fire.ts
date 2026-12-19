@@ -1,14 +1,7 @@
-// Pyre pixel-fire engine. Framework-free: give it a <canvas> inside a positioned parent.
-//
-// "molten": fire fills the box from the bottom like a liquid gauge, flames bend toward the
-//   pointer, a press sends a burst. Adapted from Serafim's PixelFireButton (MIT, 21st.dev).
-// "flame": the classic doom-fire spread, translucent above the background.
-//   github.com/filipedeschamps/doom-fire-algorithm
-
 const STEPS = 38
 export const CELL = 3
-const TICK = 1000 / 30 // 30fps reads closer to the original than 60
-const EMBER = [218, 58, 0] as const // keep in sync with --color-ember
+const TICK = 1000 / 30
+const EMBER = [218, 58, 0] as const
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
@@ -38,9 +31,7 @@ export type FireMode = "molten" | "flame"
 export interface FireOptions {
   mode: FireMode
   lit: boolean
-  /** Also burn while the parent is hovered or keyboard-focused. */
   igniteOnHover?: boolean
-  /** flame mode: how high the flames reach, as a fraction of the canvas height. */
   reach?: number
   paused?: boolean
 }
@@ -85,26 +76,23 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
     const top = STEPS - 1
 
     if (!molten) {
-      // average decay chosen so flames die out at `reach` of the height
       const cool = (2 * top) / ((opts.reach ?? 1) * rows) + 1
       for (let x = 0; x < cols; x++) heat[(rows - 1) * cols + x] = on ? top : 0
       spread(() => (Math.random() * cool) | 0)
       return
     }
 
-    // churning waterline: random walk per column, smoothed 1-2-1
     for (let x = 0; x < cols; x++)
       waterline[x] = Math.max(-4, Math.min(4, (waterline[x] ?? 0) + (Math.random() - 0.5) * 1.6))
     for (let x = 1; x < cols - 1; x++)
       waterline[x] = ((waterline[x - 1] ?? 0) + (waterline[x] ?? 0) * 2 + (waterline[x + 1] ?? 0)) / 4
 
-    const cool = on ? 0 : 1 // harsher cooling while going out
+    const cool = on ? 0 : 1
     spread(() => 1 + cool + ((Math.random() * 2.4) | 0))
 
     const churn = level * (1 - level) * 4
     const fill = level * (rows + 6)
 
-    // press pulse: spikes on press, sustains while held, decays after
     if (pressed && !wasPressed) burst = 1
     wasPressed = pressed
     burst = pressed ? Math.max(burst * 0.86, 0.45) : burst * 0.8
@@ -113,7 +101,7 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
     for (let x = 0; x < cols; x++) {
       const surface = rows - 1 - Math.floor(fill + (waterline[x] ?? 0) * (0.4 + churn))
       if (level > 0.02 && surface >= 0 && surface < rows) {
-        heat[surface * cols + x] = top // the molten surface line burns at max heat
+        heat[surface * cols + x] = top
         if (surface + 1 < rows) heat[(surface + 1) * cols + x] = top
       }
       if (level <= 0.97) continue
@@ -126,7 +114,7 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
         heat[(rows - 1) * cols + x] = top
         if (Math.random() < 0.7) heat[(rows - 2) * cols + x] = top - 1
         const d = x - pointerX
-        const near = Math.exp(-(d * d) / 18) // flames lean toward the pointer
+        const near = Math.exp(-(d * d) / 18)
         if (near > 0.35 && rows > 2) heat[(rows - 3) * cols + x] = top
         if (near > 0.7 && rows > 3) heat[(rows - 4) * cols + x] = top - 2
       } else if (Math.random() < 0.55) {
@@ -135,7 +123,6 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
     }
   }
 
-  // Solid molten body below the fill line (blended over ember), translucent flames above.
   function render() {
     if (!img) return
     if (level === 0 && maxHeat === 0 && !burning()) {
@@ -167,7 +154,6 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
     ctx!.putImageData(img, 0, 0)
   }
 
-  // Reduced motion: no animation, just the end state (solid molten, or one still frame of flame).
   function drawStill() {
     if (molten) {
       level = burning() ? 1 : 0
@@ -189,7 +175,7 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
     waterline = new Float32Array(c)
     img = ctx!.createImageData(c, r)
     if (reduced) return drawStill()
-    if (!molten && burning()) for (let i = 0; i < r * 2; i++) tick() // flames up on first paint
+    if (!molten && burning()) for (let i = 0; i < r * 2; i++) tick()
     render()
   }
 

@@ -40,7 +40,6 @@ export function Composer({ label, onSubmit, tools, action, files, onFiles, busy,
     <div
       {...dropHandlers}
       className={cn(
-        // min-w-0: in a grid or flex row the composer may shrink below its tools' full width, so Send never clips.
         "relative isolate min-w-0 rounded-2xl border bg-surface transition-colors duration-150 focus-within:z-30",
         drag ? "border-dashed border-spark" : hot ? "border-flame after:absolute after:inset-x-4 after:bottom-[-1px] after:z-10 after:h-[2px] after:animate-smolder after:bg-[repeating-linear-gradient(90deg,var(--color-ember)_0_6px,var(--color-flame)_6px_9px,var(--color-spark)_9px_12px)] after:bg-size-[24px_2px]" : "border-line-strong",
         className,

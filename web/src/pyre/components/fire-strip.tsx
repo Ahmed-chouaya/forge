@@ -1,7 +1,6 @@
 import { FireCanvas } from "./fire-canvas"
 import { cn } from "../cn"
 
-/** Decorative doom fire along the bottom edge of a `relative` section. One per page, at most. */
 export function FireStrip({ height = 96, lit = true, className }: { height?: number | string; lit?: boolean; className?: string }) {
   return (
     <div

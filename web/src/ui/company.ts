@@ -1,17 +1,14 @@
 import type { Company, Department } from "../api"
 import type { Schedule } from "../views/Automations"
 
-// Engineering, Quality and Release are what forge already does: shown as departments, never records, no switch.
 export const FIXED: { id: string; name: string; purpose: string }[] = [
   { id: "engineering", name: "Engineering", purpose: "Each project's team: lead, workers, verifier." },
   { id: "quality", name: "Quality", purpose: "Verifier, Sparks, Judge and gate. Cannot be switched off." },
   { id: "release", name: "Release", purpose: "Ships and deploys each project by its ship policy (Release tab)." },
 ]
 
-// Built-in records: they can be switched off, never removed.
 export const BUILTIN_IDS = ["product", "maintenance", "support", "office"]
 
-// The seven built-in entries in a fixed order; custom departments follow.
 const ORDER = ["office", "product", "engineering", "quality", "release", "maintenance", "support"]
 
 export type Entry = { id: string; name: string; purpose: string; record?: Department }

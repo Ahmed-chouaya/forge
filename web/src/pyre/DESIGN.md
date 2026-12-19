@@ -33,6 +33,8 @@ This folder is the whole system. Copy it into any React + Tailwind v4 app; it ha
 
 ## Layout
 
+The `cn` helper joins class names. Avoid conflicting Tailwind utilities in the same list.
+
 - Screens are built from Pyre parts only. If a pattern repeats, it becomes a component here first (with the owner's approval).
 - **Saving.** A settings row saves when it changes: switches, selects and levels at once, text fields on blur or Enter. The row shows "Saved" for 2 s, or the error, and a failed save puts back the server's value. No page-level Save buttons. Turning off anything that loosens the rules agents work under asks for confirmation first; turning it on does not.
 - **App-wide states.** A state that holds the whole app (Stopped) is a `Banner` at the top of every page, phone included, not only in the sidebar. What it did (agents cancelled, agents left running) is kept with the state on the server, so every tab says the same. A screen that scrolls inside itself (a chat) uses `AppShell fill` and `flex-1 min-h-0`, never a viewport calc, so any banner fits and the page itself never scrolls. Its emergency action (Stop everything) is pinned near the top of the sidebar. Undoing it when that restarts work at once (Start again) asks first.
@@ -158,6 +160,8 @@ Silkscreen is uppercase-only in practice. Never set paragraphs in it.
 | `startFire(canvas, options)` | Same options | Framework-free engine for non-React code. Returns `{ setLit, stop }`. |
 
 ## Fire behaviour
+
+The engine runs at 30 frames per second. Change `lit` through `setLit` so a button keeps its flame state between interactions.
 
 | Moment | Part | Motion |
 |---|---|---|

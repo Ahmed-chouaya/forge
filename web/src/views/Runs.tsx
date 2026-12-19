@@ -132,13 +132,11 @@ function Review({ repoId, job, reload, shipLevel }: { repoId: number; job: Job; 
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [refused, setRefused] = useState(false)
   const isolated = Boolean(job.worktree)
-  // An open or landed pull request: Discard would remove the checkout of an open PR.
   const review = job.review ?? ""
   const onGithub = /^pr #\d+ closed$/.test(review) ? "Pull request closed on GitHub" : /^pr #\d+$/.test(review) ? "Pull request open on GitHub" : review.startsWith("landed") ? "Landed on GitHub" : null
   const done = Boolean(job.review?.startsWith("merged")) || job.review === "discarded" || job.review === "approved" || Boolean(onGithub)
   const ships = shipLevel !== undefined && shipLevel !== "local"
   const handedOff = /^pr #\d+ waits for you$/.test(review)
-  // Ship it names the commit this page shows; forge refuses it if the work changed since.
   const shown = usePoll(() => (ships && isolated && !done ? api<JobDiff>(`/api/jobs/${encodeURIComponent(job.id)}/diff`) : Promise.resolve(null)), 5000, `shown-${job.id}-${ships}`)
   const sha = shown.data?.head ?? null
   const act = async (action: string) => {

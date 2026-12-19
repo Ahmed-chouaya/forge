@@ -1,7 +1,6 @@
 import { useRef, useLayoutEffect, type ReactNode } from "react"
 import { cn } from "../cn"
 
-/** Modal on the native <dialog>: Esc and the close button dismiss it; focus returns to the opener. */
 export function Dialog({ open, onClose, title, children, className, wide }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; className?: string; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {

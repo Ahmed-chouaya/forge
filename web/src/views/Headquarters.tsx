@@ -5,7 +5,6 @@ import { Markdown } from "../ui/Markdown"
 import { ago } from "../ui/format"
 import { entries, nextRun, routinesOf, when } from "../ui/company"
 
-// The company's home: the latest briefing, what waits for the owner, and the departments.
 export function Headquarters({ company, error, repos, inboxCount, working }: { company: Company | null; error: string | null; repos: Repo[]; inboxCount: number; working: number }) {
   const state = [`${working} agent${working === 1 ? "" : "s"} working`, `${repos.length} project${repos.length === 1 ? "" : "s"}`, inboxCount ? `${inboxCount} ${inboxCount === 1 ? "thing needs" : "things need"} you` : "nothing needs you"].join(" · ")
   const b = company?.briefing

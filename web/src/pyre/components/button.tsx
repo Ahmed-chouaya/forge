@@ -6,12 +6,9 @@ import { cn } from "../cn"
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
   ref?: Ref<HTMLButtonElement>
-  /** primary: molten fire CTA. secondary: solid dark, ignites on hover. ghost: solid dark, no fire. */
   variant?: "primary" | "secondary" | "ghost"
   size?: "sm" | "md" | "lg"
-  /** primary only: fire on or out. Out = dark base, dimmed label (use while waiting or locked). */
   lit?: boolean
-  /** Absolute layers above the fire, e.g. a spinner or success check. */
   overlay?: ReactNode
 }
 

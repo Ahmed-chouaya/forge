@@ -9,7 +9,6 @@ import { Note, when as timing, type Schedule } from "./Automations"
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-// One department: its switch, model, projects and routines across projects. Office of the chief holds the briefing.
 export function Department({ id, company, repos, reload }: { id: string; company: Company | null; repos: Repo[]; reload: () => Promise<void> }) {
   const { run, note } = useSaveQueue()
   const [error, setError] = useState<string | null>(null)
@@ -23,7 +22,6 @@ export function Department({ id, company, repos, reload }: { id: string; company
   const nameOf = (root: string) => repos.find((r) => r.root === root)?.name ?? root.split("/").at(-1) ?? root
   const idOf = (root: string) => repos.find((r) => r.root === root)?.id
 
-  // Each change is made on the departments as they are now, so two quick changes never undo each other.
   const change = (field: string, f: (d: Dept) => Dept | null) =>
     void run(field, async () => {
       const fresh = await api<Company>("/api/company")
@@ -146,7 +144,6 @@ export function Department({ id, company, repos, reload }: { id: string; company
             <div className="flex gap-2">
               <Button variant="secondary" size="sm" onClick={() => {
                 setRemoving(false)
-                // Leaves the page only once the removal is saved; a refusal stays on this page.
                 void act(async () => {
                   const fresh = await api<Company>("/api/company")
                   await put("/api/company", { departments: fresh.departments.filter((x) => x.id !== id) })

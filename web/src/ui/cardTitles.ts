@@ -1,16 +1,11 @@
-// Plain titles for the chief of staff's chat cards, built from the fields forge records on them.
-
 const repoOf = (seg: string) => (/^\d+$/.test(seg) ? `repository ${seg}` : seg)
 
-// The plain words for a forge_api call as forge records it ("POST /api/repos/Systms/team/tasks/T1 retry"):
-// past tense once done, the request itself when refused; the raw call when it is not one we know.
 export function callTitle(raw: string, done: boolean): string {
   const say = (past: string, now: string) => (done ? past : now)
   if (raw === "PUT /api/settings") return say("Changed the App settings", "Change the App settings")
   if (raw === "POST /api/repos") return say("Registered a repository", "Register a repository")
   const project = /^POST \/api\/projects (.+)$/.exec(raw)?.[1]
   if (project) return say(`Created the project ${project}`, `Create the project ${project}`)
-  // "PUT /api/schedules/s1 lead Docs check in Systms", "DELETE /api/schedules/s1 Docs check in Systms"
   const routine = /^(PUT|DELETE) \/api\/schedules\/[^/\s]+ (.+) in (\S+)$/.exec(raw)
   if (routine) {
     const name = routine[1] === "PUT" ? routine[2]!.replace(/^\S+ /, "") : routine[2]!
@@ -42,7 +37,6 @@ export function callTitle(raw: string, done: boolean): string {
   return raw
 }
 
-// "Change the checks of Systms" from the patched keys and the repository in the path.
 export function proposalTitle(path: string, keys: string[]): string {
   if (path === "/api/company") return "Change the departments"
   const what = keys.length ? keys.join(" and ") : "settings"
@@ -50,7 +44,6 @@ export function proposalTitle(path: string, keys: string[]): string {
   return seg ? `Change the ${what} of ${repoOf(seg)}` : `Change ${path}`
 }
 
-// The other tools as forge records them on a refused card ("delegate Systms", "propose /api/repos/Systms/config").
 const TOOLS: Record<string, string> = { delegate: "Start a read-only helper", propose: "Propose a change", task_cancel: "Stop a helper", task_status: "Read a helper's progress" }
 
 export function toolTitle(raw: string): string | undefined {
@@ -62,7 +55,6 @@ export function toolTitle(raw: string): string | undefined {
   return m ? `${base} to the ${m[2]} of ${repoOf(m[1]!)}` : base
 }
 
-// Why forge refused, in the owner's words, with what to do. The raw reason stays on the card as small print.
 export function refusalText(reason: string): string {
   if (/needs? a turn the owner started/.test(reason)) return "Not done: the chief of staff can only act in a reply to your own message. Ask it again."
   if (/never-ship list/.test(reason)) return "Not done: that repository is on your never-ship list. Change the list in App settings if you really mean it."
@@ -92,7 +84,6 @@ export function refusalText(reason: string): string {
   return "Not done: forge refused it, for the reason below. Ask again in other words, or do it yourself."
 }
 
-// Identical refusals in one reply (same call, same reason) show as one card with a count.
 export function groupRefusals<T extends { title: string; note: string }>(cards: T[]): { card: T; times: number }[] {
   const out: { card: T; times: number }[] = []
   for (const card of cards) {
@@ -111,7 +102,6 @@ const short = (v: unknown) => {
   return s && s.length > 60 ? `${s.slice(0, 59)}…` : String(s)
 }
 
-// One proposed key in plain words: "Add a check named lint that runs `true`". Backticks mark code.
 export function changeLines(key: string, before: unknown, after: unknown): string[] {
   if (JSON.stringify(before) === JSON.stringify(after)) return [`No change to the ${key}`]
   if (typeof after === "boolean") return [`Turn ${after ? "on" : "off"} ${SWITCHES[key] ?? key}`]
@@ -158,7 +148,6 @@ type Dept = { id: string; name?: string; purpose?: string; enabled?: boolean; re
 const depts = (v: unknown) => new Map((Array.isArray(v) ? (v as Dept[]) : []).map((d) => [d.id, d]))
 const projects = (r: Dept["repos"]) => (Array.isArray(r) ? `${r.length} project${r.length === 1 ? "" : "s"}` : "all projects")
 
-// Departments diffed by id: "Add the department Docs: plan, all projects, default model".
 function departmentLines(before: unknown, after: unknown): string[] {
   const was = depts(before)
   const now = depts(after)
@@ -183,8 +172,6 @@ function departmentLines(before: unknown, after: unknown): string[] {
   return out.length ? out : ["No change to the departments"]
 }
 
-// What gives the departments more power: a new plan department, or one raised to plan. Removing, switching off,
-// renaming or lowering one loosens nothing.
 function looserDepartments(after: unknown, now: unknown): string[] {
   const was = depts(now)
   return [...depts(after).values()].flatMap((d) => {
@@ -194,7 +181,6 @@ function looserDepartments(after: unknown, now: unknown): string[] {
   })
 }
 
-// How an existing check or verifier changes: a new command reads as a replacement, every other field by name.
 function entryChanges(what: string, old: Obj, x: Obj): string[] {
   const out: string[] = []
   if (x.command !== old.command && x.command !== undefined) out.push(`Replace the ${what}: it now runs \`${String(x.command)}\` instead of ${old.command !== undefined ? `\`${String(old.command)}\`` : old.kind === "browser" ? "the browser check" : "nothing"}`)
@@ -205,9 +191,6 @@ function entryChanges(what: string, old: Obj, x: Obj): string[] {
   return out
 }
 
-// What a patch can make looser than now, so Apply asks first: a method switch turned off (spark review included,
-// as in Settings), any change to or removal of an existing check or verifier, a protected path dropped, and any change
-// to the rules or browser options. Adding a check, a verifier or a protected path never asks.
 export function looserLines(patch: Obj, now: Obj): string[] {
   return Object.entries(patch).flatMap(([key, after]) => {
     if (key === "method" && after && typeof after === "object") return looserLines(after as Obj, (now.method ?? {}) as Obj)
@@ -216,5 +199,4 @@ export function looserLines(patch: Obj, now: Obj): string[] {
   })
 }
 
-// A helper's chat text starts with "Helper: README (done):", which its card already shows.
 export const helperBody = (text: string) => text.replace(/^[^\n]*\((done|stopped)\):\n\n/, "")

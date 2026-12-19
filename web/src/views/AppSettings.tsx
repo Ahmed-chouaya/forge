@@ -156,7 +156,6 @@ function RemoteAccess() {
   )
 }
 
-/** Processes left in forge's memory limit by crashed or killed runs. Shown only when there are some; stopped only here. */
 function Leftovers() {
   const list = usePoll(() => api<Leftover[]>("/api/leftovers"), 10_000, "leftovers")
   const [error, setError] = useState<string | null>(null)
@@ -190,7 +189,6 @@ export function AppSettings() {
   const [minutes, setMinutes] = useState<string | null>(null)
   const [ports, setPorts] = useState<string | null>(null)
   const [folders, setFolders] = useState<string | null>(null)
-  // The chief of staff's rows save when the field is left, like the fence's.
   const [chief, setChief] = useState<{ projectsFolder?: string; neverShip?: string; chiefProjectsPerDay?: string; chiefTeamsPerDay?: string }>({})
   const leave = (key: keyof typeof chief, value: Settings[keyof Settings] | undefined) => {
     if (chief[key] !== undefined && value !== undefined) save(key, value as never)

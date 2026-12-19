@@ -83,8 +83,6 @@ const AUTHORS: Record<string, string> = { lead: "Lead", orchestrator: "Chief of 
 
 type Line = TeamT["chat"][number]
 
-// A line of the lead chat or a decision thread. In the lead chat (`repo` given) a helper result has its card and log
-// link, and an orchestrator line links to the chat it came from, as in the main chat.
 function Said({ by, at, text, files, job, fromChat, repo }: Line & { repo?: { id: number; name: string } }) {
   if (by === "owner") {
     return (
@@ -297,7 +295,6 @@ function card(repoId: number, team: TeamT, task: TeamTask, selected: boolean) {
   const live = task.status === "verifying" && task.verifyJob ? team.jobs[task.verifyJob] : task.workerJob ? team.jobs[task.workerJob] : undefined
   const waits = task.status === "todo" ? waitsFor(team, task) : []
   const glyph: GlyphState = { todo: waits.length ? "waiting" : "idle", working: "building", verifying: "verifying", merging: "verifying", review: "waiting", blocked: task.awaitingLead ? "thinking" : "stuck", done: "done", cancelled: "idle" }[task.status] as GlyphState
-  // A setup-fix task can be stuck before its tries are used (it needs code, or the owner's decision).
   const tries = task.kind === "plumbing" && task.attempts < team.maxAttempts ? undefined : `${team.maxAttempts} of ${team.maxAttempts}`
   const tag = task.kind === "setup" ? "setup" : task.status === "blocked" ? tries : task.status === "review" ? (task.pr ? `PR #${task.pr}` : "review") : task.attempts > 0 ? `try ${task.attempts + 1} of ${team.maxAttempts}` : undefined
   const note: [string, "muted" | "flame" | "danger" | "spark"] | undefined =

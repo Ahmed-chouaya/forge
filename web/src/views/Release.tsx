@@ -45,7 +45,6 @@ function deployState(st: DeployState | undefined, d: Deploy): string {
   return st.good ? `${now} · last good ${short(st.good.source)}` : now
 }
 
-/** What the raise check found, in the words of the dialog (Technical Plan §2). */
 function RaiseReport({ r, base, level, from }: { r: Raise; base: string; level: Ship["level"]; from: Ship["level"] }) {
   const toMain = level === "main"
   if (!r.ok) {
@@ -86,7 +85,6 @@ export function Release({ repo, reload }: RepoProps) {
   const state = usePoll(() => api<ShipState>(`/api/repos/${repo.id}/ship`), 10000, `ship-${repo.id}`)
   const s = state.data
   const saves = useSaveQueue()
-  // Edits in progress; null shows the saved value.
   const [baseDraft, setBase] = useState<string | null>(null)
   const [askDraft, setAsk] = useState<string | null>(null)
   const [outsideDraft, setOutside] = useState<Ship["outsideTextLevel"] | null>(null)
@@ -109,7 +107,6 @@ export function Release({ repo, reload }: RepoProps) {
   const ciWait = waitDraft ?? savedCi.wait
   const above = s.policy.level !== "local"
   const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean)
-  // Every save carries all edits on screen, so two quick saves never undo each other.
   const policyNow = (over: Partial<Ship>): Ship => ({ ...s.policy, base, ask: lines(ask), outsideTextLevel: outside, ci: { wait: ciWait, required: lines(required) }, ...over })
   const save = (field: string, over: Partial<Ship>) =>
     saves.run(field, async () => {
@@ -148,13 +145,11 @@ export function Release({ repo, reload }: RepoProps) {
     } catch (e) {
       check = { ok: false, slug: null, create: null, commits: 0, localOwn: 0, localOther: [], localOtherCount: 0, inProgress: 0, problems: [e instanceof Error ? e.message : String(e)], warnings: [], ci: "" }
     }
-    // A late answer never reopens a dialog the owner closed (or one for another request).
     setRaise((r) => (r?.policy === policy ? { policy, check } : r))
   }
   const confirmRaise = async () => {
     const check = raise?.check
     if (!raise || !check) return
-    // A creation is confirmed for exactly the repository and the commit count the dialog showed.
     const done = await act(() => put(`/api/repos/${repo.id}/ship`, { policy: raise.policy, confirmCreate: check.create ? { slug: check.create, commits: check.commits } : null }))
     if (done) setRaise(null)
   }

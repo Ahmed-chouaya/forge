@@ -15,7 +15,6 @@ export type Stats = {
 export type Spend = { today: number; week: number; dailyLimit: number; taskLimit: number }
 export type TeamBrief = { running: boolean; done: boolean; decisions: number; blocked: number; review: number; pausedReason: string | null; keys?: number }
 export type Repo = { id: number; root: string; name: string; exists: boolean; stats: Stats | null; spend: Spend; team: TeamBrief | null; ship?: { level: "local" | "pr" | "main"; held?: string | null; slug?: string | null; deployText?: string | null } }
-// Release (company C2a): a repository's ship policy and what forge did on GitHub.
 export type Ship = { level: "local" | "pr" | "main"; base: string; ask: string[]; outsideTextLevel: "pr" | "local" | "main"; ci?: { wait: boolean; required: string[] }; deploys?: Deploy[] }
 export type Deploy = { name: string; branch: string; healthUrl: string; environment: string; watchMinutes: number; alertAfter: number; auto: boolean }
 export type DeployState = { name: string; branch: string; pushed: string | null; source: string | null; kind: string; since: number; liveAt: number | null; checked: number; fails: number; phase: "" | "waiting" | "watching" | "good" | "unknown" | "alert"; health: string; good: { source: string; at: number } | null; failed: string | null; want: { sha: string; kind: string; by: string; tries: number } | null; notice: string | null; offer: string | null; offerWarning: string | null; replace: string | null }
@@ -161,9 +160,7 @@ export type TeamTask = {
   deps: string[]
   kind: "agent" | "setup" | "plumbing"
   status: TaskStatus
-  // Held: its failed units are red on main too; it waits for a setup-fix task without spending a try.
   held?: string[]
-  // The units a setup-fix (plumbing) task owns.
   units?: string[]
   attempts: number
   workerJob: string | null
@@ -174,9 +171,7 @@ export type TeamTask = {
   replacedBy?: string | null
   awaitingLead?: boolean
   note?: string | null
-  // Planned from outside text (an intake run): its source, such as "GitHub issues #12 #13".
   outside?: string | null
-  // Above level local: its pull request is open on GitHub.
   pr?: number | null
   created: number
   finished: number | null
@@ -187,7 +182,6 @@ export type Said = {
   text: string
   at: number
   files?: Attachment[]
-  // Lead chat: a helper result's job, and the orchestrator chat a line came from.
   job?: { id: string; title: string; state: string; model: string | null }
   fromChat?: { id: string; title: string }
 }
@@ -221,7 +215,6 @@ export type Team = {
   helpers?: { id: string; title: string; model: string | null; last: string | null }[]
   reportRequested: boolean
   keys: KeyNeed[]
-  // Outside text waiting for the lead to plan from it: only its source and size are served.
   intake?: { source: string; text: number; tries: number }[]
 }
 export type KeyNeed = { name: string; file: string; why: string; help: string; secret: boolean; asked: number; setAt: number | null; isSet: boolean; example?: string; pattern?: string }
@@ -249,7 +242,6 @@ export type ChatCard = {
   patch?: Record<string, unknown>
   before?: Record<string, unknown>
   state?: string
-  // Open proposals: the patched keys' values now, and whether they changed since it was proposed.
   current?: Record<string, unknown>
   stale?: boolean
 }
@@ -263,7 +255,6 @@ export type Created = { id: string; at: number; kind: "project" | "repo" | "team
 export type Company = {
   departments: Department[]
   created: Created[]
-  // Each department's routines across projects (Schedule rows with nextRun).
   routines: Record<string, import("./views/Automations").Schedule[]>
   briefing: { text: string; at: number; thread: string } | null
 }

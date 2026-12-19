@@ -6,8 +6,6 @@ import { Badge, type BadgeTone } from "./badge"
 import { FireMark } from "./fire-mark"
 import { cn } from "../cn"
 
-// `fill`: the page is exactly one viewport tall and the main area is a flex column, so a screen that scrolls inside
-// itself (a chat thread: `flex-1 min-h-0`) fits under any banner without a viewport calc.
 export function AppShell({ brand = "Forge", location, sidebar, children, footer, fill }: { brand?: string; location: [string, string]; sidebar: ReactNode; children: ReactNode; footer?: ReactNode; fill?: boolean }) {
   const [open, setOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)

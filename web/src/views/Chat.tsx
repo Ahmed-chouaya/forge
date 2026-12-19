@@ -12,7 +12,6 @@ import { callTitle, changeLines, groupRefusals, helperBody, looserLines, proposa
 import { ago } from "../ui/format"
 
 export const ORCHESTRATOR = "Chief of staff"
-// The thread the daily briefing is written in: every turn there only reads.
 export const BRIEFING = "briefing"
 const READ_ONLY_NOTE = "This chat only reads. Start a new chat to act."
 
@@ -36,7 +35,6 @@ const proposalTag: Record<string, { label: string; tone: BadgeTone }> = {
 
 const show = (v: unknown) => (v === undefined || v === null ? "(not set)" : typeof v === "string" ? v : JSON.stringify(v, null, 2))
 
-// A plain line with `code` in backticks.
 function Plain({ text }: { text: string }) {
   return <>{text.split("`").map((part, i) => (i % 2 ? <code key={i} className="border border-line px-1 text-spark">{part}</code> : part))}</>
 }
@@ -96,7 +94,6 @@ function Proposal({ card, reload }: { card: ChatCard; reload: () => Promise<void
           {since.map((l, i) => <p key={i}>Since then: <Plain text={l} /></p>)}
         </div>
       )}
-      {/* A refused Apply turns the card stale, which says it in plain words. */}
       {state !== "stale" && <ErrorNote error={error} />}
       <Collapsible summary="Show the exact change">
         {card.path && <span className="text-label text-muted [overflow-wrap:anywhere]">{card.path}</span>}
@@ -129,7 +126,6 @@ function Proposal({ card, reload }: { card: ChatCard; reload: () => Promise<void
   )
 }
 
-// A read-only helper: running (from the chat's running helpers) or finished (its card on the result message).
 export function HelperCard({ id, title, repoName, repoId, state, last }: { id?: string; title: string; repoName: string; repoId: number | null; state: string; last?: string | null }) {
   const running = state === "running"
   const log = repoId !== null && id ? <a className="text-flame hover:underline" href={href.repo(repoId, "runs", id)}>Open its log</a> : null
@@ -245,7 +241,6 @@ function Thread({ id }: { id: string }) {
                 {m.cards.map((card, j) => <Card key={j} card={card} act={act} reload={reload} />)}
               </div>
             ) : (
-              // Refusals come first, so the reply's words cannot hide them.
               <ChatMessage key={i} from="agent" author={`${m.by === "delegate" ? "Helper (read-only)" : ORCHESTRATOR}, ${ago(m.at)}`} glyph={m.by === "delegate" && m.cards[0]?.state !== "ok" ? "stuck" : "done"}>
                 {m.helperTurn && id !== BRIEFING && <p className="text-label text-muted">Started when the helpers finished: it can read but not act.</p>}
                 {groupRefusals(m.cards.filter((card) => card.kind === "refused")).map(({ card, times }, j) => <Card key={`r${j}`} card={card} times={times} act={act} reload={reload} />)}

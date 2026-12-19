@@ -32,14 +32,12 @@ export type Schedule = {
   lastJob: string | null
   lastNote: string | null
   nextRun: number | null
-  // The department of a research, lead or github routine, and "chief" when the chief of staff made it.
   dept?: string | null
   by?: string | null
 }
 
 export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
-// A routine's last note on its own wrapping line, so a skip or failure reason reads in full on a phone.
 export function Note({ text }: { text: string | null | undefined }) {
   if (!text) return null
   return <span className={`block whitespace-normal [overflow-wrap:anywhere] ${text.startsWith("failed:") ? "text-danger" : ""}`}>{text}</span>
@@ -60,7 +58,6 @@ const TEMPLATES: { key: string; title: string; text: string; draft: Partial<Sche
 
 const actionLabel: Record<Exclude<Schedule["action"], "briefing">, string> = { verify: "Verify all", check: "Check", discover: "Find pages", agent: "Agent task", github: "GitHub issues", research: "Start a department researcher", lead: "Message the lead" }
 const label = (a: Schedule["action"]) => (a === "briefing" ? "Daily briefing" : actionLabel[a])
-// Routines that belong to a department (a GitHub routine without one is Support and intake's).
 const DEPT_ACTIONS: Schedule["action"][] = ["research", "lead", "github"]
 
 export function when(s: Pick<Schedule, "at" | "days" | "everyHours" | "on">) {
