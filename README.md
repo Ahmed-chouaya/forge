@@ -7,7 +7,6 @@ The quality gate for coding agents. A Rust runtime, a Node CLI, and a local app 
 [![CI](https://github.com/Ahmed-chouaya/forge/actions/workflows/ci.yml/badge.svg)](https://github.com/Ahmed-chouaya/forge/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/Ahmed-chouaya/forge?label=release)](https://github.com/Ahmed-chouaya/forge/releases)
 [![license](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue)](LICENSE)
-![tests](https://img.shields.io/badge/tests-231%20passing-brightgreen)
 
 <p align="center">
   <img src="assets/demo.gif" alt="forge check: a recorded TODO passes, one new TODO fails the build with its file, line and rule" width="880">
@@ -25,16 +24,45 @@ The quality gate for coding agents. A Rust runtime, a Node CLI, and a local app 
 
 ## Install
 
+Use the browser on Windows, macOS, Linux, iOS or Android. The engine runs on Linux, where it keeps your repositories, runs agents and verifies changes. The optional [desktop client](#linux-desktop) is for Linux.
+
+### Choose an engine host
+
+Use a dedicated VM or a machine where you trust every local user. Processes on the engine host can reach the local owner interface without signing in, even when remote sign-in is enabled.
+
+| Device | Where to run the install command | How to open Forge |
+|---|---|---|
+| Linux | A Linux user account with Git, Node 24+, npm, stable Rust and a C toolchain | Open `http://127.0.0.1:4545` on the host. |
+| Windows or macOS | A Linux VM or a separate Linux machine you control | Use the private tunnel below or [authenticated remote access](#phone-access). |
+| Phone or tablet | A Linux machine you can leave on | Follow [phone access](#phone-access) for sign-in and notifications. |
+
+Use a host with bubblewrap 0.11 or newer, `pasta` from passt, and `ip` from iproute2. The kernel and host policy must allow user and network namespaces and overlays. A container or restricted runner can have all the binaries and still refuse the sandbox. Check **App settings → Agent fence** before starting work. If it reports a failure, use a compatible Linux host. Keep isolation enabled.
+
+### Install on Linux
+
 ```sh
 git clone https://github.com/Ahmed-chouaya/forge.git && cd forge && ./install.sh
 ```
 
-It checks Node 24+, git, Rust and Claude Code, installs dependencies and the headless browser, links `forge`, builds the app and starts it as a user service. Manual steps, if you prefer them:
+The installer checks prerequisites, installs dependencies and the headless browser, links `forge` and builds the app. With a systemd user session it starts a user service. Otherwise run `forge app` and leave it running. Install Claude Code or OpenCode on this host for agent work. For manual installation, run the following on Linux.
 
 ```sh
 npm install && npm link   # puts `forge` on your PATH
+npx playwright install --only-shell chromium
 forge app --open          # the local app, http://127.0.0.1:4545
 ```
+
+Browser verification also needs Chromium's system libraries. On a fresh Linux VM where Playwright supports installing them, run `npx playwright install-deps chromium` with permission to install system packages.
+
+### Connect from a computer
+
+On a trusted single-user computer with OpenSSH, replace `user@linux-host` with the SSH login for your VM or Linux host. Run this in PowerShell or a terminal and leave it open.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4545:127.0.0.1:4545 user@linux-host
+```
+
+Open `http://127.0.0.1:4545` in the browser on that computer. Add repositories by their paths **on the engine host**. The tunnel grants local owner access to processes on your computer. Close it when finished. Keep port 4545 private. On shared devices use [remote sign-in](#phone-access).
 
 ## Try it in 60 seconds
 
@@ -272,10 +300,8 @@ Both live in `test/config-errors.test.ts`: five tests, including the exact files
 
 ## Known limits
 
-- **The fence suite needs a real Linux fence.** Forge runs agents and repository commands inside bubblewrap + pasta. On GitHub's hosted runner pasta cannot create its namespace (`RTNETLINK answers: File exists`), so `available()` fails there and every test that needs a live fence returns early with a `skipped: ...` line in the log. Run the fence suite locally on Linux with `bubblewrap` and `passt` installed.
-- **One test is excluded in CI**, by name and in the open: `jobs::tests::a_restart_decides_each_job_from_its_pid_and_log` spawns a process and expects forge to see it alive after a reload. On the runner that process reads as gone every time while the rest of the suite passes. The workflow step says so in its name; locally it runs and passes.
-- **The app's UI is not covered by CI.** `forge app` builds a release binary and a browser bundle; the suite covers the CLI and the app's server routes, not the React screens.
-- **`forge check` on this repository is not green today**: `types` fails and the ratchet reports new problems from work in progress. CI runs the test suites, not `forge check` on forge itself.
+- **Engine tests run on Linux.** CI runs the Node and Rust suites and opens the built app with a disposable engine. Tests that exercise live isolation require a working sandbox. Some return early on a restricted host. Run them on a capable Linux host for full coverage. The registration, setup commit and OpenCode path tests can run independently of network namespace support.
+- **Client coverage differs by platform.** macOS and Windows CI jobs build the client and open Headquarters and Pyre in Chromium with simulated API responses. The full browser suite uses the Linux engine. A real phone, notifications and external integrations still need separate verification.
 
 ## Develop
 

@@ -618,17 +618,22 @@ mod tests {
         assert!(text.contains("\"result\":\"ok\"") || text.to_lowercase().contains("\"result\":\"ok"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// HOME and FORGE_HOME pointed at throwaway folders for one test, put back afterwards (the owner's real login is
-    /// never touched).
-    struct FakeHome(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+    struct FakeHome(Vec<(&'static str, Option<std::ffi::OsString>)>);
     impl FakeHome {
         fn new(home: &Path, forge: &Path) -> FakeHome {
-            let old = FakeHome(std::env::var_os("HOME"), std::env::var_os("FORGE_HOME"));
-            unsafe {
-                std::env::set_var("HOME", home);
-                std::env::set_var("FORGE_HOME", forge);
+            let mut saved = Vec::new();
+            for (key, path) in [
+                ("HOME", home.to_owned()),
+                ("FORGE_HOME", forge.to_owned()),
+                ("XDG_DATA_HOME", home.join(".local/share")),
+                ("XDG_CONFIG_HOME", home.join(".config")),
+                ("XDG_STATE_HOME", home.join(".local/state")),
+                ("XDG_CACHE_HOME", home.join(".cache")),
+            ] {
+                saved.push((key, std::env::var_os(key)));
+                unsafe { std::env::set_var(key, path) };
             }
-            old
+            FakeHome(saved)
         }
     }
     #[test]
@@ -643,7 +648,7 @@ mod tests {
         std::os::unix::fs::symlink(&private,&alias).unwrap();
         let _fake = FakeHome::new(&h,&forge);
         let mut f = Fence { agent:true, opencode:Some("/usr/bin/true".into()), ..Default::default() };
-        assert!(oc_isolated(&f).is_ok());
+        oc_isolated(&f).unwrap();
         let (_,args)=wrap(crate::opencode::BIN,&[],&[],tmp.path(),&f);
         assert!(!args.windows(2).any(|w| w[0]=="--ro-bind" && w[1]==h.join(".local/lib").to_string_lossy()));
         assert!(!args.iter().any(|a| a.contains("CLAUDE_SECURESTORAGE_CONFIG_DIR")));
@@ -655,11 +660,14 @@ mod tests {
         assert!(oc_isolated(&f).is_err());
         f.read=vec![h];
         assert!(oc_isolated(&f).is_err());
+        f.read.clear();
+        unsafe { std::env::set_var("XDG_DATA_HOME", "/srv/other-user") };
+        assert!(oc_isolated(&f).is_err());
     }
 
     impl Drop for FakeHome {
         fn drop(&mut self) {
-            for (k, v) in [("HOME", &self.0), ("FORGE_HOME", &self.1)] {
+            for (k, v) in self.0.drain(..) {
                 match v {
                     Some(v) => unsafe { std::env::set_var(k, v) },
                     None => unsafe { std::env::remove_var(k) },

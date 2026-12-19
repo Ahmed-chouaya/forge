@@ -695,6 +695,14 @@ mod file_tests {
         let sponsy = git_repo(&sponsy, None);
         let copy = git_repo(&p.join("sponsypal-forge"), Some("https://github.com/Acme/Secret"));
         let (a, b) = (git_repo(&p.join("a"), None), git_repo(&p.join("b"), None));
+        // Registration and permissions should not launch an unrelated setup job.
+        for repo in [&sponsy, &a, &b] {
+            let root = Path::new(repo);
+            write_json(&root.join("forge.json"), &json!({ "version": 2, "checks": [], "verifiers": [] })).unwrap();
+            let skill = root.join(".claude/skills/forge/SKILL.md");
+            std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+            std::fs::write(skill, "test").unwrap();
+        }
         let add = |path: &str| json!({ "path": path });
         let (status, body) = tools::call_api(&jobs, chief(), "POST", "/api/repos", Some(&add(&outside))).await;
         assert!(status == 403 && body["error"].as_str().unwrap().contains("outside your projects folder"), "{body}");

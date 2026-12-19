@@ -2836,9 +2836,12 @@ mod tests {
         let jobs: SharedJobs = Arc::new(Jobs::default());
         let files: Vec<String> = [".claude/skills/forge/SKILL.md", "AGENTS.md"].iter().filter(|f| crate::store::tracked_clean(root, f)).map(|f| f.to_string()).collect();
         assert_eq!(files, [".claude/skills/forge/SKILL.md"]);
-        let script = "sleep 0.5; echo new > .claude/skills/forge/SKILL.md; echo forge > AGENTS.md";
-        let id = jobs.start(&root.to_string_lossy(), "init", "Update forge setup", "sh".into(), vec!["-c".into(), script.into()], false, None, None, None).unwrap();
+        let ws = Workspace { cwd: root.to_string_lossy().into_owned(), ..Default::default() };
+        let id = jobs.insert(new_id("init"), &ws.cwd, "init", "Update forge setup", None, None, &ws);
         jobs.set_commit_after(&id, files);
+        let script = "echo new > .claude/skills/forge/SKILL.md; echo forge > AGENTS.md";
+        let launch = Launch { program: "sh".into(), args: vec!["-c".into(), script.into()], agent: false, fence: None };
+        jobs.spawn_process(&id, &ws, launch, vec![]).unwrap();
         for _ in 0..100 {
             if jobs.job(&id).is_some_and(|j| j.ended.is_some()) && crate::store::git(root, &["log", "-1", "--format=%an"]).as_deref() == Some("forge") {
                 break;

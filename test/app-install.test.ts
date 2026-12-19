@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -24,4 +25,31 @@ test("app install: the unit puts one memory limit (half the machine) around forg
   assert.ok(!unit.includes("--host"));
   assert.ok(!unit.includes("MemoryHigh"));
   assert.ok(serviceUnit({ bin: "b", port: "1", path: "p", totalBytes: 3 * 1024 ** 3 }).includes(`MemoryMax=${1.5 * 1024 ** 3}\n`), "a small machine gets half of it too");
+});
+
+test("installer checks the engine platform before installation and warns about missing isolation", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "forge-platform-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const script = readFileSync(new URL("../install.sh", import.meta.url), "utf8");
+  const run = (os: string, version: string) => spawnSync("bash", ["-c", `
+    uname() { echo "$PLATFORM"; }
+    node() { return 0; }
+    cargo() { return 0; }
+    npm() { exit 77; }
+    bwrap() { echo "bubblewrap $VERSION"; }
+    pasta() { return 0; }
+    ip() { return 0; }
+    ${script}
+  `], { cwd: home, env: { HOME: home, PATH: process.env.PATH, PLATFORM: os, VERSION: version }, encoding: "utf8" });
+  for (const os of ["Darwin", "MINGW64_NT"]) {
+    const result = run(os, "0.11.0");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Linux VM/);
+    assert.deepEqual(readdirSync(home), []);
+  }
+  for (const version of ["0.10.0", "0.11.0", "1.0.0"]) {
+    const result = run("Linux", version);
+    assert.equal(result.status, 77);
+    assert.equal(result.stderr.includes("bubblewrap"), version === "0.10.0");
+  }
 });

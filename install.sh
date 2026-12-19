@@ -3,13 +3,23 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+if [[ "$(uname -s)" != Linux ]]; then
+  echo "Run the Forge engine installer inside a Linux VM or on a Linux host. Open Forge in your browser from this device. See README.md under Install." >&2
+  exit 1
+fi
+
 need() { command -v "$1" >/dev/null 2>&1 || { echo "forge needs $1: $2" >&2; exit 1; }; }
 need node "install Node 24 or newer (https://nodejs.org or nvm)"
 need npm "it comes with Node"
 need git "install git"
 need cargo "install Rust (https://rustup.rs)"
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' || { echo "forge needs Node 24 or newer (found $(node -v))" >&2; exit 1; }
-command -v claude >/dev/null 2>&1 || echo "note: Claude Code (claude) is not installed; checks and verify work, agents need it: https://claude.com/claude-code"
+command -v claude >/dev/null 2>&1 || echo "Claude Code is missing. Install it for Claude agents or use OpenCode."
+
+if ! bwrap --version 2>/dev/null | awk -F'[ .]' '$2 > 0 || $3 >= 11 {ok=1} END {exit !ok}' ||
+   ! command -v pasta >/dev/null || ! command -v ip >/dev/null; then
+  echo "Forge can open, but isolated work needs bubblewrap 0.11+, pasta (passt), iproute2 and working Linux namespaces. Check App settings after installation." >&2
+fi
 
 echo "· installing dependencies"
 npm install --no-audit --no-fund
