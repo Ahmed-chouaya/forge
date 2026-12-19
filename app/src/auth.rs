@@ -7,7 +7,14 @@ use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::Mutex};
 
 const TTL: i64 = 30 * 86400;
-static LOCK: Mutex<()> = Mutex::new(());
+struct Invitation {
+    id: String,
+    host: String,
+    digest: String,
+    expires: std::time::Instant,
+}
+
+static LOCK: Mutex<Option<Invitation>> = Mutex::new(None);
 static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const PROXY: &str = "http://127.0.0.1:4547";
 
@@ -20,6 +27,8 @@ struct Device {
     last_seen: i64,
     digest: String,
     subscription: Option<Value>,
+    #[serde(default)]
+    pairing_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -64,6 +73,7 @@ fn load() -> Option<Access> {
     for (i, d) in access.devices.iter().enumerate() {
         if !hex(&d.id, 16)
             || !hex(&d.digest, 64)
+            || d.pairing_id.as_ref().is_some_and(|id| !hex(id, 16))
             || d.created <= 0
             || d.last_seen < d.created
             || d.label.is_empty()
@@ -75,7 +85,8 @@ fn load() -> Option<Access> {
             return None;
         }
     }
-    access.devices.retain(|d| d.created > now_secs() - TTL);
+    let cutoff = now_secs() - TTL;
+    access.devices.retain(|d| if d.pairing_id.is_some() { d.last_seen > cutoff } else { d.created > cutoff });
     Some(access)
 }
 
@@ -91,13 +102,15 @@ pub fn host() -> Option<String> {
 }
 
 pub fn status() -> Value {
+    let pending = LOCK.lock().unwrap();
+    let pairing_id = pending.as_ref().filter(|p| p.expires > std::time::Instant::now()).map(|p| &p.id);
     let access = load();
     let devices: Vec<_> = access
         .iter()
         .flat_map(|a| &a.devices)
-        .map(|d| json!({"id":d.id,"label":d.label,"lastSeen":d.last_seen,"alerts":d.subscription.is_some()}))
+        .map(|d| json!({"id":d.id,"pairingId":d.pairing_id,"label":d.label,"lastSeen":d.last_seen,"alerts":d.subscription.is_some()}))
         .collect();
-    json!({"local":true,"enabled":access.is_some(),"devices":devices,"url":access.and_then(|a|a.host).map(|h|format!("https://{h}"))})
+    json!({"local":true,"pairingId":pairing_id,"enabled":access.is_some(),"devices":devices,"url":access.and_then(|a|a.host).map(|h|format!("https://{h}"))})
 }
 
 pub fn set_password(password: &str) -> Result<()> {
@@ -106,12 +119,14 @@ pub fn set_password(password: &str) -> Result<()> {
     }
     let salt = SaltString::encode_b64(random_hex(16).as_bytes()).map_err(|_| anyhow!("could not generate password salt"))?;
     let hash = Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|_| anyhow!("could not hash password"))?.to_string();
-    let _lock = LOCK.lock().unwrap();
+    let mut pending = LOCK.lock().unwrap();
+    *pending = None;
     save(&Access { hash, host: host(), devices: vec![] })
 }
 
 pub fn disable() -> Result<()> {
-    let _lock = LOCK.lock().unwrap();
+    let mut pending = LOCK.lock().unwrap();
+    *pending = None;
     if file().try_exists()? {
         std::fs::remove_file(file())?;
     }
@@ -126,10 +141,68 @@ pub fn login(password: &str, label: &str, authority: &str) -> Option<String> {
     let hash = PasswordHash::new(&before.hash).ok()?;
     Argon2::default().verify_password(password.as_bytes(), &hash).ok()?;
     let _lock = LOCK.lock().unwrap();
-    let mut state = load()?;
+    let state = load()?;
     if state.hash != before.hash || state.host.as_deref() != Some(authority) {
         return None;
     }
+    add_device(state, label, None)
+}
+
+pub async fn invite() -> Result<Value> {
+    let _setup = SETUP.lock().await;
+    let before = load().ok_or_else(|| anyhow!("Remote access is off."))?;
+    let host = before.host.as_deref().ok_or_else(|| anyhow!("Set up Tailscale first."))?;
+    if !crate::runtime::test_runtime() {
+        let current = authority(&serde_json::from_slice(&tailscale(&["status", "--json"]).await?)?)?;
+        if current != host || !mapped(host).await? {
+            bail!("Verify your Tailscale link before pairing.")
+        }
+    }
+    issue(&before.hash, host)
+}
+
+fn issue(hash: &str, host: &str) -> Result<Value> {
+    let mut pending = LOCK.lock().unwrap();
+    let state = load().filter(|a| a.hash == hash && a.host.as_deref() == Some(host))
+        .ok_or_else(|| anyhow!("Remote access changed. Try again."))?;
+    if state.devices.len() >= 20 {
+        bail!("Remove an old device before pairing another.")
+    }
+    let secret = random_hex(32);
+    let id = random_hex(8);
+    *pending = Some(Invitation {
+        id: id.clone(), host: host.into(), digest: format!("{:x}", Sha256::digest(secret.as_bytes())),
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(120),
+    });
+    Ok(json!({"id":id, "url":format!("https://{host}/#pair={secret}")}))
+}
+
+pub fn cancel_invite(id: &str) {
+    let mut pending = LOCK.lock().unwrap();
+    if pending.as_ref().is_some_and(|p| p.id == id) {
+        *pending = None;
+    }
+}
+
+pub fn pair(secret: &str, label: &str, authority: &str) -> Option<String> {
+    if secret.len() != 64 {
+        return None;
+    }
+    let mut pending = LOCK.lock().unwrap();
+    let invitation = pending.as_ref()?;
+    if invitation.host != authority || invitation.expires <= std::time::Instant::now()
+        || invitation.digest != format!("{:x}", Sha256::digest(secret.as_bytes())) {
+        return None;
+    }
+    let id = pending.take()?.id;
+    let state = load()?;
+    if state.host.as_deref() != Some(authority) || state.devices.len() >= 20 {
+        return None;
+    }
+    add_device(state, label, Some(id))
+}
+
+fn add_device(mut state: Access, label: &str, pairing_id: Option<String>) -> Option<String> {
     let token = random_hex(32);
     let label: String = label.chars().filter(|c| c.is_ascii_graphic()).take(96).collect();
     let label = if label.is_empty() { "Unlabelled device".into() } else { label };
@@ -141,6 +214,7 @@ pub fn login(password: &str, label: &str, authority: &str) -> Option<String> {
         last_seen: now,
         digest: format!("{:x}", Sha256::digest(token.as_bytes())),
         subscription: None,
+        pairing_id,
     });
     state.devices.drain(..state.devices.len().saturating_sub(20));
     save(&state).ok()?;
@@ -280,11 +354,12 @@ pub async fn setup() -> Result<()> {
 }
 
 fn link(hash: &str, host: &str) -> Result<()> {
-    let _lock = LOCK.lock().unwrap();
+    let mut pending = LOCK.lock().unwrap();
     let mut state = load()
         .filter(|a| a.hash == hash)
         .ok_or_else(|| anyhow!("Remote access changed during setup. Check tailscale serve status before trying again."))?;
     if state.host.as_deref() != Some(host) {
+        *pending = None;
         state.devices.clear();
     }
     state.host = Some(host.into());
@@ -379,5 +454,60 @@ mod tests {
         assert_eq!(status()["devices"], json!([]));
         disable().unwrap();
         assert!(!enabled());
+    }
+
+    #[test]
+    fn pairing_is_single_use_revocable_and_bound_to_the_verified_computer() {
+        let _env = crate::store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("FORGE_HOME", home.path()) };
+        set_password("first password").unwrap();
+        test_link(HOST);
+        let invite = || {
+            let code = issue(&load().unwrap().hash, HOST).unwrap();
+            let secret = code["url"].as_str().unwrap().split_once("#pair=").unwrap().1.to_string();
+            assert!(!status().to_string().contains(&secret));
+            (code["id"].as_str().unwrap().to_string(), secret)
+        };
+        let (old, first) = invite();
+        let (id, second) = invite();
+        cancel_invite(&old);
+        assert_eq!(status()["pairingId"], id);
+        assert!(pair(&first, "phone", HOST).is_none());
+        assert!(pair(&second, "phone", "other.example.ts.net:8443").is_none());
+        cancel_invite(&id);
+        assert!(pair(&second, "phone", HOST).is_none());
+        let (_, expired) = invite();
+        LOCK.lock().unwrap().as_mut().unwrap().expires = std::time::Instant::now();
+        assert!(pair(&expired, "phone", HOST).is_none());
+        let (id, code) = invite();
+        let token = std::thread::scope(|s| {
+            let a = s.spawn(|| pair(&code, "one", HOST));
+            let b = s.spawn(|| pair(&code, "two", HOST));
+            a.join().unwrap().xor(b.join().unwrap()).unwrap()
+        });
+        assert!(pair(&code, "replay", HOST).is_none());
+        let mut state = load().unwrap();
+        assert_eq!(state.devices.len(), 1);
+        assert_eq!(status()["devices"][0]["pairingId"], id);
+        state.devices[0].created -= TTL + 10;
+        save(&state).unwrap();
+        let bearer = format!("Bearer {token}");
+        let session = authenticate(&bearer, HOST).unwrap();
+        remove(&session.0).unwrap();
+        assert!(authenticate(&bearer, HOST).is_none());
+        state.devices[0].last_seen -= TTL;
+        save(&state).unwrap();
+        assert!(authenticate(&bearer, HOST).is_none());
+        let (_, stale) = invite();
+        set_password("second password").unwrap();
+        assert!(pair(&stale, "phone", HOST).is_none());
+        let (_, stale) = invite();
+        test_link("other.example.ts.net:8443");
+        test_link(HOST);
+        assert!(pair(&stale, "phone", HOST).is_none());
+        let (_, stale) = invite();
+        disable().unwrap();
+        assert!(pair(&stale, "phone", HOST).is_none());
     }
 }

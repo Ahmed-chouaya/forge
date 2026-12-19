@@ -242,6 +242,74 @@ try {
   assert.equal(await page.evaluate(note => fetch(note).then(r => r.status), note), 401);
   assert.deepEqual(errors, []);
   console.log('Device removal, forced sign-in and denial of media passed.');
+
+  const pair = owner.getByRole('button', { name: 'Pair device' });
+  const qr = owner.getByRole('img', { name: 'Pairing QR code' });
+  await pair.click();
+  await qr.waitFor();
+  const cancelled = owner.waitForResponse(r => r.url().includes('/api/remote/pair/') && r.request().method() === 'DELETE');
+  await owner.keyboard.press('Escape');
+  assert.ok((await cancelled).ok());
+  assert.equal((await api('remote')).pairingId, null);
+
+  await pair.click();
+  await qr.waitFor();
+  await owner.reload();
+  for (let i = 0; i < 30 && (await api('remote')).pairingId; i++) await wait(100);
+  assert.equal((await api('remote')).pairingId, null);
+  const invitation = owner.waitForResponse(r => r.url().endsWith('/api/remote/pair'));
+  await pair.click();
+  const response = await invitation;
+  assert.equal(response.headers()['cache-control'], 'no-store');
+  const { url: pairing, id: pairingId } = await response.json();
+  const qrImage = (await qr.screenshot()).toString('base64');
+  const scan = await browser.newPage({ viewport: { width: 390, height: 844 }, ignoreHTTPSErrors: true });
+  await scan.route('https://setup.invalid/**', route => route.fulfill({
+    contentType: 'text/html', body: readFileSync(path('web/dist/mobile.html')),
+  }));
+  await scan.route('https://' + host + '/**', route => route.fulfill({
+    contentType: 'text/html', body: '<script>location.replace(' + JSON.stringify(origin + '/') + ' + location.hash)</script>',
+  }));
+  await scan.addInitScript(data => {
+    if (location.hostname !== 'setup.invalid') return;
+    navigator.mediaDevices.getUserMedia = async () => {
+      const frame = new Image();
+      frame.src = 'data:image/png;base64,' + data;
+      await frame.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+      const stream = canvas.captureStream(10);
+      setInterval(() => ctx.drawImage(frame, 0, 0, 512, 512), 100);
+      return stream;
+    };
+  }, qrImage);
+  const requests = [];
+  scan.on('request', request => requests.push(request.url()));
+  await scan.goto('https://setup.invalid/');
+  await scan.getByRole('button', { name: 'Scan QR code' }).click();
+  const signedIn = scan.getByRole('heading', { name: 'Headquarters' });
+  await signedIn.waitFor();
+  await owner.getByText(/Paired test-device/).waitFor();
+  assert.ok(!scan.url().includes('pair=') && requests.every(url => !url.includes('pair=')));
+  const [paired] = (await api('remote')).devices;
+  assert.equal(paired.pairingId, pairingId);
+  await scan.reload();
+  await signedIn.waitFor();
+  const replay = scan.waitForResponse(r => r.url().endsWith('/api/login'));
+  await scan.evaluate(hash => { location.hash = hash }, new URL(pairing).hash);
+  assert.equal((await replay).status(), 401);
+  await scan.getByText(/Pairing failed/).waitFor();
+  await scan.getByRole('button', { name: 'Continue with existing sign-in' }).click();
+  await signedIn.waitFor();
+  await scan.reload();
+  await signedIn.waitFor();
+  assert.equal((await api('remote')).devices.length, 1);
+  await api('devices/' + paired.id, 'DELETE');
+  await scan.reload();
+  await scan.getByLabel('Password').waitFor();
+  console.log('QR cancellation, camera decoding, pairing, persistence, replay refusal and revocation passed.');
 } finally {
   await browser?.close();
   proxy?.closeAllConnections();

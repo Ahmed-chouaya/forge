@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 
 /// Every (method, pattern) the router in main.rs serves.
 const ROUTES: &[(&str, &str)] = &[
+    ("POST", "/api/remote/pair"), ("DELETE", "/api/remote/pair/{id}"),
     ("GET", "/api/health"), ("POST", "/api/login"), ("GET", "/api/remote"), ("PUT", "/api/remote"), ("GET", "/api/settings"), ("PUT", "/api/settings"),
     ("GET", "/api/repos"), ("POST", "/api/repos"), ("DELETE", "/api/repos/{id}"), ("GET", "/api/repos/{id}/runs"), ("GET", "/api/repos/{id}/runs/{run}"),
     ("GET", "/api/repos/{id}/evidence/{run}/{feature}/{file}"), ("GET", "/api/repos/{id}/config"), ("PUT", "/api/repos/{id}/config"), ("GET", "/api/repos/{id}/features"),

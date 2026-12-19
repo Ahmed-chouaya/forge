@@ -49,6 +49,17 @@ export async function signIn(value: string) {
   token = await session(value)
 }
 
+export async function pairDevice(pair: string) {
+  if (!remote || !/^[a-f0-9]{64}$/.test(pair)) throw new Error("Invalid pairing code")
+  const response = await fetch("/api/login", {
+    method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Forge": "1" },
+    body: JSON.stringify({ pair }),
+  })
+  if (!response.ok) throw new Error("Pairing failed")
+  await signIn((await response.json()).token)
+}
+
 export async function apiFetch(path: string, init: RequestInit = {}) {
   const url = new URL(path, location.origin)
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) throw new Error("Invalid API address")

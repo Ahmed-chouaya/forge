@@ -518,7 +518,7 @@ mod file_tests {
         assert!(!status.to_string().contains(reply["token"].as_str().unwrap()));
         let device = status["devices"][0]["id"].as_str().unwrap();
         let remove = format!("/api/devices/{device}");
-        for (method, path) in [("PUT", "/api/remote"), ("POST", "/api/remote/setup"), ("DELETE", &remove)] {
+        for (method, path) in [("POST", "/api/remote/pair"), ("DELETE", "/api/remote/pair/x"), ("PUT", "/api/remote"), ("POST", "/api/remote/setup"), ("DELETE", &remove)] {
             assert_eq!(call(method, path, host, &bearer, config.clone(), identity).await.unwrap().status(), 403);
         }
         let authorized = call("GET", "/api/settings", host, &bearer, Value::Null, identity).await.unwrap();
@@ -529,7 +529,9 @@ mod file_tests {
         assert_eq!(browser(&jobs, "DELETE", &remove, &[("host", local), ("x-forge", "1")], None, None).await.0, 200);
         assert_eq!(call("GET", "/api/settings", host, &bearer, Value::Null, identity).await.unwrap().status(), 401);
         assert!(axum::body::to_bytes(stream.into_body(), 1024).await.unwrap().is_empty());
-        for _ in 0..4 {
+        assert_eq!(call("POST", "/api/login", host, "", json!({"pair":"wrong"}), identity).await.unwrap().status(), 401);
+        assert_eq!(call("POST", "/api/login", host, "", json!({"pair":"wrong","password":password}), identity).await.unwrap().status(), 400);
+        for _ in 0..3 {
             assert!(login_allowed(std::net::Ipv4Addr::LOCALHOST.into()));
         }
         assert!(!login_allowed(std::net::Ipv4Addr::LOCALHOST.into()));
@@ -2470,8 +2472,10 @@ async fn agent_guard(req: axum::extract::Request, next: axum::middleware::Next) 
 }
 
 #[derive(Deserialize)]
-struct Password {
-    password: String,
+#[serde(rename_all = "lowercase")]
+enum Login {
+    Password(String),
+    Pair(String),
 }
 
 /// At most 5 sign-in attempts a minute per address.
@@ -2490,14 +2494,19 @@ fn login_allowed(ip: std::net::IpAddr) -> bool {
     true
 }
 
-async fn login(headers: axum::http::HeaderMap, _: axum::Extension<Remote>, Json(body): Json<Password>) -> Response {
+async fn login(headers: axum::http::HeaderMap, _: axum::Extension<Remote>, Json(body): Json<Login>) -> Response {
     if !login_allowed(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)) {
         return ApiError(StatusCode::TOO_MANY_REQUESTS, "too many attempts, wait a minute".into()).into_response();
     }
     let label = headers.get("tailscale-user-login").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    match tokio::task::spawn_blocking(move || auth::login(&body.password, &label, &host)).await {
+    let pairing = matches!(body, Login::Pair(_));
+    match tokio::task::spawn_blocking(move || match body {
+        Login::Password(password) => auth::login(&password, &label, &host),
+        Login::Pair(secret) => auth::pair(&secret, &label, &host),
+    }).await {
         Ok(Some(token)) => Json(json!({"token":token})).into_response(),
+        _ if pairing => ApiError(StatusCode::UNAUTHORIZED, "Pairing failed. Scan a new code.".into()).into_response(),
         _ => ApiError(StatusCode::UNAUTHORIZED, "wrong password".into()).into_response(),
     }
 }
@@ -2530,6 +2539,21 @@ async fn set_remote(req: axum::extract::Request) -> ApiResult {
     Ok(Json(auth::status()))
 }
 
+async fn invite_device(req: axum::extract::Request) -> ApiResult {
+    if req.extensions().get::<tools::Internal>().is_some() || !is_local(&req) || req.extensions().get::<PhonePort>().is_none() {
+        return Err(agent_refused("pair devices on the Forge computer"));
+    }
+    Ok(Json(auth::invite().await?))
+}
+
+async fn cancel_invite(UrlPath(id): UrlPath<String>, req: axum::extract::Request) -> ApiResult {
+    if req.extensions().get::<tools::Internal>().is_some() || !is_local(&req) {
+        return Err(agent_refused("cancel pairing on the Forge computer"));
+    }
+    auth::cancel_invite(&id);
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn setup_remote(req: axum::extract::Request) -> ApiResult {
     if !is_local(&req) {
         return Err(agent_refused("set up Tailscale locally"));
@@ -2560,6 +2584,8 @@ fn router(jobs: SharedJobs) -> Router {
         .route("/api/health", get(health))
         .route("/api/login", post(login))
         .route("/api/remote/setup", post(setup_remote))
+        .route("/api/remote/pair", post(invite_device))
+        .route("/api/remote/pair/{id}", axum::routing::delete(cancel_invite))
         .route("/api/devices/{id}", axum::routing::delete(remove_device))
         .route("/api/push", get(push::get).put(push::put))
         .route("/api/events",get(push::events))

@@ -19,7 +19,9 @@ struct ForgeView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: HostController, context: Context) {}
 }
 
-final class HostController: UIViewController, WKNavigationDelegate {
+final class HostController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+    private var pairing = false
+    private var validated = false
     private var page: WKWebView!
     private var host: String?
     private let defaults = UserDefaults.standard
@@ -36,7 +38,10 @@ final class HostController: UIViewController, WKNavigationDelegate {
         open(valid(saved) ? saved : nil)
     }
 
-    private func open(_ target: String?, failed: Bool = false) {
+    private func open(_ target: String?, failed: Bool = false, fragment: String? = nil) {
+        pairing = fragment != nil
+        validated = false
+        page?.uiDelegate = nil
         page?.navigationDelegate = nil
         page?.stopLoading()
         page?.removeFromSuperview()
@@ -46,6 +51,7 @@ final class HostController: UIViewController, WKNavigationDelegate {
         page = WKWebView(frame: .zero, configuration: config)
         page.isOpaque = false
         page.navigationDelegate = self
+        page.uiDelegate = self
         page.allowsBackForwardNavigationGestures = true
         page.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(page)
@@ -55,11 +61,10 @@ final class HostController: UIViewController, WKNavigationDelegate {
             page.leadingAnchor.constraint(equalTo: safe.leadingAnchor), page.trailingAnchor.constraint(equalTo: safe.trailingAnchor)
         ])
         host = target
-        if let target, let url = URL(string: target + "/") {
+        if let target, let url = URL(string: target + "/" + (fragment ?? "")) {
             page.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         } else {
             let saved = defaults.string(forKey: "host") ?? ""
-            defaults.removeObject(forKey: "host")
             var attributes = valid(saved) ? " data-host=\"\(saved)\"" : ""
             if failed { attributes += " data-error=\"Cannot reach Forge. Check Tailscale and the computer, then reconnect.\"" }
             guard let file = Bundle.main.url(forResource: "mobile", withExtension: "html"),
@@ -69,18 +74,35 @@ final class HostController: UIViewController, WKNavigationDelegate {
         }
     }
 
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        let setup = webView === page && host == nil && frame.isMainFrame &&
+            origin.protocol == "https" && origin.host == "setup.invalid" && type == .camera
+        decisionHandler(setup ? .prompt : .deny)
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard webView === page, action.targetFrame?.isMainFrame == true, let url = action.request.url?.absoluteString else {
             decisionHandler(.cancel)
             return
         }
         if let host {
+            if pairing && validated && url == "forge-setup://paired" {
+                defaults.set(host, forKey: "host")
+                decisionHandler(.cancel)
+                return
+            }
             if url == "forge-setup://connect" {
                 decisionHandler(.cancel)
                 open(nil)
                 return
             }
             decisionHandler(url.hasPrefix(host + "/") ? .allow : .cancel)
+        } else if let match = url.range(of: #"/#pair=[0-9a-f]{64}\z"#, options: .regularExpression),
+                  valid(String(url[..<match.lowerBound])) {
+            decisionHandler(.cancel)
+            open(String(url[..<match.lowerBound]), fragment: String(url[match.lowerBound...].dropFirst()))
         } else if url.hasSuffix("/"), valid(String(url.dropLast())) {
             decisionHandler(.cancel)
             open(String(url.dropLast()))
@@ -99,7 +121,8 @@ final class HostController: UIViewController, WKNavigationDelegate {
                 open(nil, failed: true)
                 return
             }
-            defaults.set(host, forKey: "host")
+            validated = true
+            if !pairing { defaults.set(host, forKey: "host") }
         }
         decisionHandler(.allow)
     }

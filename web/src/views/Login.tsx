@@ -3,9 +3,9 @@ import { Button, ErrorNote, FireMark, Input } from "../pyre"
 import { post } from "../api"
 import { signIn, mobileApp, changeHost } from "../session"
 
-export function Login({ onDone }: { onDone: () => void }) {
+export function Login({ onDone, initialError }: { onDone: () => void; initialError?: string }) {
   const [password, setPassword] = useState("")
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(initialError ?? null)
   const [busy, setBusy] = useState(false)
   const submit = async () => {
     setBusy(true)
@@ -28,7 +28,7 @@ export function Login({ onDone }: { onDone: () => void }) {
         <Input label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
         <ErrorNote error={error} />
         <Button type="submit" lit={!busy && Boolean(password)} disabled={busy || !password}>{busy ? "Checking…" : "Sign in"}</Button>
-        {mobileApp && <Button type="button" variant="ghost" onClick={changeHost}>Change computer</Button>}
+        {mobileApp && <Button type="button" variant="ghost" onClick={changeHost}>Scan code or change computer</Button>}
       </form>
     </main>
   )

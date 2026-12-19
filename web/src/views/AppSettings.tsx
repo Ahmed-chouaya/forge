@@ -1,4 +1,6 @@
+import { usePairing, type RemoteStatus } from "../hooks/usePairing"
 import { desktop, mobileApp, changeHost, remote as onPhone } from "../session"
+import { QRCodeSVG } from "qrcode.react"
 import { useState, type ReactNode } from "react"
 import { Badge, Banner, Button, Card, Dialog, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, Textarea, stepIndex, useSaveQueue } from "../pyre"
 import { api, post, put, del, type AppSettings as Settings, type Health, type Tracker, type Leftover } from "../api"
@@ -52,7 +54,6 @@ function ErrorTracker() {
   )
 }
 
-type RemoteStatus = { local: boolean; enabled: boolean; available?: boolean; url?: string; devices?: { id: string; label: string; alerts: boolean; lastSeen: number }[] }
 type PushStatus = { publicKey: string; enabled: boolean }
 
 function Alerts() {
@@ -104,6 +105,7 @@ function RemoteAccess() {
   const [result, setResult] = useState<RemoteStatus | null>(null)
   const r = result ?? remote.data
   const [verified, setVerified] = useState(false)
+  const { pairing, link, start, close } = usePairing(setResult, setSaved, setError)
   const change = async (operation: () => Promise<RemoteStatus>, message: string, setup = false) => {
     setVerified(false)
     setError(null)
@@ -136,14 +138,27 @@ function RemoteAccess() {
         </form>
         {r.enabled && (r.available ? <>
           <p className="max-w-[68ch] text-muted">Setup uses Tailscale Serve on port 8443. Your machine’s network name appears in public certificate logs. Never enable Funnel here. It could expose Forge publicly.</p>
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void change(() => post("/api/remote/setup", {}), "Private link verified.", true)}>{r.url ? "Verify Tailscale" : "Set up Tailscale"}</Button>
+          <div className="flex flex-wrap gap-2">
+            {r.url && <Button lit size="sm" disabled={busy || pairing} onClick={start}>Pair device</Button>}
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => void change(() => post("/api/remote/setup", {}), "Private link verified.", true)}>{r.url ? "Verify Tailscale" : "Set up Tailscale"}</Button>
+          </div>
+          <Dialog open={pairing} onClose={close} title="Pair device">
+            <div className="grid gap-4">
+              <p>With Tailscale on, choose Scan QR code in Forge on your phone. Use your camera app to pair a browser instead.</p>
+              {link ? <>
+                <QRCodeSVG role="img" aria-label="Pairing QR code" value={link} marginSize={4} size={256} className="mx-auto h-auto max-w-full" />
+                <p className="break-all text-center text-flame">{new URL(link).host}</p>
+              </> : <p role="status">Checking Tailscale…</p>}
+              <p className="text-muted">Keep this code private. The first scan grants full access to Forge. It expires in two minutes or when you close this window.</p>
+            </div>
+          </Dialog>
           {verified && r.url && <p className="break-all text-flame">{r.url}</p>}
         </> : <p className="text-muted">Setup requires Forge on port 4545 and port 4547 free.</p>)}
         {r.enabled && <div className="grid gap-3">
           <div className="flex items-center justify-between gap-2"><h3 className="text-title">Signed-in devices</h3>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => void change(() => api("/api/remote"), "Device list refreshed.")}>Refresh devices</Button>
           </div>
-          <p className="text-muted">Each sign-in lasts 30 days. Labels come from Tailscale and may be inaccurate. Installed apps may appear separately.</p>
+          <p className="text-muted">Paired devices expire after 30 days of inactivity. Password sign-ins last 30 days. Labels come from Tailscale and may be inaccurate. Installed apps may appear separately.</p>
           {r.devices?.length ? r.devices.map((d) => (
             <SettingRow key={d.id} name={d.label + " · " + d.id.slice(0, 6)} help={"Last seen " + new Date(d.lastSeen * 1000).toLocaleString() + (d.alerts ? " · alerts on" : "")}>
               <Button size="sm" variant="secondary" disabled={busy} onClick={() => void change(() => del("/api/devices/" + d.id), "Device removed.")}>Remove device</Button>

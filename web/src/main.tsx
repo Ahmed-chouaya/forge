@@ -8,7 +8,7 @@ import "@fontsource/silkscreen/400.css"
 import "./index.css"
 import { App } from "./App"
 
-import { desktop, desktopEvents, prepare, directMedia } from "./session"
+import { desktop, desktopEvents, prepare, directMedia, pairDevice, remote, mobileApp, changeHost } from "./session"
 import { Login } from "./views/Login"
 import { NativePreview } from "./ui/NativePreview"
 import { Button, ErrorNote, MotionProvider } from "./pyre"
@@ -23,7 +23,29 @@ function openApp() {
   if (desktop) void desktopEvents()
 }
 
-void prepare().then((ready) => {
+const pairing = () => remote && location.hash.startsWith("#pair=")
+const code = pairing() ? location.hash.slice(6) : null
+if (code !== null) history.replaceState(null, "", "/")
+window.addEventListener("hashchange", () => { if (pairing()) location.reload() })
+
+void prepare().then(async (ready) => {
+  if (code !== null) {
+    try {
+      await pairDevice(code)
+      if (mobileApp) location.assign("forge-setup://paired")
+      return openApp()
+    } catch {
+      if (ready) return render(<main className="mx-auto grid max-w-md gap-4 p-6">
+        <ErrorNote error="Pairing failed. Scan a new code or continue with your existing sign-in." />
+        {mobileApp && <Button onClick={changeHost}>Scan a new code</Button>}
+        <Button variant="secondary" onClick={openApp}>Continue with existing sign-in</Button>
+      </main>)
+      return render(<Login onDone={() => {
+        if (mobileApp) location.assign("forge-setup://paired")
+        openApp()
+      }} initialError="Pairing failed. Scan a new code or use your password." />)
+    }
+  }
   if (ready) openApp()
   else render(<Login onDone={openApp} />)
 }).catch((e) => {

@@ -16,6 +16,9 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final String LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
     private static final Pattern HOST = Pattern.compile("https://" + LABEL + "\\." + LABEL + "\\.ts\\.net:8443");
+    private static final Pattern PAIR = Pattern.compile(HOST.pattern() + "/#pair=[0-9a-f]{64}");
+    private static final String CAMERA = android.Manifest.permission.CAMERA;
+    private PermissionRequest camera;
     private WebView page;
     private String host;
     private ValueCallback<Uri[]> upload;
@@ -36,6 +39,7 @@ public final class MainActivity extends Activity {
     }
 
     private void dispose() {
+        if (camera != null) { camera.deny(); camera = null; }
         if (upload != null) { upload.onReceiveValue(null); upload = null; }
         if (page == null) return;
         WebView old = page;
@@ -44,7 +48,9 @@ public final class MainActivity extends Activity {
         old.destroy();
     }
 
-    private void show(String target, boolean error) {
+    private void show(String address, boolean error) {
+        boolean pairing = address != null && PAIR.matcher(address).matches();
+        String target = pairing ? address.substring(0, address.indexOf("/#")) : address;
         dispose();
         host = target;
         page = new WebView(this);
@@ -58,11 +64,16 @@ public final class MainActivity extends Activity {
         settings.setUserAgentString(settings.getUserAgentString() + " ForgeMobile/1");
         page.setBackgroundColor(0xff090909);
         page.setWebViewClient(new WebViewClient() {
+            private boolean validated;
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 if (page != v || !request.isForMainFrame()) return true;
                 String url = request.getUrl().toString();
                 if (target == null && url.endsWith("/") && HOST.matcher(url.substring(0, url.length()-1)).matches()) {
                     v.post(() -> { if (v == page) show(url.substring(0, url.length()-1), false); });
+                } else if (target == null && PAIR.matcher(url).matches()) {
+                    v.post(() -> { if (v == page) show(url, false); });
+                } else if (pairing && validated && url.equals("forge-setup://paired")) {
+                    getPreferences(0).edit().putString("host", target).apply();
                 } else if (target != null && url.equals("forge-setup://connect")) {
                     v.post(() -> { if (v == page) show(null, false); });
                 } else if (target != null && url.startsWith(target + "/")) return false;
@@ -86,7 +97,11 @@ public final class MainActivity extends Activity {
                         if (value != null) headers.put(key, value);
                     }
                     InputStream html = connection.getInputStream();
-                    v.post(() -> { if (v == page) getPreferences(0).edit().putString("host", target).apply(); });
+                    v.post(() -> {
+                        if (v != page) return;
+                        validated = true;
+                        if (!pairing) getPreferences(0).edit().putString("host", target).apply();
+                    });
                     return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers, html);
                 } catch (IOException error) {
                     if (connection != null) connection.disconnect();
@@ -105,7 +120,24 @@ public final class MainActivity extends Activity {
                 return true;
             }
         });
+        WebView current = page;
         page.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                String[] resources = request.getResources();
+                if (target != null || current != page || camera != null ||
+                    !"https://setup.invalid".equals(request.getOrigin().toString().replaceFirst("/$", "")) ||
+                    resources.length != 1 || !PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resources[0])) {
+                    request.deny();
+                } else if (checkSelfPermission(CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    request.grant(resources);
+                } else {
+                    camera = request;
+                    requestPermissions(new String[]{ CAMERA }, 1);
+                }
+            }
+            @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (camera == request) camera = null;
+            }
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
                 if (target == null || v != page || upload != null) return false;
                 upload = cb;
@@ -117,10 +149,9 @@ public final class MainActivity extends Activity {
             }
         });
         if (target != null) {
-            page.loadUrl(target + "/");
+            page.loadUrl(pairing ? address : target + "/");
         } else {
             String saved = getPreferences(0).getString("host", "");
-            getPreferences(0).edit().remove("host").apply();
             String attrs = HOST.matcher(saved).matches() ? " data-host=\"" + saved + "\"" : "";
             if (error) attrs += " data-error=\"Cannot reach Forge. Check Tailscale and the computer, then reconnect.\"";
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(getAssets().open("mobile.html"), StandardCharsets.UTF_8))) {
@@ -128,6 +159,16 @@ public final class MainActivity extends Activity {
                 page.loadDataWithBaseURL("https://setup.invalid/", html.replace("<html lang=\"en\"", "<html lang=\"en\"" + attrs), "text/html", "utf-8", null);
             } catch (IOException e) { throw new IllegalStateException("Missing connection page", e); }
         }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != 1 || camera == null) return;
+        PermissionRequest request = camera;
+        camera = null;
+        if (host == null && checkSelfPermission(CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            request.grant(new String[]{ PermissionRequest.RESOURCE_VIDEO_CAPTURE });
+        else request.deny();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
