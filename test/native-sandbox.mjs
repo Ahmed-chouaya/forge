@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,10 +14,9 @@ const priv = join(base, "private");
 const exe = resolve("app/target/debug/forge-app" + (process.platform === "win32" ? ".exe" : ""));
 const env = { ...process.env, FORGE_HOME: join(base, "data"), EXAMPLE_SECRET: "hidden" };
 const connections = [0, 0];
-const servers = connections.map((_, index) => createServer(socket => {
+const servers = connections.map((_, index) => createServer((req, res) => {
   connections[index]++;
-  socket.on("error", err => { if (err.code !== "ECONNRESET") throw err; });
-  socket.end("connected");
+  res.end("connected");
 }));
 try {
   mkdirSync(repo);
@@ -30,7 +29,8 @@ try {
     'if (process.env.EXAMPLE_SECRET) throw Error("environment leak");',
     'if (fs.existsSync(process.argv[1]) && (() => {try { fs.readFileSync(process.argv[1]); return true } catch { return false }})()) throw Error("private data");',
     'fs.writeFileSync("discard", "temporary"); fs.writeFileSync(process.argv[2], "ok");',
-    'net.connect(+process.argv[3], "127.0.0.1").on("data", data => console.log("allowed", data.toString()));',
+    'fetch("http://127.0.0.1:" + process.argv[3]).then(r => r.text()).then(text => console.log("allowed", text));',
+    'if (process.platform === "win32") fetch("http://127.0.0.1:" + process.argv[4]).then(r => { if (r.status !== 403) throw Error("proxy leak") });',
     'net.connect(+process.argv[4], "127.0.0.1").on("connect", () => process.exit(2)).on("error", err => console.log("blocked", err.code)).setTimeout(5000, function() { this.destroy(); console.log("blocked timeout") });',
   ].join("\n");
   const args = ["wrap", "--cwd", repo, "--evidence", allowed, "--to-host", String(ok), "--", process.execPath, "-e", script, priv, join(allowed,"result"), String(ok), String(blocked)];

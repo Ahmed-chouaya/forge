@@ -13,6 +13,7 @@ type Fence = {
 type Request = { program: string; args: string[]; vars: [string, string][]; cwd: string; fence: Fence; engine: string; forge: string; test: boolean };
 const root = fileURLToPath(new URL("../", import.meta.url));
 const windows = process.platform === "win32";
+const windowsBackend = "./windows/process.ts";
 const canonical = (p: string) => realpathSync.native(p);
 const inside = (dir: string, path: string) => {
   const part = relative(dir, path);
@@ -95,7 +96,7 @@ async function execute(req: Request, home: string, proxy: string) {
   }
   Object.assign(env, { PATH: [...new Set(paths)].join(delimiter), HOME: home, TMPDIR: home, TEMP: home, TMP: home,
     LANG: "en_US.UTF-8", TERM: "dumb", HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy,
-    NO_PROXY: "localhost,127.0.0.1,::1", NODE_USE_ENV_PROXY: "1" });
+    NO_PROXY: windows ? "" : "localhost,127.0.0.1,::1", NODE_USE_ENV_PROXY: "1" });
   f.read = [...new Set(reads.filter(existsSync).map(canonical))];
   f.write = [...new Set([home, ...f.write.map(canonical)])];
   f.lock = f.lock.filter(existsSync).map(canonical);
@@ -107,8 +108,8 @@ async function execute(req: Request, home: string, proxy: string) {
   const proxyPort = port(Number(new URL(proxy).port));
   f.host_ports.forEach(port);
   if (windows) {
-    const { run } = await import("./windows/process.ts");
-    return run(program, args, work, env, f, proxyPort);
+    const { run } = await import(windowsBackend);
+    return run(program, args, work, env, f);
   }
   const profile = seatbelt(f, proxyPort);
   return new Promise<number>((done, fail) => {
@@ -120,14 +121,18 @@ async function execute(req: Request, home: string, proxy: string) {
 
 async function main(input: string) {
   if (input === "--probe") {
-    if (windows) return (await import("./windows/process.ts")).probe();
+    if (windows) return (await import(windowsBackend)).probe();
     if (process.platform !== "darwin" || !existsSync("/usr/bin/sandbox-exec")) throw new Error("Seatbelt is unavailable");
     return 0;
   }
   let request: Request;
   try { request = JSON.parse(readFileSync(input, "utf8")); } finally { unlinkSync(input); }
   const home = canonical(mkdtempSync(join(tmpdir(), "forge-native-")));
-  const proxy = await egressProxy((ip, n) => addressRefusal(ip, n, { dev: [], devPort: -1, ports: [] }), () => {});
+  const ports = request.fence.host_ports.map(port);
+  const proxy = await egressProxy((ip, n) => {
+    if (windows && ip === "127.0.0.1" && ports.includes(n)) return null;
+    return addressRefusal(ip, n, { dev: [], devPort: -1, ports: [] });
+  }, () => {});
   try { return await execute(request, home, proxy.url); }
   finally { proxy.close(); rmSync(home, { recursive: true, force: true, maxRetries: 3 }); }
 }

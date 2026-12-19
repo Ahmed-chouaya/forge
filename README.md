@@ -24,21 +24,32 @@ The quality gate for coding agents. A Rust runtime, a Node CLI, and a local app 
 
 ## Install
 
-Use the browser on Windows, macOS, Linux, iOS or Android. The engine runs on Linux, where it keeps your repositories, runs agents and verifies changes. The optional [desktop client](#linux-desktop) is for Linux.
+Run the engine on a trusted Linux, macOS or Windows computer. Work locally in a browser or the [desktop client](#desktop-client). The [Android and iOS apps](#phone-access) control that same engine remotely. Keep the computer awake and connected.
 
 ### Choose an engine host
 
-Use a dedicated VM or a machine where you trust every local user. Processes on the engine host can reach the local owner interface without signing in, even when remote sign-in is enabled.
+Every local process can reach the owner interface without signing in. Use a dedicated account on a computer where you trust all local users. Keep the checkout in place after installing. All hosts need Git, Node 24 or newer, npm, stable Rust and a native C toolchain.
 
-| Device | Where to run the install command | How to open Forge |
-|---|---|---|
-| Linux | A Linux user account with Git, Node 24+, npm, stable Rust and a C toolchain | Open `http://127.0.0.1:4545` on the host. |
-| Windows or macOS | A Linux VM or a separate Linux machine you control | Use the private tunnel below or [authenticated remote access](#phone-access). |
-| Phone or tablet | A Linux machine you can leave on | Follow [phone access](#phone-access) for sign-in and notifications. |
+| Host | Agent requirements |
+|---|---|
+| Linux | bubblewrap 0.11+, pasta from passt, iproute2, working user and network namespaces and overlays |
+| macOS | Xcode command line tools and the system `sandbox-exec` utility |
+| Windows | Git for Windows, Visual Studio C++ build tools and a Windows build with Microsoft MXC ProcessContainer support |
 
-Use a host with bubblewrap 0.11 or newer, `pasta` from passt, and `ip` from iproute2. The kernel and host policy must allow user and network namespaces and overlays. A container or restricted runner can have all the binaries and still refuse the sandbox. Check **App settings → Agent fence** before starting work. If it reports a failure, use a compatible Linux host. Keep isolation enabled.
+Check **App settings → Agent fence** before starting work. The Mac and Windows ports are experimental. They refuse agent work if the native sandbox is unavailable. Windows Server can run the interface without supporting isolated jobs. No Linux guest is required.
 
-### Install on Linux
+### Install on Windows
+
+In PowerShell, run the installer from the checkout. It installs the Windows sandbox SDK under `src/windows` and probes the OS capability.
+
+```powershell
+git clone https://github.com/Ahmed-chouaya/forge.git
+Set-Location forge
+.\install.ps1
+forge.cmd app --open
+```
+
+### Install on Linux or macOS
 
 ```sh
 git clone https://github.com/Ahmed-chouaya/forge.git && cd forge && ./install.sh
@@ -202,8 +213,8 @@ From it you control every registered repository:
 - **A broken setup costs no tries** (docs/designs/bar-and-plumbing.md): before forge counts a failed pre-merge check, or a verifier's `VERDICT: SETUP <features and checks>` ("the code is right; how forge starts the app is not"), it checks whether main fails the same features or checks (results cached per main commit, bar and `dev`). If it does, the task is **held**: no try spent, it waits for a **"Fix forge's setup"** task forge adds and runs first. That task's agent may change only `dev`, in its own clone; the team's verifier reviews the change with a fixed checklist; forge proves it on main and commits it as `forge` (one line in the activity log: "Forge fixed its setup …"). Held tasks are then verified again without being rebuilt. A failure only a code change can fix (a check, a command verifier without a dev server) goes to the lead to replace with a code task. A task is held at most twice; a third setup fix within 7 days waits for you. Forge also checks every feature and check on main when you register a repository and after you change `dev`.
 - **The bar is stricter**: agents may add features and append steps, but never change, reorder, remove or skip an existing feature's steps, delete features.json, or edit `.forge/checks/**`. Forge commits its own writes to your checkout (settings saves, "Update forge setup") as `forge`, locally, so they never block merges; files you had already changed are left alone. A failed check always says why (its last lines, exit code or signal, or that the memory limit killed it).
 - **Choosing a model.** Set the default in App settings or choose a model for one chat, task or team role. Forge stops a run after 250 tool calls or 7.5 minutes without progress by default. Claude Code has its own stop hook, spending and session controls. Every runtime's work must pass Forge's checks before merging.
-- **OpenCode 2.5 on Linux.** Install the CLI on PATH or in `~/.opencode/bin`. Choose an OpenCode entry tagged **free** for an anonymous run. The provider receives task content. Capacity can change, and an unavailable model fails without a paid fallback. For built-in providers such as OpenCode Go, use `opencode auth login` with an API key. Allow up to ten minutes for the catalog to refresh. OAuth, environment-only keys and custom provider plugins or endpoints are unsupported. Connected runs can cost money. Forge stops at the first reported step reaching the budget, so a run can exceed it.
-- **OpenCode privacy.** Each run requires bubblewrap and passt and starts with a temporary home. Only the chosen connected provider's active key enters it. Its commands can read that key, so use trusted projects. Project OpenCode settings and custom worktree environment variables are excluded. A follow-up uses Forge's recent chat or task handoff and available checkout. Native OpenCode history disappears after the job.
+- **OpenCode 2.5.** Install the CLI on PATH or in `~/.opencode/bin`. Choose an OpenCode entry tagged **free** for an anonymous run. The provider receives task content. Capacity can change, and an unavailable model fails without a paid fallback. For built-in providers such as OpenCode Go, use `opencode auth login` with an API key. Allow up to ten minutes for the catalog to refresh. OAuth, environment-only keys and custom provider plugins or endpoints are unsupported. Connected runs can cost money. Forge stops at the first reported step reaching the budget, so a run can exceed it.
+- **OpenCode privacy.** Each run requires the host sandbox and starts with a temporary home. Only the chosen connected provider's active key enters it. Its commands can read that key, so use trusted projects. Project OpenCode settings and custom worktree environment variables are excluded. A follow-up uses Forge's recent chat or task handoff and available checkout. Native OpenCode history disappears after the job.
 - **Talk to the lead** (Team tab): ask the lead anything, or tell it what to add, change or drop, any time, even while every agent is busy. It answers from the code and the plan in seconds and changes the board itself (adds or cancels tasks, records lasting requirements in the brief); it never edits code. Attach screenshots and files with the paperclip.
 - **Health check**: on every pass of the team loop forge looks for a board that is stuck and acts on its own: it repairs what is safe (dependencies on tasks that do not exist, tasks pointing at vanished agents) and sends everything else to the lead with a precise description (nothing can start, a task waits for stuck work, a task never started in hours). The lead fixes it with its plan (rewiring dependencies, replacing or cancelling work). Each problem is raised at most once an hour and shows in the activity log as "Forge noticed…".
 - **Keys**: when work needs a key or setting only you have (API keys, OAuth client IDs and secrets), the lead requests it with the variable name, the env file and where to find it. You enter it in the Team tab (hidden for secrets); forge writes it into that git-ignored env file in the repository and in every worktree, and refuses files git would commit. Values never go into agent instructions, the board or git; agents see only which keys are set. New worktrees copy `.env*` files from the top of the repository and one folder down (for example `mobile/.env`).
@@ -218,7 +229,7 @@ From it you control every registered repository:
 - **The daily briefing**: at 07:00 the chief writes a short briefing in the chat "Briefing" (what merged, what is in progress, what waits for you, what it created), on Office of the chief's model, in a fresh turn that can only read. Every turn in that chat only reads; to act, start a new chat. Switch it off or change the time on Office of the chief.
 - **Rule ideas**: reads the messages you wrote to Claude Code in this repository's checkouts, finds corrections a lint rule could enforce, and lists them with your own words as evidence; Make rule hands one to the rule forge.
 - **Inbox**: only what needs you: finished agent work to review, failed agents, failing verification.
-- **The fence**: every agent forge starts, and every command a repository defines (checks, verifier commands, dev servers, worktree hooks), runs inside bubblewrap in its own network namespace: no route to forge's own API or any other address of this machine (only the local ports you allow in App settings → Agent fence, such as a database), no `~/.forge`, `~/.ssh`, `gh` login or keyrings, its own processes only. Read-only agents work through a throwaway overlay. Workers get their own clone of the repository and cannot touch its config, hooks or main branch. A missing fence refuses work unless you allow unfenced agents.
+- **The Linux fence**. Every agent forge starts, and every command a repository defines (checks, verifier commands, dev servers, worktree hooks), runs inside bubblewrap in its own network namespace: no route to forge's own API or any other address of this machine (only the local ports you allow in App settings → Agent fence, such as a database), no `~/.forge`, `~/.ssh`, `gh` login or keyrings, its own processes only. Read-only agents work through a throwaway overlay. Workers get their own clone of the repository and cannot touch its config, hooks or main branch. A missing fence refuses work unless you allow unfenced agents.
 - **Forge verifies merges itself**: before a team task merges, forge fetches the exact commit the verifier checked, verifies it in its own checkout made from your repository (dependencies from your checkout, never the agent's), runs the gate there, and merges that commit. A commit made after the verdict never merges; an agent's own verify runs never count.
 - **The chief of staff acts** (the home chat, formerly the orchestrator): it calls forge's own API through a tool server, the same routes your buttons use, inside an allowlist (message a lead, start or pause a team, retry a stuck task once, run checks, act on backlog ideas, read boards and runs). In a turn your message started it also creates projects, registers repositories and starts teams, only inside your projects folder, never a repository on your never-ship list (by path, a folder inside it, or its `origin` URL), and within its limits per rolling 24 hours (2 new projects, 4 new teams by default; App settings → Chief of staff). It adds, changes and removes only its own routines, in departments that allow them. Each action shows as a card in its reply, with a link to the new project's settings. Changes that are yours (a project's config, method, features, an existing team's brief or models, new or changed departments) come as proposal cards with the before and after: Apply or Decline. It starts read-only helpers for research and reviews (3 at once, $2 each) and reads their results; a team lead can do the same in its own project.
 - **Release: shipping by pull request** (the Release tab, `docs/designs/forge-company-c2a.md`). Every project starts at **Local**: forge merges on this machine and nothing leaves it. Set **Level** to **Pull request** and forge first checks: your never-ship list is not empty and does not name the project, the method's gate, verification and config protection are on, `origin` is on GitHub, `gh` is signed in, and GitHub has the base branch. It lists the commits your main has that GitHub lacks (they stay here; forge never builds on them) and warns that GitHub's checks on forge's branches must not get secret values. A project with no GitHub repository is offered a new private one under your `gh` login, with all of main uploaded once. From then on, for that project:
@@ -256,7 +267,22 @@ Agents have a budget: a cap per task (Claude Code's `--max-budget-usd`) and a da
 
 **Turn off remote access** denies new remote calls. The Serve mapping persists when Forge stops. Before retiring the engine, inspect `tailscale serve status`. Only if 8443 still serves this Forge instance, remove that mapping with `tailscale serve --https=8443 off`. If setup fails after creating a mapping, use the same check. Another local program could otherwise use the port while Forge is down. Do not reset other services.
 
-### Linux desktop
+If the Tailscale service denies setup, have the host administrator inspect `tailscale serve status`. When 8443 is free, they can run `tailscale serve --bg --https=8443 http://127.0.0.1:4547` with administrator privileges. Then select **Verify Tailscale**. Keep the owner port 4545 private.
+
+### Android and iOS apps
+
+Build the bundled connection screen once with `npm --prefix web ci` and `npm --prefix web run build`. Both apps use the system web view to display Forge from the selected private host.
+
+- **Android 9+** with JDK 17, SDK 36 and Gradle 9.4.1. Run `gradle -p mobile/android assembleDebug`. Install the debug APK from `mobile/android/build/outputs/apk/debug/` on your test device.
+- **iOS 16+** with Xcode and XcodeGen on macOS. Run `mobile/ios/build.sh` to build for Simulator. For an iPhone, open `mobile/ios/Forge.xcodeproj`, choose your development team and device, and sign and run from Xcode.
+
+Follow steps 1 and 2 under [phone access](#phone-access). Paste the verified link into **Private link**, tap **Connect**, then sign in. Open Chat to send a prompt. After a disconnect, reconnect and check the conversation before sending again. For background Web Push alerts use the installed browser app. The native builds do not register for APNs or FCM.
+
+### Desktop client
+
+On Windows or macOS run `cargo build --release --locked --manifest-path desktop/Cargo.toml` and start `desktop/target/release/forge-desktop` (with `.exe` on Windows). Keep the engine running separately.
+
+#### Linux desktop
 
 Run `./desktop/install.sh` from this checkout. It needs Rust, a C toolchain, pkg-config, GTK 3 and WebKitGTK 4.1 development files. The client uses `notify-send` for native alerts and a running notification service. A tray also needs an AppIndicator library, `gdbus` and a panel with a StatusNotifier host. Without a tray the menu stays in the window and closing it quits the client.
 
@@ -283,7 +309,7 @@ While a trigger is enabled, ordinary Claude starts stop five percentage points b
 
 ### The company plan
 
-Forge is growing into a software company that builds and ships for you (`docs/designs/forge-company.md`): a chief of staff you talk to, departments (engineering, QA, security, operations, product research, and custom ones you approve), projects it can create within limits you set, and a ship policy per repository that says how far a verified change travels (a pull request, landing on GitHub's main after CI, staging, production with your approval). Agents never push; only forge's release code does, after the gate, as far as the policy allows. Levels Pull request and Land on main, and deploys with health checks and rollback, are built (Release tab, above); department triggers and Sentry intake are available in Automations. The phone and Linux desktop share the same inbox and engine.
+Forge is growing into a software company that builds and ships for you (`docs/designs/forge-company.md`): a chief of staff you talk to, departments (engineering, QA, security, operations, product research, and custom ones you approve), projects it can create within limits you set, and a ship policy per repository that says how far a verified change travels (a pull request, landing on GitHub's main after CI, staging, production with your approval). Agents never push; only forge's release code does, after the gate, as far as the policy allows. Levels Pull request and Land on main, and deploys with health checks and rollback, are built (Release tab, above); department triggers and Sentry intake are available in Automations. The phone and desktop clients share the same inbox and engine.
 
 ## What broke
 
@@ -300,8 +326,9 @@ Both live in `test/config-errors.test.ts`: five tests, including the exact files
 
 ## Known limits
 
-- **Engine tests run on Linux.** CI runs the Node and Rust suites and opens the built app with a disposable engine. Tests that exercise live isolation require a working sandbox. Some return early on a restricted host. Run them on a capable Linux host for full coverage. The registration, setup commit and OpenCode path tests can run independently of network namespace support.
-- **Client coverage differs by platform.** macOS and Windows CI jobs build the client and open Headquarters and Pyre in Chromium with simulated API responses. The full browser suite uses the Linux engine. A real phone, notifications and external integrations still need separate verification.
+- **Linux** runs the full Node and Rust suites. Live isolation checks require working kernel support.
+- **macOS and Windows** run native smoke tests on disposable data. CI checks the embedded engine, a private setting, Git, file reads and browser startup. On capable hosts it also tests isolated commands, access to local ports and a scripted chat. The sandbox uses disposable project copies for read-only jobs. Large repositories require additional disk space. Windows network rules restrict outbound connections. MXC grants private-network inbound capability for host loopback access, so use a trusted network and host firewall.
+- **Mobile** CI builds a debug APK and launches the iOS simulator. Signing for distribution, external providers, notifications and testing on physical devices require separate verification.
 
 ## Develop
 

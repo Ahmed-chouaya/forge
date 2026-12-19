@@ -9,14 +9,15 @@ export function probe() {
 export const quote = (arg: string) => '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"';
 
 export async function run(program: string, args: string[], workingDirectory: string, environment: Record<string, string>,
-  f: { write: string[]; read: string[]; mask: string[]; lock: string[]; unlock: string[]; host_ports: number[]; inbound_port: number | null }, proxyPort: number) {
+  f: { write: string[]; read: string[]; mask: string[]; lock: string[]; unlock: string[]; host_ports: number[]; inbound_port: number | null }) {
   probe();
   const handle = await spawn({
     containment: { type: "processcontainer" },
     command: [program, ...args].map(quote).join(" "), workingDirectory, environment, inheritDefaultEnvironment: false,
     filesystem: { readwritePaths: [...f.write, ...f.unlock], readonlyPaths: [...f.read, ...f.lock], deniedPaths: f.mask },
     network: {
-      egress: { default: "deny", allow: [{ to: [{ cidr: "127.0.0.1/32" }], ports: [proxyPort, ...f.host_ports].map(port => ({ protocol: "tcp", port })) }] },
+      egress: { default: "deny" },
+      runtimeConfig: { networkProxy: environment.HTTP_PROXY },
       ingress: { default: "allow", hostLoopback: "allow" },
     },
     // Node initializes Win32 libraries even for console jobs.

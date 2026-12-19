@@ -12,5 +12,5 @@
     "types": ["node"]
   },
   "include": ["src", "test", "bin", "packs"],
-  "exclude": ["test/fixtures"]
+  "exclude": ["test/fixtures", "src/windows"]
 }
