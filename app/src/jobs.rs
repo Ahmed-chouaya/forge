@@ -1596,6 +1596,11 @@ pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> cra
     // Agents keep their own run records in their checkout (FORGE_RUNS_ROOT). Forge's merge trusts only the runs it
     // makes itself in its merge checkout, right before the gate (Jobs::verify_and_gate).
     let mut f = crate::sandbox::Fence { agent: true, host_ports: crate::sandbox::allowed_ports(&app_settings()), ..Default::default() };
+    #[cfg(target_os = "macos")]
+    if let Some(port) = ws.port {
+        f.inbound_port = Some(port);
+        f.host_ports.push(port);
+    }
     if kind == "orchestrator" {
         let repos: Vec<PathBuf> = crate::store::list_repos().into_iter().map(PathBuf::from).collect();
         f.mask = repos.iter().flat_map(|r| crate::sandbox::env_files(r)).collect();

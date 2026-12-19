@@ -14,7 +14,10 @@ export async function run(program: string, args: string[], workingDirectory: str
   probe();
   const request: ContainerRequest = {
     containment: { type: "processcontainer" },
-    command: [program, ...args].map(quote).join(" "), workingDirectory, environment, inheritDefaultEnvironment: false,
+    command: program === environment.COMSPEC && args.length === 2 && args[0] === "-c"
+      ? quote(program) + ' /d /s /c "' + args[1] + '"'
+      : [program, ...args].map(quote).join(" "),
+    workingDirectory, environment, inheritDefaultEnvironment: false,
     filesystem: { readwritePaths: [...f.write, ...f.unlock], readonlyPaths: [...f.read, ...f.lock], deniedPaths: f.mask },
     network: {
       egress: { default: "deny" },

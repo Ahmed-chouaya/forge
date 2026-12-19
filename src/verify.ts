@@ -93,12 +93,13 @@ async function servicePorts(config: ForgeConfig): Promise<Record<string, number>
   return ports;
 }
 
-async function startOn(root: string, dev: { command: string; url: string }, ports: Record<string, number>): Promise<ChildProcess | null> {
+async function startOn(root: string, dev: { command: string; url: string }, ports: Record<string, number>, onStart?: (child: ChildProcess) => void): Promise<ChildProcess | null> {
   const devPort = portOf(dev.url)!;
   const command = fillPorts(dev.command, { ...ports, dev: devPort });
   console.log(`starting dev server: ${command}`);
   const [program, args] = fencedShell(command, { cwd: root, inbound: devPort, toHost: Object.values(ports) });
   const child = spawn(program, args, { cwd: root, detached: true, stdio: "ignore" });
+  onStart?.(child);
   const deadline = Date.now() + START_MS;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) return null;
@@ -136,7 +137,7 @@ function stopStaleDevServers(root: string): number {
   return stopped;
 }
 
-export async function ensureServer(root: string, config: ForgeConfig, ports: Record<string, number> = {}): Promise<{ server: ChildProcess | null; config: ForgeConfig }> {
+export async function ensureServer(root: string, config: ForgeConfig, ports: Record<string, number> = {}, onStart?: (child: ChildProcess) => void): Promise<{ server: ChildProcess | null; config: ForgeConfig }> {
   if (!config.dev) throw new Error("this repository has no dev server in forge.json (dev.command and dev.url)");
   const inAgentWorktree = Boolean(process.env.FORGE_DEV_PORT);
   // A server already answering was started without this run's service ports: with services it is never reused.
@@ -148,7 +149,7 @@ export async function ensureServer(root: string, config: ForgeConfig, ports: Rec
   const newPort = async () => String(await freePortAvoiding(Object.values(ports)));
   let current = strangerOnTaskPort ? withPortOverride(config, await newPort()) : config;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const server = await startOn(root, current.dev!, ports);
+    const server = await startOn(root, current.dev!, ports, onStart);
     if (server) return { server, config: current };
     if (!inAgentWorktree) throw new Error("dev server exited before it answered: run its command by hand to see why");
     const stale = stopStaleDevServers(root);
@@ -471,7 +472,7 @@ export async function verify(root: string, opts: { ids: string[]; changedBase?: 
     process.once("SIGINT", onInt);
     try {
       const ports = await servicePorts(configured);
-      const devServer = await ensureServer(root, configured, ports);
+      const devServer = await ensureServer(root, configured, ports, child => { server = child });
       server = devServer.server;
       const config = devServer.config;
       await startServices(root, config, ports, portOf(config.dev!.url)!, dir, running);

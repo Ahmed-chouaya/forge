@@ -1045,6 +1045,8 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
     let resume = workspace.filter(|p| !t.fresh_session && p.session_id.is_some() && did_work(p) && crate::runtime::can_resume(&runtime_model, &p.runtime));
     let plumbing = t.kind == "plumbing";
     let text = if plumbing { crate::plumbing::fix_prompt(&format!("Task {}: {}\n\n{}", t.id, t.title, t.description), &owner_dev(&team.repo)) } else { task_text(team, &t) };
+    let uploads = team.chat.iter().chain(team.decisions.iter().flat_map(|d| &d.thread))
+        .flat_map(|m| &m.files).filter(|f| !f.path.is_empty() && text.contains(&f.path)).map(|f| f.id.clone()).collect();
     let (prompt_fn, title): (Box<dyn FnOnce(&crate::jobs::Workspace) -> String + Send>, String) = match (resume, &t.feedback) {
         (Some(_), Some(fb)) if plumbing => {
             let msg = format!("Forge did not accept your setup fix for {}:\n\n{fb}\n\nChange only dev in forge.json (no other file, no commit), run forge verify until the listed units pass, and end with the forge-plumbing block.", t.id);
@@ -1067,7 +1069,7 @@ fn start_worker(jobs: &SharedJobs, team: &mut Team, tid: &str) {
             (Box::new(move |ws| task_prompt(&format!("{text}{extra}"), ws)), format!("{}: {}", t.id, t.title))
         }
     };
-    let spec = AgentSpec { fix: t.trigger.is_some(), model: team.model("worker"), resume: resume.and_then(|p| p.session_id.clone()), full: true, team: true, ..Default::default() };
+    let spec = AgentSpec { uploads, fix: t.trigger.is_some(), model: team.model("worker"), resume: resume.and_then(|p| p.session_id.clone()), full: true, team: true, ..Default::default() };
     match jobs.start_agent(&team.repo.clone(), &t.kind, &title, Some(t.title.clone()), workspace, spec, prompt_fn) {
         Ok(id) => {
             let task = team.task_mut(tid).unwrap();

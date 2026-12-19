@@ -48,10 +48,7 @@ export function seatbelt(f: Fence, proxy: number) {
 
 function tool(name: string) {
   if (isAbsolute(name)) return canonical(name);
-  if (windows && name === "sh") {
-    const gitShell = resolve(dirname(tool("git")), "../bin/sh.exe");
-    if (existsSync(gitShell)) return gitShell;
-  }
+  if (windows && name === "sh") return canonical(join(process.env.SystemRoot!, "System32/cmd.exe"));
   if (!/^[\w.-]+$/.test(name)) throw new Error("invalid tool name");
   for (const dir of (process.env.PATH ?? "").split(delimiter).filter(p => isAbsolute(p))) {
     const exe = join(dir, windows ? name + ".exe" : name);
@@ -83,17 +80,29 @@ async function execute(req: Request, home: string, proxy: string) {
     for (const key of ["FORGE_RUNS_ROOT", "FORGE_WORKTREE"]) if (env[key] === req.cwd) env[key] = work;
   }
   const resolveTool = (v: string) => f.opencode && v === "/tmp/forge-opencode" ? canonical(f.opencode) : v;
-  const program = req.program === "/bin/sh" && windows ? tool("sh") : tool(resolveTool(req.program));
-  const args = req.args.map(resolveTool);
+  let program = tool(resolveTool(req.program === "/bin/sh" && windows ? "sh" : req.program));
+  let args = req.args.map(resolveTool);
+  if (windows && req.program === "/bin/sh" && f.opencode) {
+    // The Unix login script uses exec. Keep the key path and prompt out of the Windows shell.
+    if (args[0] !== "-ec" || args[2] !== canonical(f.opencode)) throw new Error("unknown OpenCode login command");
+    program = process.execPath;
+    const script = [
+      "const run = require('node:child_process').spawnSync;",
+      "const [bin, ...args] = process.argv.slice(1);",
+      "if (run(bin, ['auth','import','--standalone',process.env.FORGE_OC_KEY], {stdio:'ignore'}).status !== 0) process.exit(1);",
+      "process.exit(run(bin, args, {stdio:'inherit'}).status ?? 1);"
+    ].join("");
+    args = ["-e", script, ...args.slice(2)];
+  }
   const paths = [dirname(process.execPath), dirname(program), dirname(tool("git")), dirname(tool("sh"))];
   const reads = [...f.read, req.engine, process.execPath, program, ...["bin", "src", "node_modules", "package.json"].map(p => join(root, p))];
   if (req.test) reads.push(join(root, "test/e2e"));
   if (f.opencode) reads.push(f.opencode);
   if (windows) {
-    reads.push(resolve(dirname(tool("sh")), ".."), dirname(process.execPath));
+    reads.push(resolve(dirname(tool("git")), ".."), dirname(process.execPath));
     Object.assign(env, { SYSTEMROOT: process.env.SystemRoot, USERPROFILE: home, LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: home,
       SystemDrive: process.env.SystemDrive, WINDIR: process.env.WINDIR,
-      PATHEXT: process.env.PATHEXT, COMSPEC: process.env.ComSpec, MSYS2_ARG_CONV_EXCL: "*" });
+      PATHEXT: process.env.PATHEXT, COMSPEC: tool("sh") });
   } else paths.push("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin");
   if (f.agent) {
     env.FORGE_LOCK_HELPER = req.engine;

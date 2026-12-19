@@ -6,6 +6,7 @@ import { lookup } from "node:dns/promises";
 export type FenceOptions = { cwd: string; evidence?: string; inbound?: number; toHost?: (number | undefined)[] };
 
 export function fencedShell(command: string, opts: FenceOptions, wrap = process.env.FORGE_WRAP): [string, string[]] {
+  if (!wrap && process.platform === "win32") return [process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", command]];
   if (!wrap) return ["sh", ["-c", command]];
   const args = ["wrap", "--cwd", opts.cwd];
   if (opts.evidence) args.push("--evidence", opts.evidence);
