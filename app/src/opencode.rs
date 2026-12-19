@@ -22,22 +22,23 @@ pub fn executable() -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|p| p.is_absolute())
         .chain([home.join(".opencode/bin")])
-        .map(|p| p.join("opencode"))
+        .map(|p| p.join(if cfg!(windows) { "opencode.exe" } else { "opencode" }))
         .find(|p| {
-            use std::os::unix::fs::PermissionsExt;
-            p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt;
+              p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) }
+            #[cfg(windows)]
+            { p.is_file() }
         })
         .and_then(|p| p.canonicalize().ok())
 }
 
 fn query(bin: &Path, args: &[&str], owner: bool) -> Option<Vec<u8>> {
     let home = tempfile::tempdir().ok()?;
-    let mut cmd = std::process::Command::new("/usr/bin/timeout");
-    cmd.args(["-k", "1", "15"])
-        .arg(bin)
-        .args(args)
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(args)
         .arg("--standalone")
-        .current_dir("/")
+        .current_dir(home.path())
         .env_clear()
         .env("HOME", home.path())
         .env("PATH", std::env::var_os("PATH")?)
@@ -49,7 +50,24 @@ fn query(bin: &Path, args: &[&str], owner: bool) -> Option<Vec<u8>> {
             .unwrap_or(PathBuf::from(std::env::var_os("HOME")?).join(".local/share"));
         cmd.env("XDG_DATA_HOME", data);
     }
-    let out = cmd.output().ok()?;
+    #[cfg(windows)]
+    cmd.env("USERPROFILE", home.path()).env("SystemRoot", std::env::var_os("SystemRoot")?);
+    let stdout = tempfile::tempfile().ok()?;
+    let mut child = cmd.stdout(stdout.try_clone().ok()?).stderr(std::process::Stdio::null()).stdin(std::process::Stdio::null()).spawn().ok()?;
+    let start = std::time::Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if start.elapsed().as_secs() >= 15 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let mut out = child.wait_with_output().ok()?;
+    use std::io::{Read, Seek};
+    let mut stdout = stdout;
+    stdout.rewind().ok()?;
+    stdout.read_to_end(&mut out.stdout).ok()?;
     out.status.success().then_some(out.stdout)
 }
 

@@ -409,12 +409,36 @@ pub fn evidence_type(file: &str) -> Option<&'static str> {
 }
 
 // Resolve and open in one operation so a concurrent checkout cannot swap in a symlink.
+#[cfg(target_os = "linux")]
 pub fn open_repo_file(root: &Path, rel: &Path) -> Option<fs::File> {
     use rustix::fs::{openat2, Mode, OFlags, ResolveFlags};
     let dir = fs::File::open(root).ok()?;
     let fd = openat2(&dir, rel, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS).ok()?;
     let file = fs::File::from(fd);
     file.metadata().ok()?.is_file().then_some(file)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn open_repo_file(root: &Path, rel: &Path) -> Option<fs::File> {
+    use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+    use cap_std::fs::{Dir, OpenOptions};
+    let mut dir = Dir::open_ambient_dir(root, cap_std::ambient_authority()).ok()?;
+    let mut parts = rel.components().peekable();
+    while let Some(part) = parts.next() {
+        let std::path::Component::Normal(name) = part else { return None };
+        if name.to_str()?.contains(':') { return None; }
+        if parts.peek().is_some() {
+            dir = dir.open_dir_nofollow(name).ok()?;
+        } else {
+            let mut opts = OpenOptions::new();
+            opts.read(true).follow(FollowSymlinks::No);
+            #[cfg(target_os = "macos")]
+            cap_fs_ext::OpenOptionsExt::custom_flags(&mut opts, libc::O_NONBLOCK);
+            let file = dir.open_with(name, &opts).ok()?.into_std();
+            return file.metadata().ok()?.is_file().then_some(file);
+        }
+    }
+    None
 }
 
 pub fn open_evidence(root: &Path, run: &str, feature: &str, file: &str) -> Option<fs::File> {
@@ -555,12 +579,28 @@ mod tests {
     }
 }
 
+pub fn create_private(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.write(true).create_new(true).open(path)?;
+    #[cfg(windows)]
+    {
+        // Set an owner-only DACL before writing any contents, even under a shared parent.
+        let status = Command::new("icacls.exe").arg(path).args(["/inheritance:r", "/grant:r", "*S-1-3-4:F"]).output()?;
+        if !status.status.success() {
+            let _ = fs::remove_file(path);
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "cannot protect private file"));
+        }
+    }
+    Ok(file)
+}
+
 pub fn write_private(path: &Path, value: &Value) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     fs::create_dir_all(path.parent().unwrap())?;
     let tmp = path.with_extension(crate::auth::random_hex(12));
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let mut f = create_private(&tmp)?;
     let result = f.write_all(&serde_json::to_vec(value)?).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(tmp);

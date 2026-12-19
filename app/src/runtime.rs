@@ -77,7 +77,11 @@ pub fn command(spec: &Spec) -> (String, Vec<String>) {
         denied.push_str(" Edit Write NotebookEdit");
     } else {
         let (prog, cli) = forge_cli();
-        let gate = format!("{} {} gate --injected", prog, cli.join(" ")).replace("  ", " ");
+        let command = std::iter::once(prog).chain(cli).map(|word| {
+            if word.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) { word }
+            else { format!("'{}'", word.replace('\'', "'\\''")) }
+        }).collect::<Vec<_>>().join(" ");
+        let gate = format!("{command} gate --injected");
         args.extend(["--settings".into(), json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": gate, "timeout": 600 }] }] } }).to_string()]);
     }
     args.extend(["--disallowedTools".into(), denied]);
@@ -97,6 +101,9 @@ pub fn command(spec: &Spec) -> (String, Vec<String>) {
 }
 
 fn on_path(program: &str) -> bool {
+    #[cfg(windows)]
+    return std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|p| p.is_absolute() && p.join(format!("{program}.exe")).is_file());
+    #[cfg(unix)]
     std::process::Command::new("sh").args(["-c", &format!("command -v {program}")]).output().is_ok_and(|o| o.status.success())
 }
 

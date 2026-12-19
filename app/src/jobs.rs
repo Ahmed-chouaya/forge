@@ -937,14 +937,15 @@ impl Jobs {
             }
             None => (program, args, env),
         };
-        use std::os::unix::fs::OpenOptionsExt;
         let oc = self.job(id).is_some_and(|j| j.runtime == "opencode");
         let out = if oc {
-            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(log_path(id, "out"))?
+            crate::store::create_private(&log_path(id, "out"))?
         } else { std::fs::File::create(log_path(id, "out"))? };
         let err = if oc { Stdio::null() } else { Stdio::from(std::fs::File::create(log_path(id, "err"))?) };
         let mut cmd = Command::new(&program);
-        cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(err).process_group(0).kill_on_drop(false);
+        cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(err).kill_on_drop(false);
+        #[cfg(unix)]
+        cmd.process_group(0);
         let child = cmd.spawn().map_err(|e| anyhow!("could not start {program}: {e}"))?;
         let pid = child.id();
         // Recorded under the jobs lock only if the job is still running: a cancel that landed since the caller's check
@@ -1608,7 +1609,8 @@ pub fn fence_for(kind: &str, read_only: bool, repo: &str, ws: &Workspace) -> cra
 fn use_fence() -> std::result::Result<bool, String> {
     match crate::sandbox::available() {
         Ok(()) => Ok(true),
-        Err(_) if app_settings()["allowUnfenced"] == true => Ok(false),
+        Err(_) if cfg!(target_os = "linux") && app_settings()["allowUnfenced"] == true => Ok(false),
+        Err(why) if !cfg!(target_os = "linux") => Err(why),
         Err(why) => Err(format!("the fence is not available ({why}): install bubblewrap and passt, or allow unfenced agents in App settings (agents can then read your keys and reach the app's API)")),
     }
 }
@@ -1619,7 +1621,7 @@ fn use_fence() -> std::result::Result<bool, String> {
 fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>, cwd: &str, f: &crate::sandbox::Fence, relay: bool) -> std::result::Result<(String, Vec<String>, Vec<(String, String)>, bool), String> {
     if f.opencode.is_some() {
         crate::sandbox::oc_isolated(f)?;
-        crate::sandbox::available().map_err(|why| format!("OpenCode requires the Linux fence: {why}"))?;
+        crate::sandbox::available().map_err(|why| format!("OpenCode requires the agent fence: {why}"))?;
     } else if !use_fence()? {
         return Ok((program, args, env, false));
     }
@@ -1630,7 +1632,7 @@ fn fenced_launch(program: String, args: Vec<String>, env: Vec<(String, String)>,
     }
     let (prog, wrapped) = crate::sandbox::wrap(&program, &args, &env, Path::new(cwd), f);
     // Tests have no forge-app binary to relay through (see self_exe); the fence itself still applies.
-    if !relay || cfg!(test) {
+    if !relay || cfg!(test) || !cfg!(target_os = "linux") {
         return Ok((prog, wrapped, vec![], true));
     }
     let me = self_exe().map_err(|e| format!("cannot find forge-app itself: {e}"))?;
@@ -1669,7 +1671,7 @@ fn live_exe(exe: PathBuf) -> PathBuf {
 /// commit and serves, signs in to and runs what the commit says, so forge's secrets (tokens, keys, anything else in
 /// this process's environment) stay out; test logins come from the owner's env files.
 fn merge_cli_env(own: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
-    const KEEP: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH"];
+    const KEEP: &[&str] = &["PATH", "Path", "SystemRoot", "USERPROFILE", "TEMP", "TMP", "PATHEXT", "HOME", "USER", "LANG", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH"];
     own.filter(|(k, _)| KEEP.contains(&k.as_str()) || k.starts_with("FORGE_")).collect()
 }
 
@@ -1993,10 +1995,9 @@ fn merge_dir(repo: &Path, job: &str) -> PathBuf {
 /// Writes a file only its owner can read (a tool token's config).
 fn write_private(file: &Path, text: &str) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(file.parent().unwrap())?;
     let _ = std::fs::remove_file(file);
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(text.as_bytes())?;
+    crate::store::create_private(file)?.write_all(text.as_bytes())?;
     Ok(())
 }
 
@@ -2090,6 +2091,12 @@ pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: b
 }
 
 /// TERM the whole group (a fenced agent keeps its runtime in forge's process group), then KILL whatever ignored it.
+#[cfg(windows)]
+fn unsafe_kill_group(pid: u32) {
+    let _ = std::process::Command::new("taskkill.exe").args(["/T", "/F", "/PID", &pid.to_string()]).output();
+}
+
+#[cfg(unix)]
 fn unsafe_kill_group(pid: u32) {
     let _ = std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status();
     std::thread::spawn(move || {

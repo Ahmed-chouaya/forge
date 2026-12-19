@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, native-hosts-mobile]
   pull_request:
 
 permissions:
@@ -27,6 +27,9 @@ jobs:
       - run: npm --prefix web run build
       - run: npx playwright install chromium
       - run: node test/client-smoke.mjs
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --manifest-path app/Cargo.toml
+      - run: node test/native-smoke.mjs
 
   test:
     runs-on: ubuntu-latest

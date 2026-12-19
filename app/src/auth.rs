@@ -4,7 +4,7 @@ use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_ha
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::PathBuf, sync::Mutex};
+use std::{path::PathBuf, sync::Mutex};
 
 const TTL: i64 = 30 * 86400;
 static LOCK: Mutex<()> = Mutex::new(());
@@ -35,9 +35,7 @@ fn file() -> PathBuf {
 
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_err() {
-        panic!("no randomness source");
-    }
+    getrandom::fill(&mut buf).expect("no randomness source");
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 

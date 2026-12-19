@@ -53,7 +53,7 @@ pub fn allowed_ports(settings: &serde_json::Value) -> Vec<u16> {
     settings["sandboxPorts"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).filter_map(|p| u16::try_from(p).ok()).filter(|p| *p > 0 && !forge.contains(p)).collect()).unwrap_or_default()
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Fence {
     /// Mounted with a throwaway overlay: the process may write, nothing it writes survives.
     pub overlay: Vec<PathBuf>,
@@ -200,6 +200,19 @@ fn owner_login() -> PathBuf {
 /// is staged in a folder of forge's own and renamed in. The owner's own Claude Code renews the token; agents cannot
 /// (no refresh token), so they stop when it expires unless the owner's Claude Code ran meanwhile. Called before each
 /// agent starts and from every agent's follow loop.
+#[cfg(windows)]
+pub fn sync_claude_login() {
+    let Some(mut login) = crate::store::read_json(&owner_login()).ok().and_then(|mut x| x.get_mut("claudeAiOauth").map(serde_json::Value::take)) else { return };
+    if let Some(obj) = login.as_object_mut() { obj.remove("refreshToken"); }
+    if !login["accessToken"].is_string() { return; }
+    for dir in std::fs::read_dir(forge_home().join("app/agent-claude/login")).into_iter().flatten().flatten() {
+        if dir.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = crate::store::write_private(&dir.path().join(".credentials.json"), &serde_json::json!({"claudeAiOauth":login}));
+        }
+    }
+}
+
+#[cfg(unix)]
 pub fn sync_claude_login() {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     type Stamp = (u64, u64, i64, i64, i64, i64);
@@ -289,7 +302,7 @@ fn overlaps(path: &Path, private: &[PathBuf]) -> bool {
 pub fn oc_isolated(f: &Fence) -> Result<(), String> {
     let private = oc_private();
     let hidden = [home(), PathBuf::from("/tmp"), PathBuf::from("/run")];
-    if private.iter().any(|p| !hidden.iter().any(|root| p.starts_with(root))) {
+    if cfg!(target_os = "linux") && private.iter().any(|p| !hidden.iter().any(|root| p.starts_with(root))) {
         return Err("OpenCode requires its private files and Forge data under the isolated home, /tmp or /run".into());
     }
     let forge = forge_home().canonicalize().map_err(|_| "Cannot find the Forge home")?;
@@ -309,7 +322,51 @@ pub fn oc_isolated(f: &Fence) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn native_launcher() -> Result<(String, Vec<String>), String> {
+    let node = std::env::split_paths(&std::env::var_os("PATH").ok_or("missing PATH")?)
+        .filter(|p| p.is_absolute()).map(|p| p.join(if cfg!(windows) { "node.exe" } else { "node" }))
+        .find(|p| p.is_file()).ok_or("install Node.js 24 or newer")?;
+    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("src/native-fence.ts");
+    Ok((node.to_string_lossy().into_owned(), vec![helper.to_string_lossy().into_owned()]))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn available() -> Result<(), String> {
+    let (node, args) = native_launcher()?;
+    let probe = std::process::Command::new(node).args(args).arg("--probe").current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output().map_err(|e| e.to_string())?;
+    if probe.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&probe.stderr).chars().take(450).collect()) }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path, fence: &Fence) -> (String, Vec<String>) {
+    let prepare = || -> Result<_, String> {
+        let (node, mut launch) = native_launcher()?;
+        let mut policy = fence.clone();
+        policy.host_ports.retain(|p| !forge_ports().contains(p));
+        let mut vars = env.to_vec();
+        if fence.agent && fence.opencode.is_none() {
+            vars.extend(auth_env());
+            let login = agent_login_dir(&fence.job);
+            vars.push(("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), login.to_string_lossy().into_owned()));
+            policy.read.push(login);
+            let sessions = agent_sessions(cwd, fence);
+            vars.push(("CLAUDE_CONFIG_DIR".into(), sessions.to_string_lossy().into_owned()));
+            policy.write.push(sessions);
+        }
+        let request = serde_json::json!({"program":program,"args":args,"vars":vars,"cwd":cwd,"fence":policy,
+            "test":crate::runtime::test_runtime(), "engine":std::env::current_exe().ok(), "forge":forge_home()});
+        let path = forge_home().join("app/launch").join(crate::auth::random_hex(24));
+        crate::store::write_private(&path, &request).map_err(|e| e.to_string())?;
+        launch.push(path.to_string_lossy().into_owned());
+        Ok((node, launch))
+    };
+    prepare().unwrap_or_else(|why| (format!("cannot prepare native sandbox: {why}"), vec![]))
+}
+
 /// The command that runs `program args` inside the fence: `pasta … -- bwrap … -- program args`.
+#[cfg(target_os = "linux")]
 pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path, fence: &Fence) -> (String, Vec<String>) {
     let h = home();
     let mut p: Vec<String> = vec!["--config-net".into(), "--no-map-gw".into(), "--quiet".into(), "--dns-forward".into(), DNS.into(), "-u".into(), "none".into(), "-U".into(), "none".into()];
@@ -429,6 +486,7 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
 }
 
 /// Both tools exist, and bwrap is new enough for throwaway overlays (0.11).
+#[cfg(target_os = "linux")]
 pub fn available() -> Result<(), String> {
     let out = std::process::Command::new("bwrap").arg("--version").output().map_err(|_| "bwrap (bubblewrap) is not installed".to_string())?;
     let version = String::from_utf8_lossy(&out.stdout);

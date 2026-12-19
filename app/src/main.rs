@@ -2639,9 +2639,25 @@ fn wrap_command(args: &[String]) -> anyhow::Result<()> {
     relay(&[vec![prog], wrapped].concat())
 }
 
+fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        // Before starting the async runtime, give Git tools and Forge the same profile.
+        unsafe { std::env::set_var("HOME", home) };
+    }
+    run()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "hold-lock") {
+        let file = std::fs::File::open(args.get(2).ok_or_else(|| anyhow::anyhow!("missing lock file"))?)?;
+        file.try_lock()?;
+        println!("ok");
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink())?;
+        return Ok(());
+    }
     if args.get(1).is_some_and(|a| a == "wrap") {
         return wrap_command(&args[2..]);
     }
@@ -2672,7 +2688,7 @@ async fn main() -> anyhow::Result<()> {
     // Every fence leaves out the port this app really listens on (sandbox::forge_ports), also in child processes.
     unsafe { std::env::set_var("FORGE_APP_PORT", port.to_string()) };
     if args.iter().any(|a| a == "--open") {
-        let _ = std::process::Command::new("xdg-open").arg(format!("http://{host}:{port}")).spawn();
+        let _ = std::process::Command::new(if cfg!(windows) { "explorer.exe" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(format!("http://{host}:{port}")).spawn();
     }
     if let Err(e) = jobs::init_locks() {
         eprintln!("forge could not create its browser-check lock in {}: {e:#}", jobs::lock_dir().display());

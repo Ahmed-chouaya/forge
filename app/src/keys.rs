@@ -83,11 +83,12 @@ pub fn write_env(path: &Path, key: &str, value: &str) -> Result<()> {
     if !found {
         lines.push(format!("{key}={quoted}"));
     }
-    let new = path.exists();
-    std::fs::write(path, format!("{}\n", lines.join("\n")))?;
-    if !new {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    let text = format!("{}\n", lines.join("\n"));
+    if path.exists() {
+        std::fs::write(path, text)?;
+    } else {
+        use std::io::Write;
+        crate::store::create_private(path)?.write_all(text.as_bytes())?;
     }
     Ok(())
 }
