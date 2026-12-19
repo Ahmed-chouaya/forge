@@ -5,7 +5,7 @@ const PATH = /^(?:\.\/)?[\w@-][\w./@-]*(?:\/|\.(?:html?|md|png|jpe?g|gif|webp|sv
 function Code({ text }: { text: string }) {
   const link = useContext(FileLinks)
   const href = link && PATH.test(text) && text.includes("/") ? link(text.replace(/^\.\//, "")) : null
-  const code = <code className="border border-line bg-surface-2 px-1 text-[0.92em] text-spark [overflow-wrap:anywhere]">{text}</code>
+  const code = <code className="rounded border border-line bg-surface-2 px-1 text-[0.92em] text-spark [overflow-wrap:anywhere]">{text}</code>
   return href ? <a href={href} target="_blank" rel="noreferrer" className="underline decoration-flame underline-offset-2 hover:text-flame focus-visible:outline-2 focus-visible:outline-flame">{code}</a> : code
 }
 const BARE_PATH = /((?<![\w/.:])(?:(?:[\w@-]+\/)+[\w@.-]*\.(?:html?|md|png|jpe?g|gif|webp|svg|pdf|css|txt|json|csv)\b|(?:[\w@-]+\/){2,}(?=[\s),.;:]|$)))/g
@@ -45,7 +45,7 @@ export function Markdown({ text }: { text: string }) {
     const item = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/)
     const heading = line.match(/^#{1,4}\s+(.*)$/)
     if (!line.trim()) flush()
-    else if (heading) { flush(); blocks.push(<p key={blocks.length} className="text-xs font-bold text-ink uppercase">{inline(heading[1]!)}</p>) }
+    else if (heading) { flush(); blocks.push(<p key={blocks.length} className="text-xs font-bold text-ink">{inline(heading[1]!)}</p>) }
     else if (item) { if (para.length) { const p = para; para = []; blocks.push(<p key={blocks.length}>{inline(p.join(" "))}</p>) } list.push(item[1]!) }
     else if (list.length) list[list.length - 1] += ` ${line.trim()}`
     else para.push(line.trim())

@@ -338,11 +338,11 @@ function TaskView({ repoId, task, team, reload }: { repoId: number; task: TeamTa
       {task.feedback && task.status === "blocked" && <Collapsible summary="What the verifier said last" defaultOpen><Markdown text={task.feedback} /></Collapsible>}
       {events.length > 0 && (
         <div className="grid gap-2">
-          <span className="text-label text-muted uppercase">What happened</span>
+          <span className="text-label text-muted">What happened</span>
           <Timeline items={events.map((e) => ({ tone: e.tone, text: <span>{e.text} <span className="text-muted">{ago(e.at)}</span></span> }))} />
         </div>
       )}
-      {task.description && <div className="grid gap-1"><span className="text-label text-muted uppercase">Done when</span><Markdown text={task.description} /></div>}
+      {task.description && <div className="grid gap-1"><span className="text-label text-muted">Done when</span><Markdown text={task.description} /></div>}
       {task.acceptance.length > 0 && <ul className="grid list-[square] gap-1 pl-5 marker:text-line-strong">{task.acceptance.map((a) => <li key={a}>{a}</li>)}</ul>}
       {task.deps.length > 0 && <p className="text-label text-muted">Depends on {task.deps.join(", ")}</p>}
       {task.verdicts.length > 0 && (

@@ -24,7 +24,7 @@ export function ModelPicker({ label, value, onChange, hint, allowDefault = true,
   const help = hint ?? (!models.data ? "Reading the models this machine offers…" : undefined)
   return (
     <div className="grid content-start gap-1.5" role="group" aria-labelledby={id}>
-      <span id={id} className="text-label text-muted uppercase">{label}</span>
+      <span id={id} className="text-label text-muted">{label}</span>
       {menu}
       {help && <span className="text-label text-muted">{help}</span>}
     </div>

@@ -42,6 +42,7 @@ export interface FireOptions {
   igniteOnHover?: boolean
   /** flame mode: how high the flames reach, as a fraction of the canvas height. */
   reach?: number
+  paused?: boolean
 }
 
 export interface FireController {
@@ -54,12 +55,12 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
   const parent = canvas.parentElement
   if (!ctx || !parent) return { setLit() {}, stop() {} }
 
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches
+  const reduced = opts.paused || matchMedia("(prefers-reduced-motion: reduce)").matches
   const molten = opts.mode === "molten"
   const palette = buildPalette(molten ? 180 : 255)
   const off = new AbortController()
 
-  let lit = opts.lit, hover = false, focus = false, pressed = false, visible = true
+  let lit = opts.lit, hover = parent.matches(":hover"), focus = parent.matches(":focus-visible"), pressed = false, visible = true
   let cols = 0, rows = 0, pointerX = 0
   let heat = new Uint8Array(0), waterline = new Float32Array(0)
   let img: ImageData | null = null
@@ -108,7 +109,7 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
     wasPressed = pressed
     burst = pressed ? Math.max(burst * 0.86, 0.45) : burst * 0.8
 
-    if (!on) return
+    if (!on) { heat.fill(0, (rows - 1) * cols); return }
     for (let x = 0; x < cols; x++) {
       const surface = rows - 1 - Math.floor(fill + (waterline[x] ?? 0) * (0.4 + churn))
       if (level > 0.02 && surface >= 0 && surface < rows) {
@@ -209,7 +210,7 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
     render()
   }
 
-  const changed = () => { if (reduced) drawStill() }
+  const changed = () => { if (reduced && opts.igniteOnHover) drawStill() }
   const on = (type: string, fn: (e: Event) => void) => parent.addEventListener(type, fn, { signal: off.signal })
   on("pointerenter", () => { hover = true; changed() })
   on("pointerleave", () => { hover = false; pressed = false; changed() })
@@ -233,7 +234,7 @@ export function startFire(canvas: HTMLCanvasElement, opts: FireOptions): FireCon
   if (!reduced) raf = requestAnimationFrame(frame)
 
   return {
-    setLit(next) { lit = next; changed() },
+    setLit(next) { if (next !== lit) { lit = next; if (reduced) drawStill() } },
     stop() { cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); off.abort() },
   }
 }

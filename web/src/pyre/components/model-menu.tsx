@@ -46,7 +46,7 @@ export function ModelMenu({ value, onChange, models, defaultLabel, allowDefault 
         aria-label={`${label}: ${shown.runtime ? `${shown.runtime} ` : ""}${shown.name}`}
         onClick={() => setOpen((o) => !o)}
         className={cn(
-          "inline-flex h-8 max-w-64 min-w-0 items-center border bg-surface text-body transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-flame",
+          "inline-flex h-8 max-w-64 min-w-0 items-center rounded-lg border bg-surface-2 text-body transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-flame",
           open ? "border-flame" : "border-line hover:border-line-strong",
         )}
       >

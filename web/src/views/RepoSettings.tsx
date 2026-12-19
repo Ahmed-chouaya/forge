@@ -94,7 +94,7 @@ function ChecksEditor({ checks, notes, saved, onChange }: { checks: Check[]; not
     <div className="grid gap-3">
       {checks.length === 0 && <p className="text-muted">No checks yet. Add the tools your team already uses: linters, type checkers, scripts.</p>}
       {checks.map((c, i) => (
-        <div key={i} className="grid gap-3 border border-line bg-bg p-3">
+        <div key={i} className="grid gap-3 rounded-lg border border-line bg-bg p-3">
           <div className="grid gap-3 md:grid-cols-[160px_1fr_240px]">
             <Input label="Name" value={c.name} onChange={(e) => set(i, { name: e.target.value }, false)} onBlur={() => onChange(checks, true)} />
             <Input label="Command" value={c.command} onChange={(e) => set(i, { command: e.target.value }, false)} onBlur={() => onChange(checks, true)} />
@@ -124,7 +124,7 @@ function VerifiersEditor({ verifiers, notes, saved, onChange }: { verifiers: Ver
     <div className="grid gap-3">
       {verifiers.length === 0 && <p className="text-muted">No verifiers yet. Agents cannot prove their work until there is one.</p>}
       {verifiers.map((v, i) => (
-        <div key={i} className="grid gap-3 border border-line bg-bg p-3">
+        <div key={i} className="grid gap-3 rounded-lg border border-line bg-bg p-3">
           <div className="grid gap-3 md:grid-cols-[160px_220px_1fr]">
             <Input label="Name" value={v.name} onChange={(e) => set(i, { ...v, name: e.target.value }, false)} onBlur={() => onChange(verifiers, true)} />
             <Select label="Kind" value={v.kind} onChange={(e) => set(i, e.target.value === "browser" ? { name: v.name, kind: "browser" } : { name: v.name, kind: "command", command: "" }, true)} options={[{ value: "browser", label: "Browser" }, { value: "command", label: "Command" }]} />

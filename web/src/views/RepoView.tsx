@@ -25,7 +25,7 @@ export function RepoView({ repo, route, jobs, reload }: { repo: Repo; route: Ext
     <div className="grid gap-6">
       <PageHeader
         title={repo.name}
-        sub={<span className="text-label">{repo.root}</span>}
+        sub={<span className="text-label font-mono">{repo.root}</span>}
         actions={<>{s?.branch && <Badge>{s.branch}</Badge>}{s && s.dirty > 0 && <Badge tone="spark">{s.dirty} uncommitted</Badge>}</>}
       />
       <Tabs label="Repository" items={tabs} active={route.tab} />

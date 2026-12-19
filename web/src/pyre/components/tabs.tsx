@@ -1,6 +1,7 @@
+import { Icon, type IconName } from "./icon"
 import { cn } from "../cn"
 
-type Item = { id: string; label: string; href?: string; count?: number }
+type Item = { id: string; label: string; icon?: IconName; href?: string; count?: number }
 
 export function Tabs({ items, active, className, variant = "line", label = "Sections", onSelect }: {
   items: Item[]
@@ -12,19 +13,19 @@ export function Tabs({ items, active, className, variant = "line", label = "Sect
 }) {
   const seg = variant === "segmented"
   return (
-    <nav className={cn(seg ? "scrollbar-none inline-flex w-fit max-w-full overflow-x-auto border border-line" : "scrollbar-none flex gap-0 overflow-x-auto border-b border-line", className)} aria-label={label}>
-      {items.map((t, i) => {
+    <nav className={cn(seg ? "scrollbar-none inline-flex w-fit max-w-full overflow-x-auto gap-0.5 p-[3px] bg-bg rounded-lg border border-line" : "scrollbar-none flex gap-0 overflow-x-auto border-b border-line", className)} aria-label={label}>
+      {items.map((t) => {
         const on = t.id === active
         const cls = cn(
           "inline-flex shrink-0 items-center gap-2 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-flame",
           seg
-            ? cn("h-8 px-3", i > 0 && "border-l border-line", on ? "bg-surface-2 text-ink shadow-[inset_0_-2px_0_var(--color-flame)]" : "text-muted hover:text-ink")
-            : cn("-mb-px h-10 border-b-2 px-4", on ? "border-flame text-ink" : "border-transparent text-muted hover:text-ink"),
+            ? cn("h-8 rounded-md", t.icon ? "px-2" : "px-3", on ? "bg-[#2a2a2a] text-ink shadow-sm" : "text-muted hover:text-ink")
+            : cn("-mb-px h-10 border-b-2 px-2.5 sm:px-4", on ? "border-flame text-ink" : "border-transparent text-muted hover:text-ink"),
         )
         const inner = (
           <>
-            {t.label}
-            {t.count ? <span className="border border-ember bg-ember/15 px-1 text-[11px] text-flame tabular-nums">{t.count}</span> : null}
+            {t.icon ? <><Icon name={t.icon} /><span className="sr-only">{t.label}</span></> : t.label}
+            {t.count ? <span className="rounded bg-surface-2 px-1.5 text-label text-flame tabular-nums">{t.count}</span> : null}
           </>
         )
         return onSelect

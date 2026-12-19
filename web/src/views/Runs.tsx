@@ -86,7 +86,7 @@ function RunPanel({ repoId, runId, onClose }: { repoId: number; runId: string; o
             <Badge tone={r.lint?.newCount ? "danger" : "success"}>{r.lint?.newCount ?? 0} new problems</Badge>
             <Badge>debt {r.lint?.debt}</Badge>
           </div>
-          {r.typecheck?.output && <pre className="border border-line bg-bg p-3 text-label whitespace-pre-wrap [overflow-wrap:anywhere]">{r.typecheck.output}</pre>}
+          {r.typecheck?.output && <pre className="rounded-lg border border-line bg-bg p-3 text-label whitespace-pre-wrap [overflow-wrap:anywhere]">{r.typecheck.output}</pre>}
           {(r.newViolations ?? []).length > 0 ? (
             <List label="New violations">
               {r.newViolations!.map((v, i) => <ListRow key={i} glyph="stuck" title={`${v.file}:${v.line}`} meta={`${v.rule}: ${v.message}`} />)}
@@ -96,7 +96,7 @@ function RunPanel({ repoId, runId, onClose }: { repoId: number; runId: string; o
       )}
       {r?.kind === "verify" && (
         <>
-          {failed.length > 0 && <div className="grid gap-3"><span className="text-label text-muted uppercase">Failed</span>{failed.map((c) => c.el)}</div>}
+          {failed.length > 0 && <div className="grid gap-3"><span className="text-label text-muted">Failed</span>{failed.map((c) => c.el)}</div>}
           {passed.length > 0 && <Collapsible summary="Passed" count={passed.length} defaultOpen={failed.length === 0}><div className="grid gap-3">{passed.map((c) => c.el)}</div></Collapsible>}
         </>
       )}
@@ -112,8 +112,8 @@ function Changes({ job }: { job: Job }) {
   if (d && !d.exists) return <p className="text-muted">Branch <span className="text-ink">{job.branch}</span> was {job.review === "merged" ? `merged into ${job.baseBranch}` : "removed"}.</p>
   return (
     <div className="grid gap-2">
-      <span className="text-label text-muted uppercase">Changes on {job.branch}, from {job.baseBranch}</span>
-      {d?.committed ? <pre className="overflow-auto border border-line bg-bg p-3 text-label">{d.committed}</pre> : <p className="text-muted">No commits yet.</p>}
+      <span className="text-label text-muted">Changes on {job.branch}, from {job.baseBranch}</span>
+      {d?.committed ? <pre className="overflow-auto rounded-lg border border-line bg-bg p-3 text-label">{d.committed}</pre> : <p className="text-muted">No commits yet.</p>}
       {(d?.commits ?? []).length > 0 && (
         <ul className="grid gap-1">
           {d!.commits!.map((c) => <li key={c.sha} className="flex gap-3 text-label"><span className="text-flame">{c.sha}</span><span className="min-w-0 flex-1 truncate">{c.subject}</span><span className="shrink-0 text-muted">{c.when}</span></li>)}
@@ -152,7 +152,7 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
   if (job.status === "running") return null
   return (
     <div className="grid gap-3 border-t border-line pt-4">
-      <span className="text-label text-muted uppercase">Your review</span>
+      <span className="text-label text-muted">Your review</span>
       <Textarea label="Note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should change? Send back continues this agent's session; Make a rule turns the note into a lint rule for every future agent." />
       {!done && job.sessionId && <ModelPicker label="Send back on" value={model} onChange={setModel} hint="Another model or runtime picks up the same worktree with a handoff of what this agent did." />}
       <div className="flex flex-wrap gap-2">
@@ -168,7 +168,7 @@ function Review({ repoId, job, reload }: { repoId: number; job: Job; reload: () 
         )}
       </div>
       {message && <p role="status" className="text-success">{message}</p>}
-      {error && <pre className="border border-danger/50 bg-danger/10 p-3 text-label whitespace-pre-wrap text-danger [overflow-wrap:anywhere]">{error}</pre>}
+      {error && <pre className="rounded-lg border border-danger/50 bg-danger/10 p-3 text-label whitespace-pre-wrap text-danger [overflow-wrap:anywhere]">{error}</pre>}
       {refused && <Button variant="ghost" size="sm" className="justify-self-start text-danger" onClick={() => void act("force-merge")}>Merge anyway as the owner</Button>}
     </div>
   )
@@ -190,7 +190,7 @@ function AgentPanel({ repoId, job, reload, onClose }: { repoId: number; job: Job
         <JobLog id={job.id} height="h-[420px]" onDone={reload} />
       ) : (
         <>
-          <div className="border border-line bg-bg p-4"><Markdown text={job.result} /></div>
+          <div className="rounded-lg border border-line bg-bg p-4"><Markdown text={job.result} /></div>
           <Collapsible summary="Full log"><JobLog id={job.id} height="h-[360px]" /></Collapsible>
         </>
       )}
@@ -245,7 +245,7 @@ function RepoState({ repoId }: { repoId: number }) {
   const git = usePoll(() => api<GitInfo>(`/api/repos/${repoId}/git`), 5000, `git-${repoId}`)
   return (
     <Card title="Repository state">
-      {git.data?.uncommitted ? <pre className="overflow-auto border border-line bg-bg p-3 text-label">{git.data.uncommitted}</pre> : <p className="text-muted">No uncommitted changes.</p>}
+      {git.data?.uncommitted ? <pre className="overflow-auto rounded-lg border border-line bg-bg p-3 text-label">{git.data.uncommitted}</pre> : <p className="text-muted">No uncommitted changes.</p>}
       <ul className="grid gap-1">
         {(git.data?.commits ?? []).slice(0, 8).map((c) => <li key={c.sha} className="flex gap-3 text-label"><span className="text-flame">{c.sha}</span><span className="min-w-0 flex-1 truncate">{c.subject}</span><span className="shrink-0 text-muted">{c.when}</span></li>)}
       </ul>
@@ -305,7 +305,7 @@ export function Runs({ repo, jobs, reload, item }: RepoProps) {
   ) : item ? (
     <RunPanel key={item} repoId={repo.id} runId={item} onClose={close} />
   ) : liveJob ? (
-    <div className="grid gap-3"><span className="text-label text-muted uppercase">Live output</span><JobLog id={liveJob} onDone={() => { void runs.reload(); reload() }} /></div>
+    <div className="grid gap-3"><span className="text-label text-muted">Live output</span><JobLog id={liveJob} onDone={() => { void runs.reload(); reload() }} /></div>
   ) : undefined
 
   const list = filter === "agent" ? (

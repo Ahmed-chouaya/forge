@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { AppShell, Banner, Button, Checkbox, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
+import { AppShell, Icon, Banner, Button, Checkbox, Dialog, EmptyState, ErrorNote, Input, SidebarLink, SidebarSection, Switch, Textarea } from "./pyre"
 import { api, post, type ChatSummary, type Job, type Models, type Repo } from "./api"
 import { ModelPicker } from "./ui/ModelPicker"
 import { usePoll } from "./hooks/usePoll"
@@ -99,43 +99,48 @@ export function App() {
   const repoGlyph = (r: Repo) => (running(r.root) || r.team?.running ? "building" : !r.stats?.lastRun ? "idle" : r.stats.lastRun.ok ? "done" : "stuck")
 
   const working = (jobs.data ?? []).filter((j) => j.status === "running").length
+  const section: [string, string] = route.page === "repo" ? [repos.data?.[route.repo]?.name ?? "Repository", route.tab.charAt(0).toUpperCase() + route.tab.slice(1)]
+    : route.page === "pyre" ? ["Design system", "Overview"]
+    : route.page === "settings" ? ["Forge", "App settings"]
+    : route.page === "inbox" ? ["Forge", "Needs you"]
+    : ["Chats", route.page === "chat" ? ORCHESTRATOR : "New chat"]
   const sidebar = (
     <>
-      <div className="mx-3 grid gap-1">
-        <Button variant="secondary" size="sm" onClick={() => { location.hash = "#/" }}>New chat</Button>
+      <div className="mx-1 grid shrink-0 gap-2">
+        <Button variant="secondary" size="sm" onClick={() => { location.hash = "#/" }}><Icon name="plus" />New chat</Button>
         {/* Pinned near the top, so it is never below every chat and repository. */}
         <StopEverything stop={stop} />
       </div>
       {(chats.data ?? []).length > 0 && (
         <SidebarSection label={`Chats with the ${ORCHESTRATOR}`} className="scrollbar-none max-h-60 overflow-y-auto">
           {(chats.data ?? []).slice(0, 12).map((c) => (
-            <SidebarLink key={c.id} href={href.chat(c.id)} active={route.page === "chat" && route.id === c.id} glyph={c.busy ? "thinking" : undefined}>{c.title}</SidebarLink>
+            <SidebarLink key={c.id} href={href.chat(c.id)} active={route.page === "chat" && route.id === c.id} icon={c.busy ? undefined : "chat"} glyph={c.busy ? "thinking" : undefined}>{c.title}</SidebarLink>
           ))}
         </SidebarSection>
       )}
       <SidebarSection>
-        <SidebarLink href={href.inbox} active={route.page === "inbox"} glyph={inboxCount > 0 ? "waiting" : "idle"} trailing={inboxCount > 0 && <span className="border border-ember bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Needs you</SidebarLink>
+        <SidebarLink href={href.inbox} active={route.page === "inbox"} glyph={inboxCount > 0 ? "waiting" : "idle"} trailing={inboxCount > 0 && <span className="rounded border border-flame/25 bg-ember/15 px-1.5 text-label text-flame tabular-nums">{inboxCount}</span>}>Needs you</SidebarLink>
       </SidebarSection>
-      <SidebarSection label="Repositories" className="scrollbar-none min-h-0 overflow-y-auto">
+      <SidebarSection label="Repositories" className="scrollbar-none min-h-6 overflow-y-auto">
         {(repos.data ?? []).map((r) => (
           <SidebarLink key={r.root} href={href.repo(r.id)} active={route.page === "repo" && route.repo === r.id} glyph={r.exists ? repoGlyph(r) : "stuck"} trailing={!r.exists && <span className="text-label text-danger">missing</span>}>{r.name}</SidebarLink>
         ))}
       </SidebarSection>
-      <div className="mx-3 grid gap-1">
-        <Button variant="ghost" size="sm" onClick={() => setCreating(true)}>New project</Button>
-        <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>Add repository</Button>
+      <div className="mx-1 grid shrink-0 gap-2">
+        <Button variant="ghost" size="sm" onClick={() => setCreating(true)}><Icon name="plus" />New project</Button>
+        <Button variant="ghost" size="sm" onClick={() => setAdding(true)}><Icon name="folder" />Add repository</Button>
       </div>
       <ErrorNote error={repos.error && "The forge app is not reachable. Is forge-app running?"} />
-      <SidebarSection className="mt-auto">
-        <SidebarLink href={href.settings} active={route.page === "settings"}>App settings</SidebarLink>
-        <SidebarLink href={href.pyre} active={route.page === "pyre"}>Design system</SidebarLink>
+      <SidebarSection className="mt-auto shrink-0 border-t border-line pt-3">
+        <SidebarLink icon="settings" href={href.settings} active={route.page === "settings"}>App settings</SidebarLink>
+        <SidebarLink icon="grid" href={href.pyre} active={route.page === "pyre"}>Design system</SidebarLink>
       </SidebarSection>
     </>
   )
 
   return (
     <StoppedContext.Provider value={stop.stopped}>
-    <AppShell sidebar={sidebar} fill={route.page === "chat"}>
+    <AppShell location={section} sidebar={sidebar} fill={route.page === "chat"}>
         <StoppedBanner stop={stop} />
         {route.page === "repo" && repos.data?.[route.repo] ? (
           <RepoView key={route.repo} repo={repos.data[route.repo]!} route={route} jobs={(jobs.data ?? []).filter((j) => j.repo === repos.data![route.repo]!.root)} reload={() => { void repos.reload(); void jobs.reload() }} />

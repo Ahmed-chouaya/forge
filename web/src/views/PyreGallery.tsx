@@ -1,11 +1,71 @@
 import { useState, type ReactNode } from "react"
-import { ActionCard, AttachButton, Badge, Banner, Board, Bracket, Button, Card, ChatMessage, ChatThread, Checkbox, Collapsible, Composer, EmptyState, EvidenceCard, FileChip, ModelMenu, SettingRow, Timeline, FireMark, FireProgress, Flare, Glyph, Input, Kbd, Level, List, ListRow, Meter, PageHeader, Pipeline, Select, SplitView, Switch, Table, Tabs, TaskCard, Td, Tr, glyphLabel, useFlare, type GlyphState } from "../pyre"
+import { useSampleRun } from "../hooks/useSampleRun"
+import { Activity, Effort, FireHero, Icon, type IconName, cn, ActionCard, AttachButton, Badge, Banner, Board, Bracket, Button, Card, ChatMessage, ChatThread, Checkbox, Collapsible, Composer, EmptyState, EvidenceCard, FileChip, ModelMenu, SettingRow, Timeline, FireMark, FireProgress, Flare, Glyph, Input, Kbd, Level, List, ListRow, Meter, Pipeline, Select, SplitView, Switch, Table, Tabs, TaskCard, Td, Tr, glyphLabel, useFlare, type GlyphState } from "../pyre"
 
 const STATES: GlyphState[] = ["thinking", "reading", "building", "verifying", "researching", "waiting", "stuck", "done", "idle", "idea"]
 
+const details = ["Read app-sidebar.tsx · 219 lines", "Read dropdown-menu.tsx · 257 lines", "Updated sidebar.tsx · 741 lines", "Updated settings.tsx · 38 lines", "Comparing implementations", "Review the proposed changes", "Build needs attention", "Verified settings.tsx · 8 checks", "Ready for work", "New backlog suggestion"]
+
+function Sample({ title, icon, action, children }: { title: string; icon: IconName; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="grid min-h-46 grid-rows-[auto_1fr] gap-3 rounded-xl border border-line bg-surface p-5">
+      <div className="flex h-6 items-center justify-between">
+        <h3 className="flex items-center gap-2 text-title font-medium"><Icon name={icon} className="text-muted" />{title}</h3>
+        {action}
+      </div>
+      <div className="grid content-center justify-items-center">{children}</div>
+    </section>
+  )
+}
+
+function Components() {
+  const [layout, setLayout] = useState("grid")
+  const [glyph, setGlyph] = useState(0)
+  const run = useSampleRun()
+  const index = run.progress === 100 ? STATES.indexOf("done") : run.running ? STATES.indexOf("building") : glyph
+  const cycle = (delta: number) => {
+    run.reset()
+    setGlyph((index + delta + STATES.length) % STATES.length)
+  }
+  return (
+    <section className="grid gap-4" aria-label="Components">
+      <div className="flex items-center justify-between">
+        <h2 className="text-head font-[540]">Components</h2>
+        <Tabs label="Component layout" variant="segmented" active={layout} onSelect={setLayout} items={[{ id: "grid", icon: "grid", label: "Grid" }, { id: "list", icon: "list", label: "List" }]} />
+      </div>
+      <div className={cn("grid gap-4", layout === "grid" ? "grid-cols-[repeat(auto-fit,minmax(min(100%,286px),1fr))]" : "sm:[&>section]:min-h-32 sm:[&>section]:grid-cols-[1fr_2fr] sm:[&>section]:grid-rows-1 sm:[&>section]:items-center")}>
+        <Sample title="Buttons" icon="pointer">
+          <div className="flex gap-2.5">
+            <Button onClick={run.start} disabled={run.running}><Icon name="play" />Start run</Button>
+            <Button variant="secondary" onClick={() => { run.reset(); setGlyph(0) }}>Reset</Button>
+          </div>
+        </Sample>
+        <Sample title="Agent glyphs" icon="glyph" action={<div className="flex">
+          <Button size="sm" variant="ghost" className="w-8" aria-label="Previous glyph" onClick={() => cycle(-1)}><Icon name="back" /></Button>
+          <Button size="sm" variant="ghost" className="w-8" aria-label="Next glyph" onClick={() => cycle(1)}><Icon name="next" /></Button>
+        </div>}>
+          <Activity state={STATES[index]!} detail={details[index]} />
+        </Sample>
+        <Sample title="Progress" icon="progress">
+          <FireProgress className="w-full" value={run.progress / 100} label={run.running ? "Building" : run.progress === 100 ? "Checks passed" : "Verifying changes"} />
+        </Sample>
+        <Sample title="Inputs" icon="input">
+          <Input icon="branch" label="Branch name" defaultValue="main" className="w-full" />
+        </Sample>
+        <Sample title="Status badges" icon="tag">
+          <div className="flex max-w-72 flex-wrap justify-center gap-2">
+            <Badge tone="fire">Running</Badge><Badge tone="spark">Needs you</Badge><Badge tone="success">Passed</Badge><Badge tone="danger">Failed</Badge><Badge>Idle</Badge>
+          </div>
+        </Sample>
+        <Effort />
+      </div>
+    </section>
+  )
+}
+
 function Demo({ title, when, children }: { title: string; when: string; children: ReactNode }) {
   return (
-    <section className="grid border border-line bg-surface" aria-label={title}>
+    <section className="grid overflow-hidden rounded-xl border border-line bg-surface" aria-label={title}>
       <div className="flex min-h-36 flex-wrap items-center justify-center gap-4 border-b border-line bg-bg p-5">{children}</div>
       <div className="grid gap-1 p-4">
         <h2 className="font-bold">{title}</h2>
@@ -18,9 +78,8 @@ function Demo({ title, when, children }: { title: string; when: string; children
 export function PyreGallery() {
   const [text, setText] = useState("")
   const [sent, setSent] = useState<string[]>([])
-  const [effort, setEffort] = useState(2)
   const [on, setOn] = useState(true)
-  const [progress, setProgress] = useState(0.62)
+  const [progress, setProgress] = useState(60)
   const done = useFlare()
   const [model, setModel] = useState("")
   const [seg, setSeg] = useState("all")
@@ -39,9 +98,26 @@ export function PyreGallery() {
     setText("")
   }
   return (
-    <div className="grid max-w-6xl gap-8">
-      <PageHeader title="Design system" sub="Every Pyre part, live. Fire means action, progress or live work. With reduced motion, each part holds one still frame." />
+    <div className="mx-auto grid max-w-6xl gap-8">
+      <FireHero title="Pyre" version="v3.0" sub="The design system for Forge." />
+      <Components />
 
+      <section className="grid gap-4">
+        <h2 className="text-head font-[540]">Colors</h2>
+        <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 xl:grid-cols-10">
+          {["bg", "surface", "surface-2", "line", "muted", "ember", "flame", "spark", "success", "danger"].map((token) => (
+            <div key={token} className="grid gap-2 font-mono text-label text-muted">
+              <span className="h-14 rounded-lg border border-line" style={{ background: `var(--color-${token})` }} />{token}
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="grid gap-4">
+        <h2 className="text-head font-[540]">Typography</h2>
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface p-5">
+          <span className="text-title">Geist · Interface</span><code>JetBrains Mono · Code</code><span className="font-display">Forge</span>
+        </div>
+      </section>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         <Demo title="Lit button" when="The one action that matters on a screen. Press it to see the spark burst.">
           <Button>Plan it</Button>
@@ -51,7 +127,7 @@ export function PyreGallery() {
           <Button variant="secondary">Research first</Button>
           <Button variant="ghost">Leave in backlog</Button>
         </Demo>
-        <Demo title="Agent glyphs" when="Next to any agent, task or repo. Only working states move.">
+        <Demo title="All glyph states" when="Next to any agent, task or repo. Only working states move.">
           <div className="grid w-full grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-x-2 gap-y-3">
             {STATES.map((s) => (
               <span key={s} className="grid justify-items-center gap-1.5">
@@ -61,12 +137,12 @@ export function PyreGallery() {
             ))}
           </div>
         </Demo>
-        <Demo title="Molten progress" when="Research, builds and verification runs.">
+        <Demo title="Progress states" when="Research, builds and verification runs.">
           <div className="grid w-full gap-3">
-            <FireProgress value={progress} label="Research" />
+            <FireProgress value={progress / 100} label="Research" />
             <div className="flex gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setProgress((p) => Math.max(0, p - 0.2))}>Less</Button>
-              <Button variant="ghost" size="sm" onClick={() => setProgress((p) => Math.min(1, p + 0.2))}>More</Button>
+              <Button variant="ghost" size="sm" onClick={() => setProgress((p) => Math.max(0, p - 20))}>Less</Button>
+              <Button variant="ghost" size="sm" onClick={() => setProgress((p) => Math.min(100, p + 20))}>More</Button>
             </div>
           </div>
         </Demo>
@@ -89,7 +165,7 @@ export function PyreGallery() {
       </div>
 
       <section className="grid gap-3" aria-label="Composer">
-        <h2 className="text-label text-muted uppercase">Composer</h2>
+        <h2 className="text-label text-muted">Composer</h2>
         <Composer
           label="Message the lead"
           placeholder="Ask the lead, or drop an idea"
@@ -103,10 +179,6 @@ export function PyreGallery() {
       </section>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <Card title="Level">
-          <Level label="Verifier effort" steps={6} value={effort} onChange={setEffort} recommended={2} ends={["Faster", "Smarter"]} valueText={["Low", "Medium", "High", "Extra", "Max", "Galaxy"][effort]} />
-          <p className="text-muted">A level you choose: a cursor on notches, never a filled bar. Arrow keys move it.</p>
-        </Card>
         <Card title="Brackets and meter">
           <div className="flex flex-wrap gap-4"><Bracket label="agents">2/2</Bracket><Bracket label="spent">$22.44</Bracket><Bracket label="stuck">2</Bracket></div>
           <div className="grid gap-1.5"><div className="flex justify-between"><span className="text-muted">Spent today</span><span>$73.80</span></div><Meter value={0.31} label="Spent today against the daily limit" /></div>
@@ -133,7 +205,7 @@ export function PyreGallery() {
         <EmptyState action={<Button variant="secondary">Start a project</Button>}>No repositories yet. Start a project from a brief, or add a folder you already have.</EmptyState>
       </div>
 
-      <h2 className="font-display text-head uppercase">Layout parts</h2>
+      <h2 className="font-semibold text-head">Layout parts</h2>
 
       <Pipeline
         label="Team pipeline"
@@ -168,7 +240,7 @@ export function PyreGallery() {
       />
 
       <section aria-label="Message box parts" className="grid gap-4">
-        <h2 className="font-display text-title uppercase">Message box</h2>
+        <h2 className="font-semibold text-title">Message box</h2>
         <Composer
           label="Message box with files"
           placeholder="Ask about any project, or drop an idea"
@@ -182,7 +254,7 @@ export function PyreGallery() {
           action={<Button size="sm" lit={false}>Send</Button>}
         />
         <div className="grid max-w-80 gap-2">
-          <h3 className="text-label text-muted uppercase">In a narrow panel</h3>
+          <h3 className="text-label text-muted">In a narrow panel</h3>
           <Composer
             label="Message box in a narrow panel"
             placeholder="Ask the lead"
@@ -201,7 +273,7 @@ export function PyreGallery() {
 
       <Card title="Settings rows" flush>
         <SettingRow name="Ratchet" help="New problems fail; recorded debt may only go down." aside={<span className="text-success">Saved</span>}><Switch label="Ratchet" labelHidden checked={on} onCheckedChange={setOn} /></SettingRow>
-        <SettingRow name="Stop a silent agent" help="A value between steps keeps its exact number." aside={<span className="text-muted">7.2 min</span>}><Level label="Stop a silent agent" steps={6} value={stall} onChange={setStall} ends={["2 min", "30 min"]} valueText="7.2 minutes" /></SettingRow>
+        <SettingRow name="Stop a silent agent" help="A value between steps keeps its exact number." aside={<span className="text-muted">{(stall * 3).toFixed(1)} min</span>}><Level label="Stop a silent agent" steps={6} value={stall} onChange={setStall} ends={["0 min", "15 min"]} valueText={`${(stall * 3).toFixed(1)} minutes`} /></SettingRow>
         <SettingRow name="Dev server" help="The command forge starts before browser checks." aside={<span role="alert" className="text-danger">The command failed to save</span>}><Input label="Dev server command" value="npm run dev" onChange={() => {}} /></SettingRow>
       </Card>
 

@@ -18,7 +18,7 @@ function Trend({ points }: { points: { at: string; debt: number }[] }) {
   const line = values.map((v, i) => `${(i * step).toFixed(1)},${(h - 4 - ((v - min) / span) * (h - 8)).toFixed(1)}`).join(" ")
   return (
     <figure className="grid gap-1">
-      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-20 w-full border border-line bg-bg" role="img" aria-label={`Lint debt went from ${values[0]} to ${values.at(-1)} over the last ${values.length} checks`}>
+      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-20 w-full rounded-lg border border-line bg-bg" role="img" aria-label={`Lint debt went from ${values[0]} to ${values.at(-1)} over the last ${values.length} checks`}>
         <polyline points={line} fill="none" stroke="var(--color-spark)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
       </svg>
       <figcaption className="flex justify-between text-label text-muted"><span>{values[0]}</span><span>last {values.length} checks</span><span>{values.at(-1)}</span></figcaption>
@@ -55,7 +55,7 @@ export function RulesDebt({ repo, reload }: RepoProps) {
         <div className="grid gap-4">
           <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
             <div className="grid gap-1">
-              <span className="text-label text-muted uppercase">Lint debt</span>
+              <span className="text-label text-muted">Lint debt</span>
               <span className="flex items-baseline gap-2"><b className="text-head tabular-nums">{d.now}</b><span className="text-muted">left of {d.initial}</span></span>
             </div>
             <FireProgress className="min-w-64 flex-1" value={d.initial ? (d.initial - d.now) / d.initial : 0} label="Paid down" />

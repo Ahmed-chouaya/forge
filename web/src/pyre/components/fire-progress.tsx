@@ -1,27 +1,26 @@
 import { FireCanvas } from "./fire-canvas"
 import { cn } from "../cn"
 
-/** Progress bar filled with molten fire. `value` is 0..1. */
 export function FireProgress({ value, label, className }: { value: number; label?: string; className?: string }) {
-  const v = Math.min(1, Math.max(0, value))
-  const pct = Math.round(v * 100)
+  const v = Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
+  const pct = v === 1 ? 100 : Math.min(99, Math.round(v * 100))
   return (
-    <div className={cn("grid gap-1.5", className)}>
+    <div className={cn("grid gap-3.5", className)}>
       {label && (
-        <div className="flex justify-between text-[11px] text-muted uppercase">
+        <div className="flex justify-between gap-2 text-[13px]">
           <span>{label}</span>
-          <span className="text-ink tabular-nums">{pct}%</span>
+          <span className={cn("font-mono", v === 1 ? "text-success" : "text-flame")}>{pct}%</span>
         </div>
       )}
-      <div
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={pct}
-        className="relative h-3 overflow-hidden bg-line"
-      >
-        <FireCanvas mode="molten" style={{ clipPath: `inset(0 ${100 - pct}% 0 0)`, transition: "clip-path 380ms var(--ease-out-pixel)" }} />
+      <div role="progressbar" aria-label={label ?? "Progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}
+        className="relative h-[15px] rounded-full bg-[#292929] shadow-[inset_0_1px_3px_#0008] [container-type:inline-size]">
+        {v === 1 ? <div className="h-full rounded-full bg-success" /> : v > 0 && (
+          <div className="pyre-fill" style={{ width: `${v * 100}%` }}>
+            <span className="absolute inset-0 overflow-hidden rounded-[inherit]">
+              <FireCanvas mode="flame" style={{ width: "100cqw" }} className="[mask-image:linear-gradient(transparent,#000_65%)]" />
+            </span>
+          </div>
+        )}
       </div>
     </div>
   )

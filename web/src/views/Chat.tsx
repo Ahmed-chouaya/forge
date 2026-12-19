@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { ActionCard, AttachButton, Button, ChatMessage, ChatThread, Collapsible, Composer, Dialog, ErrorNote, Glyph, type BadgeTone, type GlyphState } from "../pyre"
+import { FireHero, ActionCard, AttachButton, Button, ChatMessage, ChatThread, Collapsible, Composer, Dialog, ErrorNote, Glyph, type BadgeTone, type GlyphState } from "../pyre"
 import { api, post, put, type Chat, type ChatCard } from "../api"
 import { usePoll } from "../hooks/usePoll"
 import { href } from "../hooks/useRoute"
@@ -101,15 +101,15 @@ function Proposal({ card, reload }: { card: ChatCard; reload: () => Promise<void
           <div key={key} className="grid gap-1">
             <span className="text-label">{key}</span>
             <span className="text-label text-muted">When proposed</span>
-            <pre className="border border-line px-2 py-1 text-muted whitespace-pre-wrap [overflow-wrap:anywhere]">{show(before[key])}</pre>
+            <pre className="rounded-lg border border-line px-2 py-1 text-muted whitespace-pre-wrap [overflow-wrap:anywhere]">{show(before[key])}</pre>
             {current && JSON.stringify(current[key]) !== JSON.stringify(before[key]) && (
               <>
                 <span className="text-label text-muted">Now</span>
-                <pre className="border border-line px-2 py-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{show(current[key])}</pre>
+                <pre className="rounded-lg border border-line px-2 py-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{show(current[key])}</pre>
               </>
             )}
             <span className="text-label text-muted">Proposed</span>
-            <pre className={`border px-2 py-1 whitespace-pre-wrap [overflow-wrap:anywhere] ${state === "open" ? "border-spark/50" : "border-line"}`}>{show(patch[key])}</pre>
+            <pre className={`rounded-lg border px-2 py-1 whitespace-pre-wrap [overflow-wrap:anywhere] ${state === "open" ? "border-spark/50" : "border-line"}`}>{show(patch[key])}</pre>
           </div>
         ))}
       </Collapsible>
@@ -222,7 +222,7 @@ function Thread({ id }: { id: string }) {
   if (chat.error && !c) return <ErrorNote error={chat.error} />
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-180 flex-1 flex-col gap-4">
-      <h1 className="truncate font-bold">{c?.title ?? "…"}</h1>
+      <h1 className="truncate text-title font-medium">{c?.title ?? "…"}</h1>
       <div ref={box} className="min-h-0 flex-1 overflow-y-auto pr-1">
         <ChatThread label={`Chat with the ${ORCHESTRATOR}`}>
           {(c?.messages ?? []).map((m, i) =>
@@ -292,8 +292,8 @@ function NewChat({ inboxCount, working }: { inboxCount: number; working: number 
     }
   }
   return (
-    <div className="mx-auto grid min-h-[60vh] max-w-180 content-center gap-6">
-      <h1 className="font-display text-head uppercase md:text-giant">What are we building?</h1>
+    <div className="mx-auto grid min-h-[min(72vh,760px)] w-full max-w-200 content-center gap-5">
+      <FireHero title="What are we building?" />
       <Composer
         label={`Message the ${ORCHESTRATOR}`}
         placeholder="Ask about any project, or drop an idea"
