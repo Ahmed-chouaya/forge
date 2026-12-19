@@ -71,12 +71,16 @@ try {
     await promisify(execFile)(process.execPath, [resolve("src/native-fence.ts"), file], { env, cwd: base, timeout: 20000 });
     console.log("Isolated runtime read the supplied tool policy");
     const port = await freePort();
+    let contacted = false;
+    servers[1].on("connection", () => { contacted = true; });
     writeFileSync(join(repo, "server.cjs"), [
+      'const socket = require("net").connect(' + blocked + ', "127.0.0.1").on("connect", () => process.exit(5)).on("error", () => {}).setTimeout(1200, () => socket.destroy());',
+      'fetch("http://127.0.0.1:' + ok + '").then(r => r.text()).then(body => { if (body !== "connected") process.exit(6) });',
       'const server = require("http").createServer((req, res) => { res.end("ready"); server.close() });',
       'server.listen(Number(process.argv[2]), "127.0.0.1");',
       'setTimeout(() => process.exit(4), 12000).unref();'
     ].join("\n"));
-    const dev = ["wrap", "--cwd", repo, "--inbound", String(port), "--", "sh", "-c", "git --version && node server.cjs " + port];
+    const dev = ["wrap", "--cwd", repo, "--inbound", String(port), "--to-host", String(ok), "--", "sh", "-c", "git --version && node server.cjs " + port];
     let finished = false;
     const run = promisify(execFile)(exe, dev, { env, cwd: base, timeout: 25000 }).then(r => r, err => err).finally(() => { finished = true; });
     let body;
@@ -89,7 +93,9 @@ try {
     if (outcome instanceof Error) throw outcome;
     assert.match(outcome.stdout + outcome.stderr, /git version/);
     assert.equal(body, "ready");
-    console.log("Opened a sandboxed development server through the native Git shell");
+    assert.equal(contacted, false);
+    assert.deepEqual(connections, [2, 0]);
+    console.log("Reached a sandboxed development server and only the authorized host service");
   }
 } finally {
   for (const s of servers) s.close();

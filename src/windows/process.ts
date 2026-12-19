@@ -21,7 +21,10 @@ export async function run(program: string, args: string[], workingDirectory: str
       : [program, ...args].map(quote).join(" "),
     workingDirectory, environment, inheritDefaultEnvironment: false,
     filesystem: { readwritePaths: [...f.write, ...f.unlock], readonlyPaths: [...f.read, ...f.lock], deniedPaths: f.mask },
-    network: {
+    network: f.inbound_port ? {
+      egress: { default: "deny" },
+      ingress: { default: "deny", hostLoopback: "deny" },
+    } : {
       egress: { default: "deny" },
       runtimeConfig: { networkProxy: environment.HTTP_PROXY },
       ingress: { default: "allow", hostLoopback: "allow" },
@@ -30,16 +33,20 @@ export async function run(program: string, args: string[], workingDirectory: str
     ui: { disable: false, clipboard: "none", allowInputInjection: false },
   };
   // Loopback filtering varies by Windows build. Check the actual policy before starting untrusted code.
-  const listener = createServer(socket => socket.destroy());
+  let contacted = false;
+  const listener = createServer(socket => { contacted = true; socket.destroy(); });
   await new Promise<void>((resolve, reject) => listener.once("error", reject).listen(0, "127.0.0.1", resolve));
   let addressPort: number;
   try {
     const address = listener.address();
     if (!address || typeof address === "string") throw new Error("cannot verify Windows isolation");
     addressPort = address.port;
-    const script = "require('net').connect(" + address.port + ",'127.0.0.1').on('connect',()=>process.exit(1)).on('error',e=>process.exit(e.code==='EACCES'?0:2))";
+    const script = "require('net').connect(" + address.port + ",'127.0.0.1').on('connect',()=>process.exit(1))"
+      + (f.inbound_port
+        ? ".on('error',e=>process.exit(['EACCES','ETIMEDOUT'].includes(e.code)?0:2)).setTimeout(1000,()=>process.exit(0))"
+        : ".on('error',e=>process.exit(e.code==='EACCES'?0:2))");
     const result = await check({ ...request, command: [process.execPath, "-e", script].map(quote).join(" "), timeoutMs: 5000 });
-    if (result.exitCode !== 0 || result.timedOut) throw new Error("This Windows build cannot confirm host loopback isolation");
+    if (contacted || result.exitCode !== 0 || result.timedOut) throw new Error("This Windows build cannot confirm host loopback isolation");
   } finally { listener.close(); }
   if (f.inbound_port) {
     if (program !== environment.COMSPEC || args.length !== 2 || args[0] !== "-c") throw new Error("expected a dev server command");
@@ -54,7 +61,7 @@ export async function run(program: string, args: string[], workingDirectory: str
   try {
     handle.standardError?.pipe(process.stderr, { end: false });
     if (f.inbound_port) {
-      close = await expose(f.inbound_port, handle.standardOutput!, handle.standardInput!);
+      close = await expose(f.inbound_port, handle.standardOutput!, handle.standardInput!, Number(new URL(environment.HTTP_PROXY!).port));
     } else {
       handle.standardOutput?.pipe(process.stdout, { end: false });
       handle.standardInput?.end();

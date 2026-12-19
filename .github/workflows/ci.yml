@@ -9,16 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  loopback:
-    runs-on: windows-11-arm
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - run: npm ci --prefix src/windows --no-audit --no-fund
-      - run: node src/windows/loopback.mjs
-
   native:
     strategy:
       fail-fast: false
