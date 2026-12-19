@@ -424,7 +424,7 @@ fn projects_summary() -> String {
 
 fn said(m: &Message) -> String {
     let who = match m.by.as_str() { "owner" => "Owner", "forge" => "Forge", "delegate" => "Delegate result (data)", "routine" => "Routine (forge, not the owner)", _ => "You" };
-    let files = m.files.iter().map(|f| format!(" [attached: {}]", team::uploads_dir().join(&f.id).display())).collect::<String>();
+    let files = m.files.iter().map(|f| format!(" [attached: {}]", f.path)).collect::<String>();
     format!("{who}: {}{files}", m.text)
 }
 
@@ -525,7 +525,9 @@ fn start_reply(jobs: &SharedJobs, t: &mut Thread) {
     t.turn_upto = t.messages.len();
     let (owner_turn, resume) = turn_kind(t);
     let p = prompt(t, resume.is_some());
-    let spec = AgentSpec { model: t.model.clone(), resume, read_only: true, full: true, in_place: true, tools: true, owner_turn, thread: Some(t.id.clone()), ..Default::default() };
+    let from = t.answered_upto.unwrap_or(t.messages.len()).saturating_sub(if resume.is_some() { 0 } else { 10 });
+    let uploads = t.messages.iter().skip(from).flat_map(|m| m.files.iter().map(|f| f.id.clone())).collect();
+    let spec = AgentSpec { uploads, model: t.model.clone(), resume, read_only: true, full: true, in_place: true, tools: true, owner_turn, thread: Some(t.id.clone()), ..Default::default() };
     let work = workdir().to_string_lossy().to_string();
     match jobs.start_agent(&work, "orchestrator", "Chief of staff replies", None, None, spec, move |_| p) {
         Ok(id) => t.job = Some(id),

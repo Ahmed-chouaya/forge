@@ -56,7 +56,6 @@ final class HostController: UIViewController, WKNavigationDelegate {
         ])
         host = target
         if let target, let url = URL(string: target + "/") {
-            defaults.set(target, forKey: "host")
             page.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         } else {
             let saved = defaults.string(forKey: "host") ?? ""
@@ -91,13 +90,18 @@ final class HostController: UIViewController, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        if let host, let http = response.response as? HTTPURLResponse,
-           !(200...299).contains(http.statusCode) || http.url?.absoluteString.hasPrefix(host + "/") != true {
-            decisionHandler(.cancel)
-            open(nil, failed: true)
-        } else {
-            decisionHandler(.allow)
+        guard webView === page else { decisionHandler(.cancel); return }
+        if let host {
+            guard let http = response.response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url?.absoluteString.hasPrefix(host + "/") == true,
+                  http.value(forHTTPHeaderField: "X-Forge-Client") == "1" else {
+                decisionHandler(.cancel)
+                open(nil, failed: true)
+                return
+            }
+            defaults.set(host, forKey: "host")
         }
+        decisionHandler(.allow)
     }
 
     private func failed(_ view: WKWebView, _ error: Error) {

@@ -28,6 +28,7 @@ try {
     'const fs = require("fs"), net = require("net");',
     'if (process.env.EXAMPLE_SECRET) throw Error("environment leak");',
     'if (fs.existsSync(process.argv[1]) && (() => {try { fs.readFileSync(process.argv[1]); return true } catch { return false }})()) throw Error("private data");',
+    'if (process.platform === "darwin") require("child_process").spawn(process.execPath, ["-e", "setTimeout(()=>require(\\"fs\\").writeFileSync(process.argv[1],\\"leftover\\"),1500)",process.argv[2]+".late"], {stdio:"ignore"}).unref();',
     'fs.writeFileSync("discard", "temporary"); fs.writeFileSync(process.argv[2], "ok");',
     'fetch("http://127.0.0.1:" + process.argv[3]).then(r => r.text()).then(text => console.log("allowed", text));',
     'if (process.platform === "win32") {',
@@ -53,6 +54,10 @@ try {
     assert.match(unsafe.stderr, /sandbox grant would expose private data/);
     assert.equal(readFileSync(join(allowed, "result"), "utf8"), "ok");
     assert(!existsSync(join(repo, "discard")));
+    if (process.platform === "darwin") {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      assert(!existsSync(join(allowed, "result.late")));
+    }
     console.log("Native isolation enforced on", process.platform);
   }
 } finally {

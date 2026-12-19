@@ -385,6 +385,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "windows-sys",
 ]
 
 [[package]]

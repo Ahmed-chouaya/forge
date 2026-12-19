@@ -308,9 +308,16 @@ pub fn find_upload(id: &str) -> Option<Attachment> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    let entry = std::fs::read_dir(uploads_dir().join(id)).ok()?.flatten().next()?;
+    let dir = uploads_dir().join(id);
+    if dir.is_symlink() { return None; }
+    let entry = std::fs::read_dir(dir).ok()?.flatten().next()?;
+    if !entry.file_type().ok()?.is_file() { return None; }
     let name = entry.file_name().to_string_lossy().into_owned();
     Some(Attachment { id: id.into(), mime: attachment_mime(&name)?.into(), size: entry.metadata().ok()?.len(), path: entry.path().to_string_lossy().into_owned(), name })
+}
+
+fn uploads<'a>(messages: impl Iterator<Item = &'a Said>) -> Vec<String> {
+    messages.flat_map(|m| m.files.iter().map(|f| f.id.clone())).collect()
 }
 
 fn said_text(m: &Said) -> String {
@@ -1001,6 +1008,7 @@ impl Ops for Prod {
 fn start_lead(jobs: &SharedJobs, team: &mut Team) -> bool {
     let prompt = lead_prompt(team);
     let spec = AgentSpec {
+        uploads: uploads(team.decisions.iter().flat_map(|d| &d.thread)),
         fix: team.tasks.iter().any(|t| t.status == TaskStatus::Blocked && t.trigger.is_some() && t.awaiting_lead),
         model: team.model("lead"),
         read_only: true,
@@ -1450,7 +1458,7 @@ fn start_replies(jobs: &SharedJobs, team: &mut Team) {
     for did in waiting {
         let d = team.decisions.iter().find(|d| d.id == did).unwrap().clone();
         let prompt = reply_prompt(team, &d);
-        let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, owner_turn: true, ..Default::default() };
+        let spec = AgentSpec { uploads: uploads(d.thread.iter()), model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, owner_turn: true, ..Default::default() };
         match jobs.start_agent(&team.repo.clone(), "lead-reply", &format!("Lead answers the owner on {did}"), Some(d.question.clone()), None, spec, move |_| prompt) {
             Ok(id) => {
                 team.decisions.iter_mut().find(|x| x.id == did).unwrap().reply_job = Some(id.clone());
@@ -1749,7 +1757,7 @@ fn start_chat(jobs: &SharedJobs, team: &mut Team) {
     }
     team.chat_turn = team.chat_total;
     let prompt = chat_prompt(team);
-    let spec = AgentSpec { model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, owner_turn: owner_turn(team), tools: true, thread: Some(format!("lead:{}", team.repo)), ..Default::default() };
+    let spec = AgentSpec { uploads: uploads(team.chat.iter().rev().take(30)), model: team.model("lead"), read_only: true, full: true, team: true, in_place: true, owner_turn: owner_turn(team), tools: true, thread: Some(format!("lead:{}", team.repo)), ..Default::default() };
     match jobs.start_agent(&team.repo.clone(), "lead-reply", "Lead talks with the owner", None, None, spec, move |_| prompt) {
         Ok(id) => team.chat_job = Some(id),
         Err(e) => {

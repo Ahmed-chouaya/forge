@@ -4,6 +4,7 @@
 // Script: { "steps": [ {"text": "..."} | {"sleep": ms} | {"sh": "command"} | {"mcp": {"tool": "...", "args": {}}} | {"result": "..."}
 //   | {"resultSh": "command whose output is the result"} | {"fail": "error text"} ] }
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { execSync } from 'node:child_process';
 
 const script = JSON.parse(readFileSync(process.argv[2], 'utf8'));
@@ -51,6 +52,13 @@ for (const step of script.steps ?? []) {
       out = `error: ${e.message}`;
     }
     say(`tool ${step.mcp.tool}: ${out.slice(0, 1500)}`);
+  } else if (step.attachment) {
+    const dir = join(dirname(process.env.FORGE_MCP_CONFIG), '..', 'uploads');
+    const text = readFileSync(join(dir, 'aa', 'brief.txt'), 'utf8');
+    let exposed = false;
+    try { readFileSync(join(dir, 'bb', 'other.txt')); exposed = true; } catch {}
+    if (exposed) throw Error('unrelated attachment is readable');
+    result = text;
   } else if (step.result !== undefined) result = step.result;
   else if (step.resultSh !== undefined) {
     try {

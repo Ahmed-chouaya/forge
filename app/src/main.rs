@@ -135,6 +135,11 @@ async fn add_repo(State(jobs): State<SharedJobs>, caller: AgentCaller, Json(body
         return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} is not a folder", path.display())));
     }
     let top = git(&path, &["rev-parse", "--show-toplevel"]).ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "not inside a git repository".into()))?;
+    let root = PathBuf::from(&top);
+    #[cfg(not(target_os = "linux"))]
+    if !root.join("forge.json").exists() || !root.join(".claude/skills/forge/SKILL.md").exists() {
+        jobs::wrap_env()?;
+    }
     let mut repos = list_repos();
     if !repos.contains(&top) {
         let mut reserved = vec![];
@@ -154,7 +159,6 @@ async fn add_repo(State(jobs): State<SharedJobs>, caller: AgentCaller, Json(body
         never_ship_refusal(Path::new(&top))?;
     }
     let id = repos.iter().position(|r| r == &top).unwrap();
-    let root = PathBuf::from(&top);
     let job = if !root.join("forge.json").exists() {
         Some(start_init(&jobs, &top, "Set up forge", vec!["init".into()])?)
     } else if !root.join(".claude/skills/forge/SKILL.md").exists() {
@@ -2252,7 +2256,7 @@ async fn get_upload(UrlPath((uid, _name)): UrlPath<(String, String)>) -> Result<
     let a = team::find_upload(&uid).ok_or(ApiError(StatusCode::NOT_FOUND, "no such attachment".into()))?;
     let bytes = tokio::fs::read(&a.path).await.map_err(|_| ApiError(StatusCode::NOT_FOUND, "no such attachment".into()))?;
     let mime: &'static str = team::attachment_mime(&a.name).unwrap_or("application/octet-stream");
-    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "max-age=86400"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")], bytes).into_response())
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, no-store"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")], bytes).into_response())
 }
 
 async fn answer_decision(UrlPath((id, did)): UrlPath<(usize, String)>, Json(body): Json<Answer>) -> ApiResult {
@@ -2349,7 +2353,7 @@ async fn static_file(caller: AgentCaller, uri: Uri) -> Response {
             let mime = mime_guess::from_path(file).first_or_octet_stream();
             let cache = if file.starts_with("assets/") { "max-age=31536000, immutable" } else { "no-cache" };
             let policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'";
-            ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string()),
+            ([(header::HeaderName::from_static("x-forge-client"), "1".into()), (header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string()),
               (header::CONTENT_SECURITY_POLICY, policy.into()), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into())], Body::from(content.data.into_owned())).into_response()
         }
         None => (StatusCode::NOT_FOUND, "the web UI was not built: run `npm run build` in web/").into_response(),

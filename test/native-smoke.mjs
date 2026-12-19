@@ -13,6 +13,14 @@ const exe = resolve("app/target/debug/forge-app" + (process.platform === "win32"
 const port = await freePort();
 const url = "http://127.0.0.1:" + port;
 const env = { ...process.env, FORGE_HOME: join(temp, "store"), FORGE_TEST_RUNTIME: "1" };
+if (process.platform !== "linux") {
+  const state = join(env.FORGE_HOME, "app");
+  for (const dir of ["jobs", "logs"]) mkdirSync(join(state, dir), {recursive: true});
+  writeFileSync(join(state, "jobs/interrupted.json"), JSON.stringify({
+    id: "interrupted", kind: "init", repo: temp, started: 1, status: "running", pid: process.pid, title: "Interrupted CLI",
+  }));
+  writeFileSync(join(state, "logs/interrupted.out"), "");
+}
 const server = spawn(exe, ["--port", String(port)], { env, cwd: temp, stdio: "inherit" });
 let browser;
 try {
@@ -27,6 +35,11 @@ try {
     return data;
   };
   assert.deepEqual(await api("repos"), []);
+  if (process.platform !== "linux") {
+    const interrupted = await api("jobs/interrupted");
+    assert.equal(interrupted.status, "failed");
+    assert(!interrupted.pid);
+  }
   const duplicate = spawnSync(exe, ["--port", String(await freePort())], { env, cwd: temp, timeout: 5000, encoding: "utf8" });
   assert.match(duplicate.stderr, /Cannot lock the Forge data folder/);
   await api("remote", { password: crypto.randomUUID() }, "PUT");
@@ -37,26 +50,41 @@ try {
   writeFileSync(join(repo, "README.md"), "Hello from " + process.platform);
   execFileSync("git", ["add", "."], { cwd: repo });
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial"], { cwd: repo });
+  const isolated = process.platform !== "win32" || (await import("../src/windows/node_modules/@microsoft/mxc-sdk/dist/v1/index.js")).getPlatformSupport().availableMethods.includes("processcontainer");
+  if (!isolated) {
+    await assert.rejects(api("repos", { path: repo }), /lacks MXC ProcessContainer/);
+    assert.deepEqual(await api("repos"), []);
+    mkdirSync(join(repo, ".claude/skills/forge"), { recursive: true });
+    writeFileSync(join(repo, ".claude/skills/forge/SKILL.md"), "fixture");
+    writeFileSync(join(repo, "forge.json"), '{"version":2,"checks":[],"verifiers":[],"method":{}}');
+  }
   const project = await api("repos", { path: repo });
   assert.equal((await api("repos")).length, 1);
-  assert(project.job);
-  let job;
-  for (let i = 0; i < 80; i++) {
-    job = await api("jobs/" + project.job);
-    if (job.status !== "running") break;
-    await wait(250);
+  if (isolated) {
+    assert(project.job);
+    let job;
+    for (let i = 0; i < 80; i++) {
+      job = await api("jobs/" + project.job);
+      if (job.status !== "running") break;
+      await wait(250);
+    }
+    assert.equal(job.status, "ok", JSON.stringify(job.lines));
+    for (const file of ["forge.json", ".claude/skills/forge/SKILL.md"]) assert(existsSync(join(repo, file)), file);
   }
-  assert.equal(job.status, "ok", JSON.stringify(job.lines));
-  for (const file of ["forge.json", ".claude/skills/forge/SKILL.md"]) assert(existsSync(join(repo, file)), file);
   const read = await fetch(url + "/api/repos/" + project.id + "/files/README.md");
   assert.equal(await read.text(), "Hello from " + process.platform);
   browser = await chromium.launch();
   const page = await browser.newPage();
-  await page.goto(url);
+  assert.equal((await page.goto(url)).headers()["x-forge-client"], "1");
   await page.getByRole("main").waitFor();
-  if (process.platform !== "win32" || (await import("../src/windows/node_modules/@microsoft/mxc-sdk/dist/v1/index.js")).getPlatformSupport().availableMethods.includes("processcontainer")) {
+  if (isolated) {
     const prompt = "Prepare the checkout brief for review";
-    const { id } = await api("chats", { text: prompt, model: "fake:phone-reply", files: [] });
+    for (const [dir, name] of [["aa", "brief.txt"], ["bb", "other.txt"]]) {
+      const folder = join(env.FORGE_HOME, "app/uploads", dir);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, name), "The checkout brief is ready to review.");
+    }
+    const { id } = await api("chats", { text: prompt, model: "fake:phone-file", files: ["aa"] });
     let thread;
     for (let i = 0; i < 60; i++) {
       await wait(500);

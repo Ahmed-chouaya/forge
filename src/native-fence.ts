@@ -121,9 +121,17 @@ async function execute(req: Request, home: string, proxy: string) {
   }
   const profile = seatbelt(f, proxyPort);
   return new Promise<number>((done, fail) => {
-    const child = spawn("/usr/bin/sandbox-exec", ["-p", profile, program, ...args], { env, cwd: work, stdio: ["ignore", "inherit", "inherit"] });
+    const child = spawn("/usr/bin/sandbox-exec", ["-p", profile, program, ...args], { env, cwd: work, detached: true, stdio: ["ignore", "inherit", "inherit"] });
+    const stop = () => {
+      if (!child.pid) return;
+      try { process.kill(-child.pid, "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") fail(error); }
+    };
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+    if (process.env.FORGE_PARENT_PIPE) process.stdin.once("end", stop).resume();
     child.on("error", fail);
-    child.on("exit", code => done(code ?? 1));
+    child.on("exit", code => { stop(); done(code ?? 1); });
   });
 }
 

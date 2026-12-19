@@ -105,6 +105,7 @@ pub struct Job {
 /// How an agent job runs: which model, whether it continues a session, and what it may do.
 #[derive(Clone, Default)]
 pub struct AgentSpec {
+    pub uploads: Vec<String>,
     pub fix: bool,
     /// "runtime:model"; empty means App settings → model.
     pub model: String,
@@ -445,9 +446,21 @@ impl Jobs {
     pub fn load() -> SharedJobs {
         let jobs = Jobs::default();
         let mut never_started = vec![];
+        let mut interrupted = vec![];
         if let Ok(entries) = std::fs::read_dir(jobs_dir()) {
             for entry in entries.flatten() {
                 if let Ok(mut job) = read_json(&entry.path()).and_then(|v| serde_json::from_value::<Job>(v).map_err(Into::into)) {
+                    // Only Linux can reattach by log descriptor. Never signal a recycled PID on restart.
+                    if !cfg!(target_os = "linux") && matches!(job.status, Status::Running | Status::Cancelled) && (job.pid.is_some() || log_path(&job.id, "out").exists()) {
+                        clear_agent_files(&job.id);
+                        if job.status == Status::Running {
+                            job.status = Status::Failed;
+                            job.lines.push("[interrupted by an engine restart, check the checkout before retrying]".into());
+                        }
+                        job.pid = None;
+                        job.ended = Some(now_secs());
+                        interrupted.push(job.id.clone());
+                    }
                     if job.status == Status::Running && job.pid.is_none() && log_path(&job.id, "out").exists() {
                         // forge died between starting the agent and saving its pid: find it by the log it writes to.
                         job.pid = pid_writing_to(&log_path(&job.id, "out"));
@@ -472,7 +485,7 @@ impl Jobs {
             }
         }
         let jobs = Arc::new(jobs);
-        for id in &never_started {
+        for id in never_started.iter().chain(&interrupted) {
             jobs.persist(id);
         }
         crate::team::spare_cancelled(&never_started);
@@ -888,6 +901,11 @@ impl Jobs {
             let limit = format!("{}stopped after {} min without progress ({} min inside one step) or {} tool calls", match budget.filter(|_| runtime == "claude") { Some(b) => format!("budget ${b:.2} · "), None => String::new() }, st["stallMinutes"], st["toolStallMinutes"], st["maxTaskSteps"]);
             me.log(&id, format!("● {model} · {limit}{} · pushing is blocked", if spec.read_only { " · read-only" } else { "" }));
             let mut fence = fence_for(&kind_owned, spec.read_only, &repo, &ws);
+            for upload in spec.uploads {
+                if let Some(file) = crate::team::find_upload(&upload) {
+                    fence.read.push(PathBuf::from(file.path));
+                }
+            }
             fence.opencode = oc;
             if is_oc {
                 if tools.is_none() { fence.read.push(token_file(&id)); }
@@ -946,7 +964,17 @@ impl Jobs {
         cmd.args(&args).current_dir(&ws.cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(err).kill_on_drop(false);
         #[cfg(unix)]
         cmd.process_group(0);
+        #[cfg(target_os = "macos")]
+        cmd.env("FORGE_PARENT_PIPE", "1").stdin(Stdio::piped());
         let child = cmd.spawn().map_err(|e| anyhow!("could not start {program}: {e}"))?;
+        #[cfg(windows)]
+        let group = match windows_group(&child) {
+            Ok(group) => group,
+            Err(err) => {
+                if let Some(pid) = child.id() { unsafe_kill_group(pid); }
+                return Err(err.into());
+            }
+        };
         let pid = child.id();
         // Recorded under the jobs lock only if the job is still running: a cancel that landed since the caller's check
         // (Stop with cancel) means it must not run, so it is killed at once and followed only to clean up.
@@ -974,7 +1002,11 @@ impl Jobs {
         self.persist(id);
         let me = self.clone();
         let jid = id.to_string();
-        tokio::spawn(async move { me.follow(jid, agent, Some(child)).await });
+        tokio::spawn(async move {
+            #[cfg(windows)]
+            let _group = group;
+            me.follow(jid, agent, Some(child)).await
+        });
         Ok(())
     }
 
@@ -1820,8 +1852,10 @@ fn fill_checkout(root: &Path, wt: &Path, ws: &Workspace, log: &impl Fn(String)) 
         if src.is_dir() && no_links(&wt, &m) && !dst.exists() && dst.parent().is_some_and(|p| p.is_dir()) {
             let how = match clone_dir(&src, &dst, false) {
                 Clone::Reflink => "copied (copy-on-write)",
-                _ if std::process::Command::new("cp").args(["-a", "--no-target-directory"]).arg(&src).arg(&dst).status().is_ok_and(|s| s.success()) => "copied (full copy: this disk cannot copy-on-write)",
-                _ => "could not copy",
+                _ => {
+                    copy_modules(&src, &dst)?;
+                    "copied (full copy)"
+                }
             };
             log(format!("  {how} {m}"));
         }
@@ -1899,6 +1933,19 @@ pub enum Clone {
     Failed,
 }
 
+fn copy_modules(src: &Path, dst: &Path) -> Result<()> {
+    if src.is_symlink() || dst.symlink_metadata().is_ok() { bail!("unsafe dependency copy at {}", dst.display()); }
+    let status = std::process::Command::new("node").args(["-e",
+        "require('node:fs').cpSync(process.argv[1],process.argv[2],{recursive:true,verbatimSymlinks:true,force:false,errorOnExist:true})", "--"])
+        .arg(src).arg(dst).status()?;
+    if !status.success() { bail!("could not copy dependencies to {}", dst.display()); }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clone_dir(_: &Path, _: &Path, _: bool) -> Clone { Clone::Failed }
+
+#[cfg(target_os = "linux")]
 /// Copy-on-write copy (instant on btrfs/XFS, and the copy is independent); else hard links if allowed; never a slow full copy.
 pub fn clone_dir(src: &Path, dst: &Path, allow_hardlink: bool) -> Clone {
     let run = |flag: &str| std::process::Command::new("cp").arg(flag).arg("--no-target-directory").arg(src).arg(dst).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
@@ -2090,7 +2137,27 @@ pub fn remove_worktree(repo: &str, worktree: &str, branch: &str, force_branch: b
     let _ = std::process::Command::new("git").args(["worktree", "prune"]).current_dir(root).status();
 }
 
-/// TERM the whole group (a fenced agent keeps its runtime in forge's process group), then KILL whatever ignored it.
+// Windows releases the last job handle even on an engine crash, stopping the entire child tree.
+#[cfg(windows)]
+fn windows_group(child: &tokio::process::Child) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: the job handle is uniquely owned, and both handles and limits live through the calls.
+    unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() { return Err(std::io::Error::last_os_error()); }
+        let job = OwnedHandle::from_raw_handle(handle);
+        let process = child.raw_handle().ok_or(std::io::ErrorKind::NotFound)?;
+        if SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of_val(&limits) as u32) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), process) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
 #[cfg(windows)]
 fn unsafe_kill_group(pid: u32) {
     let _ = std::process::Command::new("taskkill.exe").args(["/T", "/F", "/PID", &pid.to_string()]).output();
@@ -2488,6 +2555,20 @@ mod tests {
         assert_eq!(kept, ["PATH", "HOME", "FORGE_HOME"]);
     }
 
+    #[test]
+    fn copied_dependencies_are_independent() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("node_modules");
+        let dst = temp.path().join("new modules");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("index.js"), "original").unwrap();
+        copy_modules(&src, &dst).unwrap();
+        std::fs::write(dst.join("index.js"), "changed").unwrap();
+        assert_eq!(std::fs::read_to_string(src.join("index.js")).unwrap(), "original");
+        assert!(copy_modules(&src, &dst).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn clone_dir_copies_are_independent_and_never_slow() {
         let base = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
