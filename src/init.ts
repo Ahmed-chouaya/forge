@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_METHOD, loadConfig, readJson, registerRepo, upgradeConfig, writeJson, type Check, type ForgeConfig } from "./config.ts";
@@ -12,7 +13,7 @@ ${AGENTS_MARKER}
 Every change must pass \`forge check\` and \`forge verify --changed\` before it is done. Follow \`.claude/skills/forge/SKILL.md\`: look at the evidence, report the verify run id, and never change or disable the repository's checks and rules to get past them.
 `;
 
-export const skillFile = new URL("../skill/SKILL.md", import.meta.url).pathname;
+export const skillFile = fileURLToPath(new URL("../skill/SKILL.md", import.meta.url));
 
 type Pkg = { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
 

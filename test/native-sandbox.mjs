@@ -30,7 +30,11 @@ try {
     'if (fs.existsSync(process.argv[1]) && (() => {try { fs.readFileSync(process.argv[1]); return true } catch { return false }})()) throw Error("private data");',
     'fs.writeFileSync("discard", "temporary"); fs.writeFileSync(process.argv[2], "ok");',
     'fetch("http://127.0.0.1:" + process.argv[3]).then(r => r.text()).then(text => console.log("allowed", text));',
-    'if (process.platform === "win32") fetch("http://127.0.0.1:" + process.argv[4]).then(r => { if (r.status !== 403) throw Error("proxy leak") });',
+    'if (process.platform === "win32") {',
+    '  const client = net.connect(+new URL(process.env.HTTP_PROXY).port, "127.0.0.1");',
+    '  client.write("CONNECT 127.0.0.1:" + process.argv[4] + " HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n");',
+    '  client.once("data", data => { console.log("proxy", data.toString().split(" ")[1]); client.destroy() });',
+    '}',
     'net.connect(+process.argv[4], "127.0.0.1").on("connect", () => process.exit(2)).on("error", err => console.log("blocked", err.code)).setTimeout(5000, function() { this.destroy(); console.log("blocked timeout") });',
   ].join("\n");
   const args = ["wrap", "--cwd", repo, "--evidence", allowed, "--to-host", String(ok), "--", process.execPath, "-e", script, priv, join(allowed,"result"), String(ok), String(blocked)];
@@ -44,6 +48,9 @@ try {
     assert.deepEqual(connections, [1, 0]);
     assert.match(result.stdout, /allowed connected/);
     assert.match(result.stdout, /blocked/);
+    if (process.platform === "win32") assert.match(result.stdout, /proxy 403/);
+    const unsafe = spawnSync(exe, args, { env: { ...env, FORGE_HOME: join(repo, "private") }, cwd: base, encoding: "utf8", timeout: 20000 });
+    assert.match(unsafe.stderr, /sandbox grant would expose private data/);
     assert.equal(readFileSync(join(allowed, "result"), "utf8"), "ok");
     assert(!existsSync(join(repo, "discard")));
     console.log("Native isolation enforced on", process.platform);

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -11,7 +12,7 @@ export type Preset = {
   config?: Partial<Pick<ForgeConfig, "checks" | "features" | "rules" | "browser" | "verifiers">>;
 };
 
-const presetsDir = () => new URL("../presets/", import.meta.url).pathname;
+const presetsDir = () => fileURLToPath(new URL("../presets/", import.meta.url));
 
 export function listPresets(): Preset[] {
   if (!existsSync(presetsDir())) return [];

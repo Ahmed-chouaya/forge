@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
@@ -5,7 +6,7 @@ import { listRepos } from "./config.ts";
 import { evidenceDir, readRuns } from "./runs.ts";
 import { stats } from "./stats.ts";
 
-const page = new URL("./ui.html", import.meta.url).pathname;
+const page = fileURLToPath(new URL("./ui.html", import.meta.url));
 const EVIDENCE_FILES: Record<string, string> = { "screenshot.png": "image/png", "video.webm": "video/webm" };
 
 function json(res: import("node:http").ServerResponse, value: unknown) {

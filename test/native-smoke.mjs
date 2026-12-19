@@ -1,7 +1,7 @@
 // Start the actual embedded app in a clean profile. Never register the Forge checkout.
 import { strict as assert } from "node:assert";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as wait } from "node:timers/promises";
@@ -33,16 +33,21 @@ try {
   assert.equal((await api("remote")).enabled, true);
   const repo = join(temp, "hello~1 world");
   mkdirSync(repo);
-  mkdirSync(join(repo, ".claude/skills/forge"), { recursive: true });
-  writeFileSync(join(repo, ".claude/skills/forge/SKILL.md"), "fixture");
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-  writeFileSync(join(repo, "forge.json"), '{"version":2,"checks":[],"verifiers":[],"method":{}}');
-  writeFileSync(join(repo, "features.json"), '[]');
   writeFileSync(join(repo, "README.md"), "Hello from " + process.platform);
   execFileSync("git", ["add", "."], { cwd: repo });
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial"], { cwd: repo });
   const project = await api("repos", { path: repo });
   assert.equal((await api("repos")).length, 1);
+  assert(project.job);
+  let job;
+  for (let i = 0; i < 80; i++) {
+    job = await api("jobs/" + project.job);
+    if (job.status !== "running") break;
+    await wait(250);
+  }
+  assert.equal(job.status, "ok", JSON.stringify(job.lines));
+  for (const file of ["forge.json", ".claude/skills/forge/SKILL.md"]) assert(existsSync(join(repo, file)), file);
   const read = await fetch(url + "/api/repos/" + project.id + "/files/README.md");
   assert.equal(await read.text(), "Hello from " + process.platform);
   browser = await chromium.launch();

@@ -63,6 +63,11 @@ function tool(name: string) {
 async function execute(req: Request, home: string, proxy: string) {
   const f = req.fence;
   const cwd = canonical(req.cwd);
+  const privateRoots = [homedir(), req.forge].map(canonical);
+  function checkGrant(p: string) {
+    if (privateRoots.some(root => inside(p, root))) throw new Error("sandbox grant would expose private data");
+  }
+  checkGrant(cwd);
   const vars = Object.fromEntries(req.vars);
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(vars)) {
@@ -92,7 +97,10 @@ async function execute(req: Request, home: string, proxy: string) {
   } else paths.push("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin");
   if (f.agent) {
     env.FORGE_LOCK_HELPER = req.engine;
-    if (f.opencode) Object.assign(env, { OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" });
+    if (f.opencode) {
+      if (!vars.OPENCODE_CONFIG || !f.read.includes(vars.OPENCODE_CONFIG)) throw new Error("missing OpenCode policy");
+      Object.assign(env, { OPENCODE_CONFIG: vars.OPENCODE_CONFIG, OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" });
+    }
   }
   Object.assign(env, { PATH: [...new Set(paths)].join(delimiter), HOME: home, TMPDIR: home, TEMP: home, TMP: home,
     LANG: "en_US.UTF-8", TERM: "dumb", HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy,
@@ -103,7 +111,7 @@ async function execute(req: Request, home: string, proxy: string) {
   f.unlock = f.unlock.filter(existsSync).map(canonical);
   f.mask = masks;
   for (const p of [...f.read, ...f.write]) {
-    if (inside(p, homedir()) || inside(p, req.forge)) throw new Error("sandbox grant would expose private data");
+    checkGrant(p);
   }
   const proxyPort = port(Number(new URL(proxy).port));
   f.host_ports.forEach(port);
