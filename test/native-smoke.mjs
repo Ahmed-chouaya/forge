@@ -31,7 +31,7 @@ try {
   assert.match(duplicate.stderr, /Cannot lock the Forge data folder/);
   await api("remote", { password: crypto.randomUUID() }, "PUT");
   assert.equal((await api("remote")).enabled, true);
-  const repo = join(temp, "hello world");
+  const repo = join(temp, "hello~1 world");
   mkdirSync(repo);
   mkdirSync(join(repo, ".claude/skills/forge"), { recursive: true });
   writeFileSync(join(repo, ".claude/skills/forge/SKILL.md"), "fixture");

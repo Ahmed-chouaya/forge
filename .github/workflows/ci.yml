@@ -34,6 +34,47 @@ jobs:
       - run: node test/native-smoke.mjs
       - run: node test/native-sandbox.mjs
 
+  mobile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm --prefix web ci --no-audit --no-fund
+      - run: npm --prefix web run build
+      - if: runner.os == 'Linux'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - if: runner.os == 'Linux'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+      - if: runner.os == 'Linux'
+        run: gradle -p mobile/android assembleDebug
+      - if: runner.os == 'macOS'
+        run: |
+          command -v xcodegen || brew install xcodegen
+          mobile/ios/build.sh
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" mobile/ios/build/Build/Products/Debug-iphonesimulator/Forge.app
+          xcrun simctl launch "$device" local.forge.mobile
+          sleep 6
+          xcrun simctl io "$device" screenshot connection.png
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-setup
+          path: connection.png
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30

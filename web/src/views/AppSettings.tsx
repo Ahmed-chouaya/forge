@@ -1,4 +1,4 @@
-import { desktop, remote as onPhone } from "../session"
+import { desktop, mobileApp, changeHost, remote as onPhone } from "../session"
 import { useState, type ReactNode } from "react"
 import { Badge, Banner, Button, Card, Dialog, ErrorNote, Input, Level, PageHeader, Select, SettingRow, Switch, Textarea, stepIndex, useSaveQueue } from "../pyre"
 import { api, post, put, del, type AppSettings as Settings, type Health, type Tracker, type Leftover } from "../api"
@@ -121,6 +121,7 @@ function RemoteAccess() {
       setBusy(false)
     }
   }
+  if (mobileApp) return <Card title="Connected computer"><p className="break-all text-muted">{location.host}</p><Button variant="secondary" onClick={changeHost}>Change computer</Button></Card>
   if (onPhone) return desktop ? <p className="text-muted">Manage signed-in devices on the Forge machine.</p> : <Alerts />
   return (
     <Card title="Remote access" action={<Badge tone={verified ? "spark" : "neutral"}>{verified ? "Private link ready" : r?.url && r.available ? "Check private link" : "Local only"}</Badge>}>

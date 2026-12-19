@@ -1,3 +1,4 @@
+import { useMedia } from "../hooks/useMedia"
 import { useRef, useState } from "react"
 import { Badge, Banner, Bracket, Button, Card, Collapsible, Composer, Dialog, EmptyState, ErrorNote, EvidenceCard, EvidenceViewer, Glyph, List, ListRow, Menu, SplitView, Table, Tabs, Td, Textarea, Tr, type EvidenceView, type GlyphState } from "../pyre"
 import { api, evidenceUrl, post, type AppSettings, type GitInfo, type Job, type JobDiff, type Run } from "../api"
@@ -35,6 +36,16 @@ function jobGlyph(j: Job): GlyphState {
   return "stuck"
 }
 
+function RunEvidence(props: React.ComponentProps<typeof EvidenceCard>) {
+  const shot = useMedia(props.shotUrl)
+  return <EvidenceCard {...props} shotUrl={shot} />
+}
+
+function RunViewer({ view, onClose }: React.ComponentProps<typeof EvidenceViewer>) {
+  const video = useMedia(view?.kind === "video" ? view.url : null)
+  return <EvidenceViewer view={view?.kind === "video" ? video ? { ...view, url: video } : null : view} onClose={onClose} />
+}
+
 function RunPanel({ repoId, runId, onClose }: { repoId: number; runId: string; onClose: () => void }) {
   const run = usePoll(() => api<Run>(`/api/repos/${repoId}/runs/${encodeURIComponent(runId)}`), 0, runId)
   const [view, setView] = useState<EvidenceView | null>(null)
@@ -46,7 +57,7 @@ function RunPanel({ repoId, runId, onClose }: { repoId: number; runId: string; o
     return {
       f,
       el: (
-        <EvidenceCard
+        <RunEvidence
           key={dir}
           title={f.id}
           viewport={f.viewport}
@@ -100,7 +111,7 @@ function RunPanel({ repoId, runId, onClose }: { repoId: number; runId: string; o
           {passed.length > 0 && <Collapsible summary="Passed" count={passed.length} defaultOpen={failed.length === 0}><div className="grid gap-3">{passed.map((c) => c.el)}</div></Collapsible>}
         </>
       )}
-      <EvidenceViewer view={view} onClose={() => setView(null)} />
+      <RunViewer view={view} onClose={() => setView(null)} />
     </div>
   )
 }

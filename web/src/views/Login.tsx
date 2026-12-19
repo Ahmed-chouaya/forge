@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { Button, ErrorNote, FireMark, Input } from "../pyre"
 import { post } from "../api"
-import { signIn } from "../session"
+import { signIn, mobileApp, changeHost } from "../session"
 
 export function Login({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState("")
@@ -28,6 +28,7 @@ export function Login({ onDone }: { onDone: () => void }) {
         <Input label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
         <ErrorNote error={error} />
         <Button type="submit" lit={!busy && Boolean(password)} disabled={busy || !password}>{busy ? "Checking…" : "Sign in"}</Button>
+        {mobileApp && <Button type="button" variant="ghost" onClick={changeHost}>Change computer</Button>}
       </form>
     </main>
   )

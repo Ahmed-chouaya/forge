@@ -126,7 +126,11 @@ struct AddRepo {
 }
 
 async fn add_repo(State(jobs): State<SharedJobs>, caller: AgentCaller, Json(body): Json<AddRepo>) -> ApiResult {
-    let path = PathBuf::from(body.path.trim().replace('~', &std::env::var("HOME").unwrap_or_default()));
+    let input = std::path::Path::new(body.path.trim());
+    let path = match input.strip_prefix("~") {
+        Ok(tail) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(tail),
+        Err(_) => input.to_path_buf(),
+    };
     if !path.is_dir() {
         return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} is not a folder", path.display())));
     }

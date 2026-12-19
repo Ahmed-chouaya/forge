@@ -8,8 +8,9 @@ import "@fontsource/silkscreen/400.css"
 import "./index.css"
 import { App } from "./App"
 
-import { desktop, desktopEvents, prepare } from "./session"
+import { desktop, desktopEvents, prepare, directMedia } from "./session"
 import { Login } from "./views/Login"
+import { NativePreview } from "./ui/NativePreview"
 import { Button, ErrorNote, MotionProvider } from "./pyre"
 
 const root = createRoot(document.getElementById("root")!)
@@ -18,7 +19,7 @@ function render(page: ReactNode) {
 }
 
 function openApp() {
-  render(<App />)
+  render(<><App />{directMedia && <NativePreview />}</>)
   if (desktop) void desktopEvents()
 }
 

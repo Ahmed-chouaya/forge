@@ -1,5 +1,8 @@
 export const desktop = typeof window !== "undefined" && "__FORGE_DESKTOP__" in window
 export const remote = typeof location !== "undefined" && location.protocol === "https:"
+export const mobileApp = typeof navigator !== "undefined" && navigator.userAgent.includes("ForgeMobile/")
+export const directMedia = remote && (mobileApp || !navigator.serviceWorker)
+export const changeHost = () => location.assign("forge-setup://connect")
 let token: string | null = null
 
 async function database() {
@@ -28,8 +31,9 @@ async function session(next?: string, expired?: string) {
 
 export async function prepare() {
   if (!remote) return true
-  if (!navigator.serviceWorker || !window.indexedDB) throw new Error("This browser needs service workers and site storage for remote access.")
+  if (!window.indexedDB) throw new Error("This browser needs site storage for remote access.")
   token = await session()
+  if (directMedia) return Boolean(token)
   await navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" })
   if (!navigator.serviceWorker.controller) {
     await new Promise<void>((resolve, reject) => {

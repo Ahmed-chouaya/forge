@@ -1,0 +1,27 @@
+plugins { id 'com.android.application' version '9.2.1' }
+
+android {
+    namespace 'local.forge.mobile'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'local.forge.mobile'
+        minSdk 28
+        targetSdk 36
+        versionCode 1
+        versionName '0.1'
+    }
+    sourceSets.main.assets.srcDir('build/generated/connect')
+    sourceSets.main.res.srcDir('build/generated/icons')
+}
+
+tasks.register('connectPage', Sync) {
+    from('../../web/dist/mobile.html')
+    into('build/generated/connect')
+    doFirst { assert file('../../web/dist/mobile.html').isFile() : 'Build web first' }
+}
+tasks.register('forgeIcon', Sync) {
+    from('../../web/public/icon-192.png')
+    into('build/generated/icons/drawable-xxxhdpi')
+    rename { 'forge.png' }
+}
+preBuild.dependsOn 'connectPage', 'forgeIcon'

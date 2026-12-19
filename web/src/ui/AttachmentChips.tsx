@@ -1,3 +1,4 @@
+import { useMedia } from "../hooks/useMedia"
 import { FileChip } from "../pyre"
 import { uploadUrl, type Attachment } from "../api"
 import type { useAttachments } from "../hooks/useAttachments"
@@ -11,7 +12,12 @@ export function SentChips({ files }: { files: Attachment[] }) {
   if (!files.length) return null
   return (
     <div className="flex flex-wrap justify-end gap-2">
-      {files.map((f) => <FileChip key={f.id} name={f.name} size={f.size} mime={f.mime} href={uploadUrl(f)} thumbUrl={f.mime.startsWith("image/") ? uploadUrl(f) : undefined} />)}
+      {files.map((f) => <SentChip key={f.id} f={f} />)}
     </div>
   )
+}
+
+function SentChip({ f }: { f: Attachment }) {
+  const thumb = useMedia(f.mime.startsWith("image/") ? uploadUrl(f) : undefined)
+  return <FileChip name={f.name} size={f.size} mime={f.mime} href={uploadUrl(f)} thumbUrl={thumb} />
 }

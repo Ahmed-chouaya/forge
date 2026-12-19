@@ -25,3 +25,9 @@ test/e2e/fake/tmp-*
 
 desktop/target/
 desktop/gen/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/local.properties
+mobile/ios/*.xcodeproj/
+mobile/ios/Assets.xcassets/
+mobile/ios/build/
