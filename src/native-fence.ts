@@ -114,7 +114,7 @@ async function execute(req: Request, home: string, proxy: string) {
     checkGrant(p);
   }
   const proxyPort = port(Number(new URL(proxy).port));
-  f.host_ports.forEach(port);
+  if (f.inbound_port !== null) port(f.inbound_port);
   if (windows) {
     const { run } = await import(windowsBackend);
     return run(program, args, work, env, f);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { apiFetch, directMedia } from "../session"
 
 export function useMedia(path?: string | null) {
@@ -21,16 +21,16 @@ export function useMedia(path?: string | null) {
 
 export function usePreview() {
   const [item, setItem] = useState<{ name: string; text?: string; image?: string; error?: string }>()
+  const request = useRef<AbortController | null>(null)
   useEffect(() => {
-    let current: AbortController | undefined
     function preview(event: MouseEvent) {
       const link = event.target instanceof Element ? event.target.closest("a") : null
       if (!link || link.origin !== location.origin || !/^\/api\/(uploads\/|repos\/\d+\/(files|evidence)\/)/.test(link.pathname)) return
       event.preventDefault()
-      current?.abort()
-      current = new AbortController()
-      const { signal } = current
-      const name = link.textContent || "Preview"
+      request.current?.abort()
+      request.current = new AbortController()
+      const { signal } = request.current
+      const name = link.title || link.textContent || "Preview"
       setItem({ name })
       void apiFetch(link.pathname, { signal }).then(async res => {
         if (!res.ok) throw Error("File unavailable")
@@ -44,8 +44,11 @@ export function usePreview() {
       }).catch(error => { if (!signal.aborted) setItem({ name, error: error.message }) })
     }
     document.addEventListener("click", preview, true)
-    return () => { current?.abort(); document.removeEventListener("click", preview, true) }
+    return () => { request.current?.abort(); document.removeEventListener("click", preview, true) }
   }, [])
   useEffect(() => () => { if (item?.image) URL.revokeObjectURL(item.image) }, [item])
-  return { item, close: () => setItem(undefined) }
+  return { item, close: () => {
+    request.current?.abort()
+    setItem(undefined)
+  } }
 }

@@ -1,4 +1,5 @@
-//! The fence: every agent (and, through `forge-app wrap`, every command a repository defines) runs inside bubblewrap
+//! Native agents and repository commands use Seatbelt on macOS and ProcessContainer on Windows.
+//! On Linux, every agent and repository command runs inside bubblewrap
 //! (files, processes) inside a pasta network namespace (internet yes, the host's loopback no). An agent cannot reach
 //! forge's API, `~/.forge`, the owner's credentials, other processes or the user bus, and a "read-only" agent's writes
 //! vanish when it exits.
@@ -313,6 +314,10 @@ pub fn oc_isolated(f: &Fence) -> Result<(), String> {
         }
         if !path.exists() { continue; }
         let src = path.canonicalize().map_err(|_| "Cannot check a project mount")?;
+        if f.read.contains(path) && src.is_file() && src.parent().and_then(Path::parent).is_some_and(|p| p == forge.join("app/uploads"))
+            && src.parent().and_then(Path::file_name).and_then(|id| id.to_str()).is_some_and(|id| id.chars().all(|c| c.is_ascii_hexdigit())) {
+            continue;
+        }
         if src.starts_with(forge.join("worktrees")) || src.starts_with(forge.join("app/orchestrator/work"))
             || src.starts_with(forge.join("app/agent-mcp")) && src.file_stem() == Some(std::ffi::OsStr::new(&f.job)) {
             continue;
@@ -346,7 +351,7 @@ pub fn wrap(program: &str, args: &[String], env: &[(String, String)], cwd: &Path
         let mut policy = fence.clone();
         policy.host_ports.retain(|p| !forge_ports().contains(p));
         let mut vars = env.to_vec();
-        if fence.agent && fence.opencode.is_none() {
+        if fence.agent && fence.opencode.is_none() && !crate::runtime::test_runtime() {
             vars.extend(auth_env());
             let login = agent_login_dir(&fence.job);
             vars.push(("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), login.to_string_lossy().into_owned()));
@@ -714,6 +719,12 @@ mod tests {
         f.write.push("/tmp/oc-home".into());
         assert!(oc_isolated(&f).is_err());
         f.write.clear();
+        let file = crate::team::save_upload("brief.txt", b"brief").unwrap();
+        f.read.push(file.path.into());
+        oc_isolated(&f).unwrap();
+        f.read.push(crate::team::uploads_dir());
+        assert!(oc_isolated(&f).is_err());
+        f.read.clear();
         f.read.push(private);
         assert!(oc_isolated(&f).is_err());
         f.read=vec![h];

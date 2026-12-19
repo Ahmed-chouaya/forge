@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
+import { spawnSync, execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { execFile } from "node:child_process";
+import { setTimeout as wait } from "node:timers/promises";
+import { freePort } from "../src/verify.ts";
 
 const base = mkdtempSync(join(tmpdir(), "Forge isolation "));
 const repo = join(base, "project");
@@ -59,6 +60,36 @@ try {
       assert(!existsSync(join(allowed, "result.late")));
     }
     console.log("Native isolation enforced on", process.platform);
+    const config = join(base, "policy.json");
+    writeFileSync(config, JSON.stringify({ tools: { allowed: true } }));
+    const file = join(base, "launch.json");
+    writeFileSync(file, JSON.stringify({
+      program: "/tmp/forge-opencode", args: ["-e", 'if (!require(process.env.OPENCODE_CONFIG).tools.allowed || process.env.ANTHROPIC_API_KEY) process.exit(3)'],
+      vars: [["OPENCODE_CONFIG", config], ["ANTHROPIC_API_KEY", "test"]], engine: exe, forge: env.FORGE_HOME, cwd: repo,
+      fence: { agent: true, opencode: process.execPath, overlay: [], write: [repo], read: [config], lock: [], unlock: [], mask: [], host_ports: [], inbound_port: null },
+    }));
+    await promisify(execFile)(process.execPath, [resolve("src/native-fence.ts"), file], { env, cwd: base, timeout: 20000 });
+    console.log("Isolated runtime read the supplied tool policy");
+    const port = await freePort();
+    writeFileSync(join(repo, "server.cjs"), [
+      'const server = require("http").createServer((req, res) => { res.end("ready"); server.close() });',
+      'server.listen(' + port + ', "127.0.0.1");',
+      'setTimeout(() => process.exit(4), 12000).unref();'
+    ].join("\n"));
+    const dev = ["wrap", "--cwd", repo, "--inbound", String(port), "--", "sh", "-c", "git --version && node server.cjs"];
+    let finished = false;
+    const run = promisify(execFile)(exe, dev, { env, cwd: base, timeout: 25000 }).then(r => r, err => err).finally(() => { finished = true; });
+    let body;
+    for (let n = 0; !finished && n < 100; n++) {
+      await wait(150);
+      body = await fetch("http://127.0.0.1:" + port, { signal: AbortSignal.timeout(1000) }).then(r => r.text(), () => null);
+      if (body) break;
+    }
+    const outcome = await run;
+    if (outcome instanceof Error) throw outcome;
+    assert.match(outcome.stdout, /git version/);
+    assert.equal(body, "ready");
+    console.log("Opened a sandboxed development server through the native Git shell");
   }
 } finally {
   for (const s of servers) s.close();

@@ -173,11 +173,16 @@ try {
   assert.equal(decisions[0].thread.at(-1).files[0].name, 'brief.txt');
   console.log('A pending upload blocked answer buttons until the attachment was saved.');
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, userAgent: 'ForgeMobile/1', serviceWorkers: 'block' });
-  await mobile.goto(origin);
+  assert.equal((await mobile.goto(origin)).headers()['x-forge-client'], '1');
   await mobile.getByLabel('Password').fill(password);
   await mobile.getByRole('button', { name: 'Sign in' }).click();
   await mobile.getByRole('heading', { name: 'Headquarters' }).waitFor();
   await mobile.goto(origin + '/#/chat');
+  const image = readFileSync(path('web/public/icon-192.png'));
+  await mobile.locator('input[type=file]').first().setInputFiles([
+    { name: 'checkout.txt', mimeType: 'text/plain', buffer: Buffer.from('Private mobile brief') },
+    { name: 'layout.png', mimeType: 'image/png', buffer: image },
+  ]);
   const prompt = 'Prepare the checkout brief for review';
   await mobile.getByPlaceholder('Ask about any project, or drop an idea').fill(prompt);
   await mobile.getByRole('button', { name: 'Send', exact: true }).click();
@@ -188,9 +193,35 @@ try {
   const id = mobile.url().split('/').at(-1);
   const thread = await api('chats/' + id);
   assert.equal(thread.messages.filter(m => m.text === prompt).length, 1);
+  const attached = thread.messages.find(m => m.text === prompt).files;
+  assert.equal(attached.length, 2);
+  const text = mobile.getByTitle('checkout.txt');
+  const fileLink = await text.getAttribute('href');
+  await text.click();
+  await mobile.getByRole('dialog').getByText('Private mobile brief').waitFor();
+  await mobile.keyboard.press('Escape');
+  await mobile.getByTitle('layout.png').click();
+  await mobile.getByRole('dialog').getByRole('img').waitFor();
+  await mobile.waitForFunction(() => document.querySelector('img[alt="layout.png"]')?.naturalWidth === 192);
+  await mobile.keyboard.press('Escape');
+  const run = { id: 'mobile-verify', kind: 'verify', branch: 'main', at: new Date().toISOString(), ok: true, passed: 1, failed: 0,
+    results: [{ id: 'checkout', viewport: 'phone', ok: true, ms: 500, video: 'video.webm', problems: [], pageErrors: [], consoleErrors: [], failedRequests: [] }] };
+  const dir = join(project.root, '.forge/evidence/mobile-verify/checkout--phone');
+  mkdirSync(dir, {recursive: true});
+  mkdirSync(join(project.root, '.forge/runs'), {recursive: true});
+  writeFileSync(join(project.root, '.forge/runs/runs.jsonl'), JSON.stringify(run) + '\n');
+  writeFileSync(join(dir, 'screenshot.png'), image);
+  writeFileSync(join(dir, 'video.webm'), readFileSync(path('docs/designs/forge-opencode/evidence/chat.webm')));
+  await mobile.goto(origin + '/#/r/' + project.id + '/runs/mobile-verify');
+  await mobile.getByRole('button', { name: 'Watch video' }).click();
+  await mobile.locator('video[src^="blob:"]').waitFor();
+  await mobile.waitForFunction(() => document.querySelector('video')?.readyState >= 2);
+  await mobile.keyboard.press('Escape');
+  console.log('Signed-in mobile previews loaded a text note, image and evidence video.');
   const latest = (await api('remote')).devices.at(-1);
   await api('devices/' + latest.id, 'DELETE');
   await mobile.getByLabel('Password').waitFor();
+  assert.equal(await mobile.evaluate(path => fetch(path).then(r => r.status), fileLink), 401);
   await mobile.close();
   console.log('Mobile without service workers delivered one prompt and restored the reply after reload. Device revocation forced sign-in.');
   const owner = await browser.newPage();

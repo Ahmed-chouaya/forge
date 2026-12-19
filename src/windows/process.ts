@@ -1,5 +1,4 @@
 import { getPlatformSupport, spawn, run as check, type ContainerRequest } from "@microsoft/mxc-sdk/v1";
-
 import { createServer } from "node:net";
 
 export function probe() {
@@ -11,7 +10,7 @@ export function probe() {
 export const quote = (arg: string) => '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"';
 
 export async function run(program: string, args: string[], workingDirectory: string, environment: Record<string, string>,
-  f: { write: string[]; read: string[]; mask: string[]; lock: string[]; unlock: string[]; host_ports: number[]; inbound_port: number | null }) {
+  f: { write: string[]; read: string[]; mask: string[]; lock: string[]; unlock: string[] }) {
   probe();
   const request: ContainerRequest = {
     containment: { type: "processcontainer" },

@@ -2352,7 +2352,7 @@ async fn static_file(caller: AgentCaller, uri: Uri) -> Response {
         Some(content) => {
             let mime = mime_guess::from_path(file).first_or_octet_stream();
             let cache = if file.starts_with("assets/") { "max-age=31536000, immutable" } else { "no-cache" };
-            let policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'";
+            let policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'";
             ([(header::HeaderName::from_static("x-forge-client"), "1".into()), (header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string()),
               (header::CONTENT_SECURITY_POLICY, policy.into()), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into())], Body::from(content.data.into_owned())).into_response()
         }
