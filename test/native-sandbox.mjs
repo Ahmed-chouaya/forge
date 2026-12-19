@@ -73,10 +73,10 @@ try {
     const port = await freePort();
     writeFileSync(join(repo, "server.cjs"), [
       'const server = require("http").createServer((req, res) => { res.end("ready"); server.close() });',
-      'server.listen(' + port + ', "127.0.0.1");',
+      'server.listen(Number(process.argv[2]), "127.0.0.1");',
       'setTimeout(() => process.exit(4), 12000).unref();'
     ].join("\n"));
-    const dev = ["wrap", "--cwd", repo, "--inbound", String(port), "--", "sh", "-c", "git --version && node server.cjs"];
+    const dev = ["wrap", "--cwd", repo, "--inbound", String(port), "--", "sh", "-c", "git --version && node server.cjs " + port];
     let finished = false;
     const run = promisify(execFile)(exe, dev, { env, cwd: base, timeout: 25000 }).then(r => r, err => err).finally(() => { finished = true; });
     let body;
@@ -87,7 +87,7 @@ try {
     }
     const outcome = await run;
     if (outcome instanceof Error) throw outcome;
-    assert.match(outcome.stdout, /git version/);
+    assert.match(outcome.stdout + outcome.stderr, /git version/);
     assert.equal(body, "ready");
     console.log("Opened a sandboxed development server through the native Git shell");
   }

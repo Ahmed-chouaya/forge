@@ -8,6 +8,8 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.*;
 import java.io.*;
+import java.net.URL;
+import javax.net.ssl.HttpsURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 
@@ -67,8 +69,30 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
-                if (!req.isForMainFrame() || target == null || req.getUrl().toString().startsWith(target + "/")) return null;
-                return new WebResourceResponse("text/plain", "utf-8", null);
+                if (!req.isForMainFrame() || target == null) return null;
+                // Validate the actual document before it can run scripts or ask for credentials.
+                HttpsURLConnection connection = null;
+                try {
+                    Uri url = req.getUrl().buildUpon().fragment(null).build();
+                    if (!(target + "/").equals(url.toString()) || !"GET".equals(req.getMethod())) throw new IOException();
+                    connection = (HttpsURLConnection) new URL(target + "/").openConnection();
+                    connection.setInstanceFollowRedirects(false);
+                    connection.setConnectTimeout(15000);
+                    connection.setReadTimeout(15000);
+                    if (connection.getResponseCode() != 200 || !"1".equals(connection.getHeaderField("X-Forge-Client"))) throw new IOException();
+                    java.util.Map<String, String> headers = new java.util.HashMap<>();
+                    for (String key : new String[]{"Content-Security-Policy", "X-Content-Type-Options", "Cache-Control"}) {
+                        String value = connection.getHeaderField(key);
+                        if (value != null) headers.put(key, value);
+                    }
+                    InputStream html = connection.getInputStream();
+                    v.post(() -> { if (v == page) getPreferences(0).edit().putString("host", target).apply(); });
+                    return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers, html);
+                } catch (IOException error) {
+                    if (connection != null) connection.disconnect();
+                    v.post(() -> { if (v == page) show(null, true); });
+                    return new WebResourceResponse("text/plain", "utf-8", null);
+                }
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
                 if (v == page && target != null && req.isForMainFrame()) v.post(() -> { if (v == page) show(null, true); });
@@ -93,7 +117,6 @@ public final class MainActivity extends Activity {
             }
         });
         if (target != null) {
-            getPreferences(0).edit().putString("host", target).apply();
             page.loadUrl(target + "/");
         } else {
             String saved = getPreferences(0).getString("host", "");
