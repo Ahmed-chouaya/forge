@@ -19,7 +19,8 @@ export async function run(program: string, args: string[], workingDirectory: str
       egress: { default: "deny", allow: [{ to: [{ cidr: "127.0.0.1/32" }], ports: [proxyPort, ...f.host_ports].map(port => ({ protocol: "tcp", port })) }] },
       ingress: { default: "allow", hostLoopback: "allow" },
     },
-    ui: { disable: true },
+    // Node initializes Win32 libraries even for console jobs.
+    ui: { disable: false, clipboard: "none", allowInputInjection: false },
   });
   try {
     handle.standardOutput?.pipe(process.stdout, { end: false });

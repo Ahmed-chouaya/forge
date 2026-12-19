@@ -39,6 +39,8 @@ jobs:
       - run: cargo build --locked --manifest-path app/Cargo.toml
       - run: node test/native-smoke.mjs
       - run: node test/native-sandbox.mjs
+      - if: runner.arch != 'ARM64' || runner.os == 'macOS'
+        run: cargo test --locked --manifest-path desktop/Cargo.toml
 
   mobile:
     strategy:

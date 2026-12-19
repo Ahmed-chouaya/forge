@@ -16,3 +16,7 @@ strip = true
 
 [profile.dev]
 debug = 0
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+auto-launch = "0.6"
+notify-rust = "4"

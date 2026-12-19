@@ -33,6 +33,7 @@ fn engine(address: &str) -> Result<Url, &'static str> {
     Ok(url)
 }
 
+#[cfg(target_os = "linux")]
 fn autostart_path() -> PathBuf {
     env::var_os("XDG_CONFIG_HOME")
         .filter(|s| Path::new(s).is_absolute())
@@ -41,6 +42,7 @@ fn autostart_path() -> PathBuf {
         .join("autostart/forge-desktop.desktop")
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn autostart(file: &Path, enabled: bool, executable: &Path, url: &Url) -> io::Result<()> {
     if !enabled {
         return match fs::remove_file(file) {
@@ -82,6 +84,7 @@ fn title_message(title: &str) -> Option<(u32, Option<&'static str>)> {
 }
 
 fn tray_host() -> bool {
+    if !cfg!(target_os = "linux") { return true; }
     Command::new("gdbus")
         .args([
             "call",
@@ -104,6 +107,7 @@ fn tray_host() -> bool {
 }
 
 fn has_indicator() -> bool {
+    if !cfg!(target_os = "linux") { return true; }
     Command::new("ldconfig")
         .arg("-p")
         .output()
@@ -138,8 +142,19 @@ fn main() {
     });
     tauri::Builder::default()
         .setup(move |app| {
-            let auto = autostart_path();
             let exe = env::current_exe()?;
+            #[cfg(target_os = "linux")]
+            let auto = autostart_path();
+            #[cfg(target_os = "linux")]
+            let enabled = auto.exists();
+            #[cfg(not(target_os = "linux"))]
+            let auto = auto_launch::AutoLaunchBuilder::new()
+                .set_app_name("Forge")
+                .set_app_path(exe.to_str().ok_or(io::ErrorKind::InvalidInput)?)
+                .set_args(&[url.as_str()])
+                .build()?;
+            #[cfg(not(target_os = "linux"))]
+            let enabled = auto.is_enabled().unwrap_or(false);
             let show = MenuItem::with_id(app, "show", "Show Forge", true, None::<&str>)?;
             let inbox = MenuItem::with_id(app, "inbox", "Needs you", true, None::<&str>)?;
             let reload = MenuItem::with_id(app, "reload", "Reload", true, None::<&str>)?;
@@ -148,7 +163,7 @@ fn main() {
                 "login",
                 "Start at login",
                 true,
-                auto.exists(),
+                enabled,
                 None::<&str>,
             )?;
             let quit = MenuItem::with_id(app, "quit", "Quit Forge desktop", true, None::<&str>)?;
@@ -194,6 +209,9 @@ fn main() {
                         let _ = inbox.set_text(format!("Needs you ({count})"));
                         if let Some(title) = alert {
                             std::thread::spawn(move || {
+                                #[cfg(not(target_os = "linux"))]
+                                let _ = notify_rust::Notification::new().summary(title).appname("Forge").show();
+                                #[cfg(target_os = "linux")]
                                 let _ = Command::new("notify-send")
                                     .args(["--app-name=Forge", title])
                                     .status();
@@ -219,8 +237,12 @@ fn main() {
                     }
                     "login" => {
                         let enabled = login.is_checked().unwrap_or(false);
-                        if let Err(e) = autostart(&auto, enabled, &exe, &url) {
-                            let _ = login.set_checked(auto.exists());
+                        #[cfg(target_os = "linux")]
+                        let result = autostart(&auto, enabled, &exe, &url);
+                        #[cfg(not(target_os = "linux"))]
+                        let result = if enabled { auto.enable() } else { auto.disable() };
+                        if let Err(e) = result {
+                            let _ = login.set_checked(!enabled);
                             eprintln!("Cannot change Start at login: {e}");
                         }
                     }

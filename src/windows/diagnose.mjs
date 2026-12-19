@@ -8,6 +8,7 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(wind
 for (const [label,command] of [["cmd","cmd.exe /d /c echo ok"],["node",'"'+process.execPath+'" -e "console.log(42)"']]) {
   for (const [mode,opts] of Object.entries({
     default:{},
+    console:{ui:{disable:false,clipboard:"none",allowInputInjection:false}},
     env:{environment:env},
     system:{environment:env,filesystem:{readwritePaths:[temp],readonlyPaths:[dirname(process.execPath),process.env.SystemRoot]}},
     network:{environment:env,network:{egress:{default:"deny",allow:[{to:[{cidr:"127.0.0.1/32"}],ports:[{protocol:"tcp",port:34561}]}]},ingress:{default:"allow",hostLoopback:"allow"}}},

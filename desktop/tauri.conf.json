@@ -3,5 +3,5 @@
   "identifier": "local.forge.desktop",
   "version": "0.1.0",
   "app": { "windows": [], "security": { "capabilities": [] } },
-  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
 }
