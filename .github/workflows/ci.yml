@@ -29,10 +29,14 @@ jobs:
         run: node -p "process.arch"
       - run: npx playwright install chromium
       - run: node test/client-smoke.mjs
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --locked --manifest-path app/Cargo.toml
       - if: runner.os == 'Windows'
         run: npm ci --prefix src/windows --no-audit --no-fund
+      - if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        run: node src/windows/diagnose.mjs
+      - if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        run: node test/native-launch.mjs
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --manifest-path app/Cargo.toml
       - run: node test/native-smoke.mjs
       - run: node test/native-sandbox.mjs
 
@@ -40,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-15, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -63,9 +67,12 @@ jobs:
         run: gradle -p mobile/android assembleDebug
       - if: runner.os == 'macOS'
         run: |
-          command -v xcodegen || brew install xcodegen
+          command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           mobile/ios/build.sh
-          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+      - if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries | sort_by(.key) | .[].value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" mobile/ios/build/Build/Products/Debug-iphonesimulator/Forge.app
           xcrun simctl launch "$device" local.forge.mobile
