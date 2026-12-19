@@ -4,7 +4,7 @@ import { makeRepo } from './e2e/repo.ts';
 import { createServer } from 'node:https';
 import { request, createServer as http } from 'node:http';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { strict as assert } from 'node:assert';
@@ -27,6 +27,8 @@ const local = await unused(), phone = await unused();
 const url = 'http://127.0.0.1:' + local;
 const host = 'forge.example.ts.net:8443';
 const password = randomBytes(18).toString('hex');
+mkdirSync(join(tmp, 'home/app'), { recursive: true });
+writeFileSync(join(tmp, 'home/app/settings.json'), JSON.stringify({ model: 'fake:phone-reply', notify: false }));
 const app = spawn(path('app/target/release/forge-app'), ['--port', String(local), '--test-phone-port', String(phone)], {
   cwd: tmp, env: { ...process.env, FORGE_HOME: tmp + '/home', FORGE_TEST_RUNTIME: '1', FORGE_TEST_GITHUB: tmp + '/git', FORGE_TEST_GH: path('test/e2e/fake-gh.mjs') },
   stdio: ['ignore', 'ignore', 'inherit'],
@@ -170,6 +172,27 @@ try {
   assert.equal(decisions[0].answer, 'Stripe');
   assert.equal(decisions[0].thread.at(-1).files[0].name, 'brief.txt');
   console.log('A pending upload blocked answer buttons until the attachment was saved.');
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, userAgent: 'ForgeMobile/1', serviceWorkers: 'block' });
+  await mobile.goto(origin);
+  await mobile.getByLabel('Password').fill(password);
+  await mobile.getByRole('button', { name: 'Sign in' }).click();
+  await mobile.getByRole('heading', { name: 'Headquarters' }).waitFor();
+  await mobile.goto(origin + '/#/chat');
+  const prompt = 'Prepare the checkout brief for review';
+  await mobile.getByPlaceholder('Ask about any project, or drop an idea').fill(prompt);
+  await mobile.getByRole('button', { name: 'Send', exact: true }).click();
+  const reply = mobile.getByText('The checkout brief is ready to review.').first();
+  await reply.waitFor({ timeout: 60000 });
+  await mobile.reload();
+  await reply.waitFor();
+  const id = mobile.url().split('/').at(-1);
+  const thread = await api('chats/' + id);
+  assert.equal(thread.messages.filter(m => m.text === prompt).length, 1);
+  const latest = (await api('remote')).devices.at(-1);
+  await api('devices/' + latest.id, 'DELETE');
+  await mobile.getByLabel('Password').waitFor();
+  await mobile.close();
+  console.log('Mobile without service workers delivered one prompt and restored the reply after reload. Device revocation forced sign-in.');
   const owner = await browser.newPage();
   await owner.goto(url + '/#/settings');
   const verify = owner.getByRole('button', { name: 'Verify Tailscale' });

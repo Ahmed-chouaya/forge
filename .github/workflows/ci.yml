@@ -9,11 +9,11 @@ permissions:
   contents: read
 
 jobs:
-  client:
+  native:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -25,6 +25,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm --prefix web ci --no-audit --no-fund
       - run: npm --prefix web run build
+      - if: runner.os == 'Windows'
+        run: node -p "process.arch"
       - run: npx playwright install chromium
       - run: node test/client-smoke.mjs
       - uses: dtolnay/rust-toolchain@stable
