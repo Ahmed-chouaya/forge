@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 test('phone setup accepts only the private Forge origin', async ({ app, screen, browser }) => {
   await browser.setViewport({ width: 390, height: 844 });
+  const body = readFileSync(new URL('../../web/dist/mobile.html', import.meta.url), 'utf8');
+  await browser.route('**/mobile.html', route => route.fulfill({ contentType: 'text/html', body }));
   await app.open('/mobile.html');
   const address = screen.getByLabel('Private link');
   const connect = screen.getByRole('button', { name: 'Connect', exact: true });

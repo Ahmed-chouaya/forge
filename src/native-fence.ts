@@ -85,7 +85,8 @@ async function execute(req: Request, home: string, proxy: string) {
   if (f.opencode) reads.push(f.opencode);
   if (windows) {
     reads.push(resolve(dirname(tool("sh")), ".."), dirname(process.execPath));
-    Object.assign(env, { SYSTEMROOT: process.env.SystemRoot, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home,
+    Object.assign(env, { SYSTEMROOT: process.env.SystemRoot, USERPROFILE: home, LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: home,
+      SystemDrive: process.env.SystemDrive, WINDIR: process.env.WINDIR,
       PATHEXT: process.env.PATHEXT, COMSPEC: process.env.ComSpec, MSYS2_ARG_CONV_EXCL: "*" });
   } else paths.push("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin");
   if (f.agent) {

@@ -17,7 +17,7 @@ export async function run(program: string, args: string[], workingDirectory: str
     filesystem: { readwritePaths: [...f.write, ...f.unlock], readonlyPaths: [...f.read, ...f.lock], deniedPaths: f.mask },
     network: {
       egress: { default: "deny", allow: [{ to: [{ cidr: "127.0.0.1/32" }], ports: [proxyPort, ...f.host_ports].map(port => ({ protocol: "tcp", port })) }] },
-      ingress: { default: "deny", hostLoopback: "deny" },
+      ingress: { default: "allow", hostLoopback: "allow" },
     },
     ui: { disable: true },
   });
