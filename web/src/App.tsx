@@ -53,12 +53,19 @@ function NewProject({ open, onClose, onCreated }: { open: boolean; onClose: () =
   const [start, setStart] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const ready = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(name) && brief.trim().length >= 20
+  const repoName = name.trim().replace(/ +/g, "-")
+  const nameError = !repoName ? "Enter a project name."
+    : repoName.length > 60 ? "Shorten the repository name to 60 characters or fewer."
+    : repoName.startsWith("-") ? "The project name cannot start with a hyphen."
+    : !/^[A-Za-z0-9_-]+$/.test(repoName) ? "Use letters A–Z, numbers, spaces, hyphens or underscores."
+    : undefined
+  const reason = nameError ?? (brief.trim().length < 20 ? "Write a brief of at least 20 characters." : null)
   const submit = async () => {
+    if (reason || busy) return
     setBusy(true)
     setError(null)
     try {
-      const res = await post<{ id: number }>("/api/projects", { name, brief, parent, models, start })
+      const res = await post<{ id: number }>("/api/projects", { name: repoName, brief, parent, models, start })
       setName("")
       setBrief("")
       onCreated(res.id)
@@ -70,9 +77,11 @@ function NewProject({ open, onClose, onCreated }: { open: boolean; onClose: () =
   }
   return (
     <Dialog open={open} onClose={onClose} title="New project">
-      <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void submit() }}>
+      <form className="grid gap-4" onChange={() => setError(null)} onSubmit={(e) => { e.preventDefault(); void submit() }}>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Input label="Name" placeholder="habit-tracker" value={name} onChange={(e) => setName(e.target.value)} hint="Letters, digits, - and _." autoFocus />
+          <Input label="Name" placeholder="Habit Tracker" value={name} onChange={(e) => setName(e.target.value)}
+            className="min-w-0 wrap-anywhere" error={name ? nameError : undefined}
+            hint={repoName ? `Repository name: ${repoName}` : "Spaces become hyphens in the repository name."} autoFocus />
           <Input label="In folder" value={parent} onChange={(e) => setParent(e.target.value)} />
         </div>
         <Textarea label="Brief" rows={7} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="What to build, for whom, what matters most, what is out of scope. The lead plans from this and picks the stack unless you name one." />
@@ -82,8 +91,8 @@ function NewProject({ open, onClose, onCreated }: { open: boolean; onClose: () =
           <ModelPicker label="Verifier" value={models.verifier} onChange={(verifier) => setModels({ ...models, verifier })} />
         </div>
         <Switch checked={start} onCheckedChange={setStart} label="Start the team right away (3 agents at once, full permissions, merges what passes)" />
-        <ErrorNote error={error} />
-        <Button type="submit" lit={ready && !busy} disabled={!ready || busy}>{busy ? "Creating…" : "Create project"}</Button>
+        {reason ? <Banner>{reason}</Banner> : <ErrorNote error={error} />}
+        <Button type="submit" lit={!reason && !busy} disabled={!!reason || busy}>{busy ? "Creating…" : "Create project"}</Button>
       </form>
     </Dialog>
   )

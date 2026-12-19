@@ -207,7 +207,7 @@ fn call_title(args: &Value) -> String {
     let path = args["path"].as_str().unwrap_or("");
     let mut what = body["action"].as_str().or(body["kind"].as_str()).map(|a| format!(" {a}")).or(body["running"].as_bool().map(|r| format!(" running={r}"))).unwrap_or_default();
     if method == "POST" && path == "/api/projects" {
-        what = format!(" {}", body["name"].as_str().unwrap_or(""));
+        what = format!(" {}", crate::project_repo_name(body["name"].as_str().unwrap_or("")));
     } else if method == "POST" && path.ends_with("/schedules") {
         what.push_str(&format!(" {}", body["name"].as_str().unwrap_or("")));
     } else if let Some(sid) = path.strip_prefix("/api/schedules/").filter(|s| !s.contains('/') && (method == "PUT" || method == "DELETE")) {
@@ -499,6 +499,12 @@ pub fn check_request(caller: &Caller, method: &str, matched: Option<&str>, body:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_cards_use_the_created_repository_name() {
+        let args = json!({ "method": "POST", "path": "/api/projects", "body": { "name": "  My  AI Organizer " } });
+        assert_eq!(call_title(&args), "POST /api/projects My-AI-Organizer");
+    }
 
     #[test]
     fn a_proposal_cannot_touch_hooks_fences_or_agent_instructions() {

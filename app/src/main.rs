@@ -662,6 +662,26 @@ mod file_tests {
     }
 
     #[tokio::test]
+    async fn project_names_use_hyphens_for_spaces_before_validation_and_collision_checks() {
+        let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _cli = FakeCli::set();
+        let (_home, parent) = chief_home(1, 1, json!([]));
+        let jobs: SharedJobs = std::sync::Arc::new(Jobs::default());
+        let create = |name: &str| json!({ "name": name, "brief": "Organize tasks and reminders in one place.", "start": false });
+        for invalid in ["   ", " -bad", "../escape", "a/b", &"x".repeat(61)] {
+            assert_eq!(tools::call_api(&jobs, None, "POST", "/api/projects", Some(&create(invalid))).await.0, 400);
+        }
+        let name = format!("My-AI-Organizer_{}", "x".repeat(44));
+        let spaced = format!("  My   AI Organizer_{}  ", "x".repeat(44));
+        let (status, body) = tools::call_api(&jobs, None, "POST", "/api/projects", Some(&create(&spaced))).await;
+        assert_eq!(status, 200, "{body}");
+        let root = parent.join(&name);
+        assert_eq!(body["root"], root.to_string_lossy().as_ref());
+        assert_eq!(tools::call_api(&jobs, None, "POST", "/api/projects", Some(&create(&name))).await.0, 409);
+        assert!(root.join(".git").is_dir());
+    }
+
+    #[tokio::test]
     async fn the_chief_creates_projects_only_in_the_folder_and_within_the_limit() {
         let _env = store::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _cli = FakeCli::set();
@@ -1704,12 +1724,16 @@ fn yes() -> bool {
     true
 }
 
+fn project_repo_name(name: &str) -> String {
+    name.trim().split(' ').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
+}
+
 /// A new project from a brief: an empty git repository with forge set up, registered, and a team that starts planning.
 /// The chief of staff may create one only in the projects folder, off the never-ship list and within its limits.
 async fn create_project(caller: AgentCaller, Json(body): Json<NewProject>) -> ApiResult {
-    let name = body.name.trim().to_string();
+    let name = project_repo_name(&body.name);
     if name.is_empty() || name.len() > 60 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) || name.starts_with('-') {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "name the project with letters, digits, - or _".into()));
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Use letters A-Z, digits, spaces, - or _. The repository name must be 1–60 characters and cannot start with -.".into()));
     }
     if caller.is_some() && body.parent.as_deref().is_some_and(|p| !p.trim().is_empty()) {
         return Err(agent_refused("the folder is the owner's: new projects go in the projects folder"));
